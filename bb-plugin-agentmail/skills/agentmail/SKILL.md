@@ -63,23 +63,16 @@ attribute) to link the panel.
 
 Email that doesn't continue a known email thread starts a new bb thread: in
 the project its sender is listed as a client of, or else in the personal
-project, with instructions to sort it. If an email thread reached the wrong bb
-thread, move it:
+project, with instructions to sort it.
 
-```
-bb agentmail move --thread AGENTMAIL_THREAD_ID --to BB_THREAD_ID      # to an existing bb thread
-bb agentmail move --thread AGENTMAIL_THREAD_ID --project PROJECT      # to a new thread in a project
-```
-
-Its email so far is delivered there, and later replies go there too.
-
-The user's clients are addresses and domains listed for a project. List them
-with `bb agentmail clients`; change them only when the user asks or agrees:
-
-```
-bb agentmail clients add ADDRESS_OR_DOMAIN --project PROJECT
-bb agentmail clients remove ADDRESS_OR_DOMAIN
-```
+- `agentmail_move` — move an email thread to the bb thread it belongs with:
+  `thread` (the AgentMail thread id) and either `to` (an existing bb
+  thread's id) or `project` (an id or name; a new thread starts there). Its
+  email so far is delivered there, and later replies go there too.
+- `agentmail_clients` — the user's clients, addresses and domains each
+  listed for one project: `action` `list`, `add` (with `client` and
+  `project`) or `remove` (with `client`). Add or remove only when the user
+  asks or agrees.
 
 ## Inspecting
 
@@ -103,7 +96,9 @@ under your shell tool:
 bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body TEXT [--html HTML] [--attach /abs/path]...
 bb agentmail reply --thread AGENTMAIL_THREAD_ID --body TEXT [--html HTML] [--attach /abs/path]...
 bb agentmail update-draft --draft DRAFT_ID [--subject S] [--body TEXT] ...
+bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
+bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 ```
 
-These also only file drafts — nothing is sent until the user sends it from
-the Email panel.
+These send nothing either — email goes out only when the user sends a draft
+from the Email panel.
