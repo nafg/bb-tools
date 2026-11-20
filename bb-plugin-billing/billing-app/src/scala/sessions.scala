@@ -1184,10 +1184,10 @@ object SessionsView:
         val lane   = SignalLanes.indexWhere(_._1 == g.kind.name)
         <.li(
           ^.key       := g.id,
-          ^.className := s"flex items-center gap-2 px-1${if inside then "" else " text-muted-foreground opacity-70"}",
+          ^.className := s"flex items-baseline gap-2 px-1${if inside then "" else " text-muted-foreground opacity-70"}",
           <.span(^.className := "w-[5.5rem] shrink-0 tabular-nums", clockSeconds(g.start.toDouble, tz)),
           <.span(^.className := s"inline-block h-1.5 w-1.5 shrink-0 rounded-full ${SignalLanes(lane)._2}").when(lane >= 0),
-          <.span(^.className := "min-w-0 flex-1 truncate", ^.title := what(g), what(g)),
+          <.span(^.className := "min-w-0 flex-1", what(g)),
           <.span(
             ^.className := "shrink-0 tabular-nums text-muted-foreground",
             s"until ${clockSeconds(g.end.toDouble, tz)} (${Durations.short(g.end - g.start)})"
