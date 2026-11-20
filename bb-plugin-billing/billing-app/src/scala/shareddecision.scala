@@ -5,8 +5,6 @@ import billingcore.{Allocation, Durations, StretchEvidence}
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
 
-import scala.scalajs.js
-
 /** The signal kinds, in their lanes left to right when they need lanes, each with its dot's colour and what it means.
   */
 private[billingapp] val SignalLanes = Vector(
@@ -46,15 +44,17 @@ object SharedDecision:
   private val timeCell = "w-[5.5rem] shrink-0 tabular-nums"
 
   final class Backend($ : BackendScope[Props, State]):
+    /** The thread's name, a click opening it. Text rather than a button, which browsers lay out as a box whatever its
+      * display, so a long name wraps with the sentence around it.
+      */
     private def thread(p: Props, id: String): VdomNode =
-      <.button(
-        ^.`type`    := "button",
-        // Inline, so a long name wraps with the sentence around it instead of standing as a centred box. A style, since
-        // the host's stylesheet has no `inline` class.
-        ^.className := "text-left font-medium hover:underline",
-        ^.style     := js.Dynamic.literal("display" -> "inline"),
+      <.span(
+        ^.role      := "button",
+        ^.tabIndex  := 0,
+        ^.className := "cursor-pointer font-medium hover:underline",
         ^.title     := "Open this thread",
         ^.onClick --> p.openThread(id),
+        ^.onKeyDown ==> ((e: ReactKeyboardEvent) => p.openThread(id).when_(e.key == "Enter")),
         p.title(id)
       )
 
