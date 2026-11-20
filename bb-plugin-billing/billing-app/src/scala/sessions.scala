@@ -342,7 +342,7 @@ object SessionsView:
         val all = calls.foldLeft(scala.concurrent.Future.unit)((done, call) => done.flatMap(_ => call(p.call).map(_ => ())))
         $.modState(_.copy(busy = true)) >>
           Callback.future(
-            all.map(_ => $.modState(_.copy(busy = false, deciding = None)) >> reloadCurrent)
+            all.map(_ => $.modState(_.copy(busy = false)) >> reloadCurrent)
               .recover { case e => $.modState(_.copy(busy = false, error = Some(errorMessage(e)))) }
           )
       }
