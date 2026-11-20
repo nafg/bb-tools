@@ -75,9 +75,6 @@ final case class EntryLine(
 /** A hand-entered Zoho entry on one of the submission's dates that this plugin did not create. */
 final case class HandEntered(entry: ZohoExistingEntry)
 
-/** A thread that takes part in a shared stretch, with what went on in it during the stretch. */
-final case class BlockThread(threadId: String, title: String, projectName: String, messages: Vector[Message])
-
 final case class PlanResult(
   root: ThreadAccount,
   covered: Vector[ThreadAccount],
@@ -92,9 +89,6 @@ final case class PlanResult(
   handEnteredError: Option[String],
   /** Zoho timer runs and entries made from the covered threads on the plan's days, by thread. */
   zohoTraces: Vector[(String, ZohoTrace)],
-  /** Every thread of every shared stretch, with its conversation during that stretch, keyed by block key then thread.
-    */
-  blockThreads: Map[String, Vector[BlockThread]],
   summariesAvailable: Boolean,
   /** Draftable stretches of the covered threads the draft leaves out: what stays unbilled if this is sent as is. */
   later: Vector[WindowLine],
@@ -118,7 +112,6 @@ final case class LedgerResult(
   stretches: Vector[LedgerLine],
   /** Shared stretches touching any draftable stretch, decided or not. */
   blocks: Vector[(OverlapBlock, Option[Allocation])],
-  blockThreads: Map[String, Vector[BlockThread]],
   history: Vector[SubmissionRecord],
   handEntered: Vector[HandEntered],
   handEnteredError: Option[String],
@@ -529,15 +522,15 @@ final class Service(
         )
     }.recover { case _ => () }
 
-  /** The sessions of the last month over all recorded attention, and the session starting at `at` (else the latest)
-    * with every thread's stretches in it. A stretch is a recorded interval cut at local midnight, in the ledger's
-    * state, with the summary the ledger would show.
-    */
   /** The session screens being worked out, by the session asked for: the same one asked for again meanwhile (a page
     * and the warm-up after a start, say) waits for it instead of working it out again.
     */
   private val screensUnderWay = mutable.Map.empty[Option[Long], Future[Either[String, SessionScreenResult]]]
 
+  /** The sessions of the last month over all recorded attention, and the session holding `at` (else the oldest with
+    * time to bill) with every thread's stretches in it. A stretch is a recorded interval cut at local midnight, in the
+    * ledger's state, with the summary the ledger would show.
+    */
   def sessionScreen(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
     screensUnderWay.getOrElse(
       at, {
@@ -572,7 +565,7 @@ final class Service(
                            .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.window.durationMs))
                            .groupMapReduce(_._1)(_._2)(_ + _)
             // The session to open: the one asked for, else the oldest with something left to bill, else the latest.
-            chosen     = sessions.find(s => at.contains(s.start))
+            chosen     = sessions.find(s => at.exists(a => s.start <= a && a <= s.end))
                            .orElse(sessions.find(s => unbilledMs.getOrElse(s.start, 0L) > 0))
                            .orElse(sessions.lastOption)
             result    <- chosen match
@@ -866,21 +859,7 @@ final class Service(
                            everyBillability   = (t: String) =>
                                                   ctx.resolution.resolved.get(t).orElse(othersCtx.resolution.resolved.get(t))
                                                     .map(_.billability).getOrElse(Billability.NotBillable)
-                           otherConversations <- Future.traverse(others)(t => conversationOf(t).map(t -> _)).map(_.toMap)
-                           everyConversation = messages ++ otherConversations
                            titles            = (ctx.summaries ++ otherSummaries).map((t, s) => t -> s.title)
-                           blockThreads      = blocks.map { (b, _) =>
-                                                 b.key.text -> b.threadIds.toVector.sorted.map(t =>
-                                                   BlockThread(
-                                                     t,
-                                                     titles.getOrElse(t, t),
-                                                     (ctx.summaries ++ otherSummaries).get(t).map(_.projectId)
-                                                       .flatMap(ctx.projectNames.get).getOrElse(""),
-                                                     everyConversation.getOrElse(t, Vector.empty)
-                                                       .filter(m => m.at >= b.start && m.at < b.end)
-                                                   )
-                                                 )
-                                               }.toMap
                            cached            = summaries.cached(stretches.map(_.window))
                            lines             = stretches.map { st =>
                                                  val w      = st.window
@@ -926,7 +905,6 @@ final class Service(
                              calendar = cal,
                              stretches = lines,
                              blocks = blocks,
-                             blockThreads = blockThreads,
                              history = history,
                              handEntered = hand._1,
                              handEnteredError = hand._2,
@@ -1049,7 +1027,6 @@ final class Service(
             Some(ln.stretch.window.threadId -> t)
           case _                                                                                     => None
       ).distinct,
-      blockThreads = l.blockThreads,
       summariesAvailable = l.summariesAvailable,
       later = l.stretches.filter(ln => ln.stretch.state.draftable && !keys(ln.key)).map(line),
       history = l.history,

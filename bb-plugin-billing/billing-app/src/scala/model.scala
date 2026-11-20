@@ -1,6 +1,6 @@
 package billingapp
 
-import billingcore.{Inputs, SubmissionRecord, ThreadAccount, WireJs}
+import billingcore.{SubmissionRecord, ThreadAccount, WireJs}
 
 import scala.scalajs.js
 
@@ -69,16 +69,7 @@ trait ZohoTraceJs extends js.Object:
   val end: Double
   val detail: String
 
-trait BlockThreadJs extends js.Object:
-  val threadId: String
-  val title: String
-  val projectName: String
-  val billable: Boolean
-  val messages: js.Array[UserMessageJs]
-
 trait Block extends js.Object:
-  /** Every thread in the stretch, with its conversation during it. */
-  val threads: js.Array[BlockThreadJs]
   val key: String
   val day: String
   val start: Double
@@ -132,11 +123,6 @@ trait HandEnteredJs extends js.Object:
   val notes: String
   val billedStatus: String
 
-trait LeftOutJs extends js.Object:
-  /** A `billingcore.ThreadAccount` in its wire form. */
-  val thread: js.Any
-  val why: String
-
 /** A priced draft: the entries it would create, with their notes, and what stops it from being sent. */
 trait PlanJs extends js.Object:
   /** A `billingcore.ThreadAccount` in its wire form. */
@@ -169,34 +155,6 @@ trait LedgerStretchJs extends js.Object:
   val fromModel: Boolean
   val state: StretchStateJs
   val messages: js.Array[UserMessageJs]
-
-trait RecordingJs extends js.Object:
-  val day: String
-  val threadId: String
-  val start: Double
-  val end: Double
-
-/** The thread ledger: every stretch with its state, and what a draft on it needs. */
-trait LedgerJs extends js.Object:
-  /** `billingcore.ThreadAccount`s in their wire form. */
-  val root: js.Any
-  val covered: js.Array[js.Any]
-  val leftOut: js.Array[LeftOutJs]
-  val target: Target | Null
-  val timeZone: String
-  val stretches: js.Array[LedgerStretchJs]
-
-  /** When each submission was made, by id (epoch milliseconds). */
-  val submissions: js.Dictionary[Double]
-  val blocks: js.Array[Block]
-
-  /** `billingcore.SubmissionRecord`s in their wire form. */
-  val history: js.Array[js.Any]
-  val handEntered: js.Array[HandEnteredJs]
-  val handEnteredError: String | Null
-  val summariesAvailable: Boolean
-  val billableThreadIds: js.Array[String]
-  val recording: js.Array[RecordingJs]
 
 trait SubmissionsResult extends js.Object:
   val timeZone: String
@@ -349,13 +307,6 @@ def signalsOf(screen: SessionScreenJs): Vector[activitycore.Signal] =
 def accountOf(value: js.Any): Option[ThreadAccount]             = ThreadAccount.decode(WireJs.fromJs(value))
 def accounts(values: js.Array[js.Any]): Vector[ThreadAccount]   = values.toVector.flatMap(accountOf)
 
-/** What a ledger page shows comes from: its threads, the threads it shares stretches with, and its Zoho project. */
-def ledgerInputs(l: LedgerJs): Inputs =
-  Inputs(
-    (accountOf(l.root).toVector ++ accounts(l.covered) ++ l.leftOut.toVector.flatMap(x => accountOf(x.thread)))
-      .map(_.threadId).toSet ++ l.blocks.toVector.flatMap(_.threadIds),
-    nullable(l.target).map(_.projectId).toSet
-  )
 def recordOf(value: js.Any): Option[SubmissionRecord]           = SubmissionRecord.decode(WireJs.fromJs(value))
 def records(values: js.Array[js.Any]): Vector[SubmissionRecord] = values.toVector.flatMap(recordOf)
 

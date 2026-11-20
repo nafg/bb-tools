@@ -70,7 +70,7 @@ bill, plus the Zoho entries it created. A stretch is billed when a
 submission's span covers it, and not otherwise; "unbilled" is the recording
 minus every submission's spans and minus struck-out stretches. There is no
 "billed until": a draft is a set of stretches, ticked on the page or named by
-key on the CLI, and "up to here" is only a way to tick them. A submission
+key on the CLI. A submission
 covers the thread and the subthreads under it that bill to the same place,
 and creates one Zoho time entry per calendar day the stretches fall on.
 "Settle without billing" records the draft as a submission without entries. Time billed under a subthread is never billed again under its
@@ -80,63 +80,53 @@ unbilled again; nothing else changes.
 
 The **To bill** tab is one list: every thread with recorded time as a tree by
 bb project, with its "Bill to" choice, its account (unbilled time, what
-submissions already cover, what is left out) and its standing. An archived
-client thread with unbilled time needs a decision (archiving a parent archives
-its subthreads too) and is marked so. "Review and bill…" on a row opens the
-thread's **ledger**:
+submissions already cover, what is left out) and its standing (`Standing` in
+`billing-core`): not client work, nothing recorded, open and unbilled, open
+and partly billed, archived and to settle, or settled. An archived client
+thread with unbilled time needs a decision (archiving a parent archives its
+subthreads too) and is marked so. "Bill in Sessions →" on a row opens the
+**Sessions** tab at the session where the thread's unbilled time begins.
 
-- **Every stretch, with its state.** The ledger shows the whole recording of
-  the thread (and of the subthreads that bill with it), grouped by day, oldest
-  first, one card per stretch: its clock times, its length, its description,
-  a disclosure with the conversation during it (your turns, the agent's
-  replies, the commands it ran) and a way into the thread. Each stretch is in
-  exactly one state (`StretchState` in `billing-core`): unbilled, in Zoho by
-  hand (the agent ran the Zoho timer over it), left out (struck out by you),
-  sent (with the submission's date), or settled. Nothing leaves the screen
-  when it is sent or struck out: its chip changes. The top line sums them:
-  "4h 23m unbilled · 4h 23m ticked · 2h 25m sent in 2 entries · 5h 31m left
-  out · 1h 43m in Zoho by hand".
-- **A draft is the ticked stretches.** Unbilled stretches start ticked. Tick
-  and untick cards, "Tick day", "Tick all unbilled", or "tick everything up to
-  here" on a card, which is the convenience command for billing up to a
-  moment. Stretches in Zoho by hand are unticked until you tick them; "leave
-  out for good" strikes a stretch out across drafts until "put back". Ticks
-  are instant (the totals are computed on the page with the same core code);
-  the server prices the draft after each change: the entries per day, with
-  their notes, under that day's cards.
-- **Lines and notes.** Until "Write summaries" is pressed a card shows your
-  first message in the stretch. The button has a model write, in one hidden
-  thread on the model named by the `summaryModel` setting (`bb billing
-  models` lists them; empty means the first Haiku bb offers), a few sentences
-  per ticked stretch without a line and one paragraph per day from that day's
-  sentences; the paragraph is the entry's notes, cached for that exact set of
-  lines, editable before sending. The run can take minutes, so the request
-  only starts it; the plugin publishes a `BillingEvent` on the "billing"
-  realtime channel when it ends, and the screen reloads or says why it failed. Long stretches are cut at your own messages
-  into pieces of about an hour; lines are cached per stretch.
+The **Sessions** tab is where time is billed. A session is a run of attention
+with no gap of two hours; the tab shows one at a time, oldest with time to
+bill first, as a box per thread down a shared time axis:
+
+- **Every stretch, with its state.** Each stretch is in exactly one state
+  (`StretchState` in `billing-core`): unbilled, in Zoho by hand (the agent ran
+  the Zoho timer over it), left out (struck out by you), sent, settled, or
+  given away (a shared-stretch decision gave it to another thread or to
+  nobody). Nothing leaves the screen when it is sent or left out: its mark
+  changes.
+- **A draft is the ticked stretches.** Click a stretch to tick or untick it;
+  "leave out" strikes a stretch out of every send until "put back". The
+  server prices what is ticked, per billing root: the Zoho entries per day,
+  with their notes, which can be edited and saved before sending ("Use the
+  generated notes" goes back), then "Send to Zoho" or "Settle without
+  billing".
+- **Lines and notes.** Until "Write summaries" is pressed a stretch shows your
+  first message in it. The button has a model write, in one hidden thread on
+  the model named by the `summaryModel` setting (`bb billing models` lists
+  them; empty means the first Haiku bb offers), a few sentences per stretch
+  without a line and one paragraph per day from that day's sentences; the
+  paragraph is the entry's notes, cached for that exact set of lines. The run
+  can take minutes, so the request only starts it; the plugin publishes a
+  `BillingEvent` on the "billing" realtime channel when it ends, and the
+  screen reloads or says why it failed. Long stretches are cut at your own
+  messages into pieces of about an hour; lines are cached per stretch.
 - **Shared time to settle**: a stretch when two or more threads were open at
-  once, cut anew whenever the set of open threads changes, shown under its
-  day with every thread named and its context. Every stretch involving a
-  client thread needs a choice before sending: all of it to one thread, a
-  split by minutes, or nobody. Decisions are keyed by the stretch itself.
-  On the Sessions tab a shared stretch opens as one timeline of what the
-  recorder saw around it, to the second: which thread was on screen, when you
-  spoke, wrote or listened, and each thread's signals on either side that
-  bridged its gap across the stretch. It ends in who gets it: one thread,
-  nobody, or a split.
-- **State, always stated**: the screen is a state machine (`LedgerPhase` in
-  `billing-app`: loading, reviewing, writing summaries, sending, sent,
-  failed); every screen is a function of the phase, a change that does not
-  fit the phase is ignored, and a reply to a superseded request is dropped.
-  The bottom bar carries the running total and the Send button; the
-  confirmation repeats the amount, the days and the destination; after a send
-  the ticked cards flip to "sent" in place, with Undo beside the banner. "Sent
-  or settled before" lists the submissions covering these threads, each with
-  Undo, in any order. Every thread carries its standing (`Standing` in
-  `billing-core`): not client work, nothing recorded, open and unbilled, open
-  and partly billed, archived and to settle, or settled.
-- **In Zoho on these days, not from bb**: Zoho's own entries on the ledger's
-  days, for checking against the "in Zoho by hand" stretches.
+  once, cut anew whenever the set of open threads changes. Every stretch
+  involving a client thread needs a choice before sending. Clicking one opens
+  a single timeline of what the recorder saw around it, to the second: which
+  thread was on screen, when you spoke, wrote or listened, and each thread's
+  signals on either side that bridged its gap across the stretch. It ends in
+  who gets it: one thread, nobody, or a split. Decisions are keyed by the
+  stretch itself. "Give each to its only client thread" decides every
+  stretch that has exactly one.
+- **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
+  days of a send, for checking against double billing.
+
+The **Submissions** tab lists every send and settle, newest first; any of
+them can be undone, in any order.
 
 Without the activity-recorder plugin, the page says so and nothing can be
 sent. The recorder's intervals are read through its own `activity-core`
