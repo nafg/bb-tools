@@ -11,7 +11,6 @@ class BillingRpcTest extends FunSuite:
     BillingRpc.SessionScreen(None),
     BillingRpc.SessionScreen(Some(1_700_000_000_000L)),
     BillingRpc.SessionShared(Vector("thr_1", "thr_2"), Period(1000L, 2000L)),
-    BillingRpc.Ledger("thr_1", subthreads = false),
     BillingRpc.Draft("thr_1", subthreads = true, DraftPick.Keys(Set("k1", "k2"))),
     BillingRpc.Draft("thr_1", subthreads = true, DraftPick.Keys(Set.empty)),
     BillingRpc.Summarize("thr_1", subthreads = true, DraftPick.AllUnbilled),

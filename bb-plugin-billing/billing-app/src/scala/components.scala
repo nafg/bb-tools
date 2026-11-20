@@ -53,7 +53,6 @@ object ReplyView:
   given Aux[Reply.SessionScreen, SessionScreenJs]         = as
   given Aux[Reply.SessionShared, SessionSharedJs]         = as
   given Aux[Reply.Decided, DecidedJs]                     = as
-  given Aux[Reply.Ledger, LedgerJs]                       = as
   given Aux[Reply.Plan, PlanJs]                           = as
   given Aux[Reply.Submission, js.Any]                     = as
   given Aux[Reply.Deleted, js.Any]                        = as
@@ -103,184 +102,6 @@ private def conversationList(messages: js.Array[UserMessageJs], timeZone: String
       )
     ).toVdomArray
   )
-
-/** One overlap block with its decision controls. */
-object BlockCard:
-  final case class Props(
-    block: Block,
-    timeZone: String,
-    titles: Map[String, String],
-    busy: Boolean,
-    key: BlockKey,
-    decide: (BlockKey, Allocation) => Callback,
-    undecide: BlockKey => Callback,
-    openThread: String => Callback,
-    /** A decided stretch folds to its header, its controls a click away; off, they show at once. */
-    foldDecided: Boolean = true)
-
-  final case class State(splitting: Boolean, portions: Map[String, String], error: Option[String])
-
-  final class Backend($ : BackendScope[Props, State]):
-    private def describe(p: Props, d: Decision): String =
-      d.kind match
-        case "wholeTo"  => s"all to ${p.titles.getOrElse(d.threadId.getOrElse(""), d.threadId.getOrElse(""))}"
-        case "portions" =>
-          d.ms.fold("split")(ms =>
-            ms.toList.map((t, v) => s"${p.titles.getOrElse(t, t)} ${hoursMinutes(v)}").mkString("split: ", ", ", "")
-          )
-        case _          => "billed to nobody"
-
-    private def submitPortions(p: Props, s: State): Callback =
-      val parsed = p.block.threadIds.toList.map { t =>
-        t -> s.portions.get(t).map(_.trim).filter(_.nonEmpty).fold(Option(0.0))(_.toDoubleOption)
-      }
-      if parsed.exists(_._2.isEmpty) then $.modState(_.copy(error = Some("minutes must be numbers")))
-      else
-        val ms    = parsed.collect { case (t, Some(v)) if v > 0 => t -> (v * 60_000).toLong }.toMap
-        val total = parsed.map(_._2.get).sum * 60_000
-        if total > p.block.durationMs + 1 then
-          $.modState(_.copy(error = Some("the minutes add up to more than the overlap holds")))
-        else
-          p.decide(p.key, Allocation.Portions(ms)) >> $.modState(_.copy(
-            splitting = false,
-            error = None
-          ))
-
-    def render(p: Props, s: State): VdomElement =
-      val b      = p.block
-      val header =
-      <.div(
-        ^.className := "flex flex-wrap items-center gap-2",
-        {
-          // Under a minute, clock minutes would show the same time twice.
-          val at = if b.durationMs < 60_000 then clockSeconds(_, p.timeZone) else clock(_, p.timeZone)
-          <.span(^.className := "font-medium", s"${at(b.start)}–${at(b.end)}")
-        },
-        <.span(^.className := "text-muted-foreground", Durations.short(b.durationMs.toLong)),
-        nullable(b.decision).map(d =>
-          <.span(^.className := "rounded bg-green-500/20 px-1.5 text-xs", describe(p, d))
-        ),
-        <.span(^.className := "rounded bg-destructive/20 px-1.5 text-xs", "who gets it?").when(
-          b.decision == null && b.billableThreadIds.nonEmpty
-        ),
-        <.span(^.className := "text-xs text-muted-foreground", "no client thread involved").when(
-          b.billableThreadIds.isEmpty
-        )
-      )
-      val body   = TagMod(
-        // Each thread of the stretch: its name and project, a way in, and what went on in it during these minutes.
-        <.div(
-          ^.className := "space-y-1 text-xs",
-          b.threads.map { bt =>
-            <.div(
-              ^.key := bt.threadId,
-              <.span(^.className := "font-medium", bt.title),
-              <.span(^.className := "ml-1 text-muted-foreground", s"(${bt.projectName})").when(bt.projectName.nonEmpty),
-              <.span(^.className := "ml-1 text-muted-foreground", "not client work").when(!bt.billable),
-              <.button(
-                ^.`type`         := "button",
-                ^.className      := "ml-2 underline text-muted-foreground",
-                ^.onClick --> p.openThread(bt.threadId),
-                "open"
-              ),
-              <.details(
-                ^.className      := "text-muted-foreground",
-                <.summary(
-                  ^.className := "cursor-pointer select-none",
-                  if bt.messages.isEmpty then "nothing said or done in this thread during the stretch"
-                  else
-                    s"${bt.messages.count(_.speaker == "User")} from you, ${bt.messages.count(
-                        _.speaker == "Agent"
-                      )} replies, ${bt.messages.count(_.speaker == "Work")} actions during the stretch"
-                ),
-                conversationList(bt.messages, p.timeZone)
-              )
-            )
-          }.toVdomArray,
-          <.div(
-            ^.className := "text-muted-foreground",
-            b.threadIds.map(t =>
-              p.titles.getOrElse(t, t) + (if b.billableThreadIds.contains(t) then "" else " (not client work)")
-            ).mkString(" + ")
-          ).when(b.threads.isEmpty)
-        ),
-        <.div(
-          ^.className := "flex flex-wrap items-center gap-2",
-          b.threadIds.map { t =>
-            <.button(
-              ^.key       := t,
-              ^.`type`    := "button",
-              ^.className := buttonClass,
-              ^.disabled  := p.busy,
-              ^.onClick --> p.decide(p.key, Allocation.WholeTo(t)),
-              s"All to ${p.titles.getOrElse(t, t).take(30)}"
-            )
-          }.toVdomArray,
-          <.button(
-            ^.`type`    := "button",
-            ^.className := buttonClass,
-            ^.disabled  := p.busy,
-            ^.onClick --> $.modState(s => s.copy(splitting = !s.splitting)),
-            "Split minutes"
-          ),
-          <.button(
-            ^.`type`    := "button",
-            ^.className := buttonClass,
-            ^.disabled  := p.busy,
-            ^.onClick --> p.decide(p.key, Allocation.Nobody),
-            "Nobody gets it"
-          ),
-          <.button(
-            ^.`type`    := "button",
-            ^.className := buttonClass,
-            ^.disabled  := p.busy,
-            ^.onClick --> p.undecide(p.key),
-            "Undo decision"
-          ).when(b.decision != null)
-        ).when(b.billableThreadIds.nonEmpty || b.decision != null),
-        <.div(
-          ^.className := "flex flex-wrap items-end gap-2",
-          b.threadIds.map { t =>
-            <.label(
-              ^.key       := t,
-              ^.className := "flex flex-col text-xs",
-              <.span(p.titles.getOrElse(t, t).take(30)),
-              <.input(
-                ^.className   := inputClass + " w-24",
-                ^.placeholder := "minutes",
-                ^.value       := s.portions.getOrElse(t, ""),
-                ^.onChange ==> ((e: ReactEventFromInput) => {
-                  val v = e.target.value; $.modState(st => st.copy(portions = st.portions.updated(t, v)))
-                })
-              )
-            )
-          }.toVdomArray,
-          <.button(
-            ^.`type`    := "button",
-            ^.className := buttonClass,
-            ^.disabled  := p.busy,
-            ^.onClick --> submitPortions(p, s),
-            "Save split"
-          ),
-          s.error.map(m => <.span(^.className := "text-xs text-destructive", m))
-        ).when(s.splitting)
-      )
-      // A decided stretch folds to its header; opening it brings the controls back, to change the decision.
-      if b.decision != null && p.foldDecided then
-        <.details(
-          ^.className := "rounded-md border border-border px-3 py-2",
-          <.summary(^.className := "cursor-pointer select-none", header),
-          <.div(^.className := "space-y-2 pt-2", body)
-        )
-      else
-        <.div(^.className := "space-y-2 rounded-md border border-border px-3 py-2", header, body)
-
-  val Component = ScalaComponent
-    .builder[Props]("BlockCard")
-    .initialState(State(splitting = false, portions = Map.empty, error = None))
-    .backend(new Backend(_))
-    .render($ => $.backend.render($.props, $.state))
-    .build
 
 /** A choice in a "Bill to" select: `value` is `projectId|taskId`, or one of the two special values. */
 final case class BillToOption(value: String, label: String)
@@ -420,10 +241,6 @@ object ThreadTree:
     reload: Callback,
     openThread: String => Callback,
     goTo: String => Callback,
-    /** Opens the ledger of a thread. */
-    openPlan: String => Callback,
-    /** The thread whose ledger is open, if any. */
-    openId: Option[String],
     showOthers: Boolean,
     toggleOthers: Callback)
 
@@ -474,14 +291,15 @@ object ThreadTree:
         <.td(
           ^.className := "py-1 text-xs",
           <.div(^.className := "text-muted-foreground", Words.totals(t.totals, t.submissions)),
-          <.button(
-            ^.`type`    := "button",
-            ^.className := (if p.openId.contains(t.threadId) then buttonClass
-                            else if t.standing.needsDecision then primaryButtonClass
-                            else buttonClass),
-            ^.onClick --> p.openPlan(t.threadId),
-            if p.openId.contains(t.threadId) then "Reviewing above ↑" else "Review and bill…"
-          ).when(t.billsTo.isDefined && t.totals.unbilledMs > 0)
+          t.totals.firstUnbilledAt.filter(_ => t.billsTo.isDefined).map(at =>
+            <.button(
+              ^.`type`    := "button",
+              ^.className := (if t.standing.needsDecision then primaryButtonClass else buttonClass),
+              ^.title     := "Opens the Sessions tab at the session where this thread's unbilled time begins.",
+              ^.onClick --> p.goTo(s"sessions/$at"),
+              "Bill in Sessions →"
+            )
+          )
         )
       )
 
@@ -509,7 +327,7 @@ object ThreadTree:
       <.div(^.className := "text-sm font-medium", "Threads"),
       <.div(
         ^.className     := "text-xs text-muted-foreground",
-        s"Threads with recorded attention, grouped by bb project and nested under their parent: where each bills, what is unbilled, and the way into its ledger." +
+        s"Threads with recorded attention, grouped by bb project and nested under their parent: where each bills, what is unbilled, and the way to the session where its unbilled time begins." +
           (if needDecision > 0 then
              s" $needDecision archived ${if needDecision == 1 then "thread needs" else "threads need"} a decision: archiving ends a task, so bill it or settle it without billing."
            else "") +
@@ -584,7 +402,6 @@ object ToBillView:
     loading: Boolean,
     error: Option[String],
     showOthers: Boolean,
-    open: Option[String],
     sinceDays: Int,
     /** Bumped on every reload so the recent-activity card reloads too. */
     loads: Int)
@@ -657,7 +474,7 @@ object ToBillView:
           "Summaries",
           if o.summariesAvailable then
             <.span(
-              "\"Write summaries\" in a submission has a model describe each stretch of work in a hidden thread; the entry notes join those lines. The summaryModel setting picks the model (bb billing models lists them); empty uses bb's default."
+              "\"Write summaries\" on the Sessions tab has a model describe each stretch of work in a hidden thread; the entry notes join those lines. The summaryModel setting picks the model (bb billing models lists them); empty uses bb's default."
             )
           else
             <.span(
@@ -685,17 +502,6 @@ object ToBillView:
             ).when(!o.recorder.available),
             o.warnings.map(m => banner("warn", m)).toVdomArray,
             setup(o, p),
-            s.open.map { threadId =>
-              SubmissionPanel.Component.withKey(threadId)(SubmissionPanel.Props(
-                threadId,
-                o.timeZone,
-                p.call,
-                onDone = load,
-                close = $.modState(_.copy(open = None)),
-                openThread = p.openThread,
-                event = p.event
-              ))
-            },
             <.div(
               ^.className := "flex flex-wrap items-center gap-2 text-xs text-muted-foreground",
               <.span("Showing threads with recorded time in the last"),
@@ -722,8 +528,6 @@ object ToBillView:
               load,
               p.openThread,
               p.goTo,
-              id => $.modState(_.copy(open = Some(id))),
-              s.open,
               s.showOthers,
               $.modState(st => st.copy(showOthers = !st.showOthers))
             ))
@@ -739,7 +543,6 @@ object ToBillView:
       loading = false,
       error = None,
       showOthers = false,
-      open = None,
       sinceDays = 28,
       loads = 0
     ))
@@ -1154,7 +957,10 @@ object ReviewPage:
         ),
         tab match
           case "report"      => ReportView.Component(ReportView.Props(props.call, openThread))
-          case "sessions"    => SessionsView.Component(SessionsView.Props(props.call, openThread, props.event))
+          case "sessions"    =>
+            // `sessions/<epoch ms>` opens the session holding that instant.
+            val at = sub.stripPrefix("sessions").stripPrefix("/").toLongOption
+            SessionsView.Component.withKey(sub)(SessionsView.Props(props.call, openThread, props.event, at))
           case "projects"    => ProjectsView.Component(ProjectsView.Props(props.call))
           case "submissions" =>
             SubmissionsView.Component(SubmissionsView.Props(props.call, openThread, props.event))

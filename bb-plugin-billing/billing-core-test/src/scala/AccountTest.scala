@@ -16,7 +16,7 @@ class AccountTest extends FunSuite:
       LedgerStretch(win(240_000, 300_000), StretchState.Sent("s1")),
       LedgerStretch(win(300_000, 420_000), StretchState.Settled("s2"))
     ))
-    assertEquals(t, Totals(180_000, 120_000, 60_000, 60_000, 120_000, 0))
+    assertEquals(t, Totals(180_000, 120_000, 60_000, 60_000, 120_000, 0, firstUnbilledAt = Some(0L)))
     assertEquals(t.recordedMs, 420_000L)
 
   test("an account survives the wire and knows its standing"):
@@ -29,7 +29,7 @@ class AccountTest extends FunSuite:
       1000L,
       Some(2000L),
       Resolved(Billability.Billable(target), Some(MappingSource.Project)),
-      Totals(60_000, 0, 0, 120_000, 0, 0),
+      Totals(60_000, 0, 0, 120_000, 0, 0, firstUnbilledAt = Some(1500L)),
       1,
       Some(1000L),
       Some(3000L)

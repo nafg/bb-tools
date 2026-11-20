@@ -4,7 +4,6 @@ package billingcore
 object Reply:
   sealed trait Ok
   sealed trait Overview
-  sealed trait Ledger
   sealed trait Plan
   sealed trait Submission
   sealed trait Deleted
@@ -30,8 +29,8 @@ enum BillingRpc[Reply]:
   /** The threads with recorded time since `since`, with where each bills and what is unbilled. */
   case Overview(since: Long) extends BillingRpc[Reply.Overview]
 
-  /** The sessions of the recent past, and the stretches of every thread in one of them: the session starting at `at`,
-    * else the latest.
+  /** The sessions of the recent past, and the stretches of every thread in one of them: the session holding `at`, else
+    * the oldest with time to bill.
     */
   case SessionScreen(at: Option[Long]) extends BillingRpc[Reply.SessionScreen]
 
@@ -39,9 +38,6 @@ enum BillingRpc[Reply]:
     * must be decided before their time there can be sent, whatever is ticked.
     */
   case SessionShared(roots: Vector[String], period: Period) extends BillingRpc[Reply.SessionShared]
-
-  /** The ledger of a thread and, when asked, of its subthreads that bill to the same place. */
-  case Ledger(threadId: String, subthreads: Boolean) extends BillingRpc[Reply.Ledger]
 
   /** Prices the draft: the entries with their notes, and what stops a send. */
   case Draft(threadId: String, subthreads: Boolean, pick: DraftPick) extends BillingRpc[Reply.Plan]
@@ -109,7 +105,6 @@ enum BillingRpc[Reply]:
       case Overview(since)                   => Wire.obj("since" -> Num(since.toDouble))
       case SessionScreen(at)                 => Wire.obj("at" -> Wire.opt(at.map(a => Num(a.toDouble))))
       case SessionShared(roots, period)      => Wire.obj("roots" -> Wire.strings(roots), "period" -> encodePeriod(period))
-      case Ledger(threadId, subthreads)      => Wire.obj("threadId" -> Str(threadId), "subthreads" -> Bool(subthreads))
       case Draft(threadId, subthreads, pick) =>
         Wire.obj("threadId" -> Str(threadId), "subthreads" -> Bool(subthreads), "pick" -> pick.encode)
       case Summarize(threadId, subthreads, pick) =>
@@ -194,7 +189,6 @@ object BillingRpc:
     "overview",
     "sessionScreen",
     "sessionShared",
-    "ledger",
     "draft",
     "summarize",
     "setExcluded",
@@ -242,7 +236,6 @@ object BillingRpc:
           roots <- input.field("roots").flatMap(_.asArr).map(_.flatMap(_.asStr)).toRight("roots is required")
           p     <- input.field("period").flatMap(period).toRight("period must have a start and an end")
         yield SessionShared(roots, p)
-      case "ledger"            => required("threadId").map(Ledger(_, subthreads))
       case "draft"             => for threadId <- required("threadId"); p <- pick yield Draft(threadId, subthreads, p)
       case "summarize"         =>
         for threadId <- required("threadId"); p <- pick yield Summarize(threadId, subthreads, p)

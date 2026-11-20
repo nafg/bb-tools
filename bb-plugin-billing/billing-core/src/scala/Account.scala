@@ -4,6 +4,7 @@ package billingcore
   * submission covers, no strike-out leaves out and no decision gives to other threads; `inZohoByHandMs` is the part of
   * it a Zoho timer in the thread already logged, which only a ledger (with the thread's conversation in hand) can tell
   * apart. `givenAwayMs` is the time shared-stretch decisions gave wholly to other threads or to nobody.
+  * `firstUnbilledAt` is where the earliest unbilled stretch begins.
   */
 final case class Totals(
   unbilledMs: Long,
@@ -11,7 +12,8 @@ final case class Totals(
   leftOutMs: Long,
   sentMs: Long,
   settledMs: Long,
-  givenAwayMs: Long):
+  givenAwayMs: Long,
+  firstUnbilledAt: Option[Long] = None):
   def recordedMs: Long      = unbilledMs + leftOutMs + sentMs + settledMs + givenAwayMs
   def coveredMs: Long       = sentMs + settledMs
   def billedBefore: Boolean = coveredMs > 0
@@ -23,7 +25,8 @@ final case class Totals(
       "leftOutMs"      -> Wire.Num(leftOutMs.toDouble),
       "sentMs"         -> Wire.Num(sentMs.toDouble),
       "settledMs"      -> Wire.Num(settledMs.toDouble),
-      "givenAwayMs"    -> Wire.Num(givenAwayMs.toDouble)
+      "givenAwayMs"    -> Wire.Num(givenAwayMs.toDouble),
+      "firstUnbilledAt" -> Wire.opt(firstUnbilledAt.map(a => Wire.Num(a.toDouble)))
     )
 
 object Totals:
@@ -34,7 +37,7 @@ object Totals:
     for
       unbilled <- ms("unbilledMs"); inZoho <- ms("inZohoByHandMs"); leftOut <- ms("leftOutMs")
       sent     <- ms("sentMs"); settled    <- ms("settledMs"); givenAway <- ms("givenAwayMs")
-    yield Totals(unbilled, inZoho, leftOut, sent, settled, givenAway)
+    yield Totals(unbilled, inZoho, leftOut, sent, settled, givenAway, ms("firstUnbilledAt"))
 
 /** One thread's account with billing: where it bills, what is recorded in each state, and what was sent before. The one
   * answer every list, the ledger, the CLI and the agent render.

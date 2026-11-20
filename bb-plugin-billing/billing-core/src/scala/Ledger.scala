@@ -79,10 +79,11 @@ object Ledger:
   def totals(stretches: Seq[LedgerStretch]): Totals =
     stretches.foldLeft(Totals.zero) { (t, l) =>
       val ms = l.window.durationMs
+      def from = Some(t.firstUnbilledAt.fold(l.window.start)(math.min(_, l.window.start)))
       l.state match
-        case StretchState.Unbilled        => t.copy(unbilledMs = t.unbilledMs + ms)
+        case StretchState.Unbilled        => t.copy(unbilledMs = t.unbilledMs + ms, firstUnbilledAt = from)
         case StretchState.InZohoByHand(_) =>
-          t.copy(unbilledMs = t.unbilledMs + ms, inZohoByHandMs = t.inZohoByHandMs + ms)
+          t.copy(unbilledMs = t.unbilledMs + ms, inZohoByHandMs = t.inZohoByHandMs + ms, firstUnbilledAt = from)
         case StretchState.LeftOut         => t.copy(leftOutMs = t.leftOutMs + ms)
         case StretchState.Sent(_)         => t.copy(sentMs = t.sentMs + ms)
         case StretchState.Settled(_)      => t.copy(settledMs = t.settledMs + ms)

@@ -14,7 +14,8 @@ import scala.scalajs.js
   * stretch showing its state and what was said or done in it.
   */
 object SessionsView:
-  final case class Props(call: RpcCall, openThread: String => Callback, event: RealtimeEventJs | Null)
+  /** `at` opens the session holding that instant; none opens the oldest with time to bill. */
+  final case class Props(call: RpcCall, openThread: String => Callback, event: RealtimeEventJs | Null, at: Option[Long])
   /** `draft` is the set of ticked stretch keys; `plans` the server's pricing of the ticked stretches per billing root;
     * `shared` the session's shared stretches, decided or not, by billing root, read whatever is ticked (None until
     * read).
@@ -56,7 +57,9 @@ object SessionsView:
     /** The shared stretches whose decision panel is open, by their keys, and where it was asked for. */
     deciding: Option[Deciding],
     /** The last send or settle made here, as the server recorded it, until dismissed. */
-    sent: Option[SubmissionRecord])
+    sent: Option[SubmissionRecord],
+    /** Entry notes being edited and not saved yet, by billing root and day. */
+    notes: Map[(String, String), String])
 
   /** A decision panel asked for at a point of the window, for the shared stretches with these keys. */
   final case class Deciding(keys: Vector[String], x: Double, y: Double)
@@ -1188,8 +1191,20 @@ object SessionsView:
         val t = plan.target.asInstanceOf[Target]
         s"${t.customerName}: ${t.projectName} / ${t.taskName}"
 
-    /** Every Zoho entry the plan would create, exactly as it would be sent: date, time, and notes. */
-    private def entriesPreview(plan: PlanJs): VdomNode =
+    /** Saves the notes of the root's entry on `day` (none goes back to the generated notes), then prices again. */
+    private def setNotes(root: String, day: String, text: Option[String]): Callback =
+      CivilDate.parseOption(day).fold($.modState(_.copy(error = Some(s"not a day: $day")))) { date =>
+        $.props.flatMap(p =>
+          Callback.future(
+            rpc(p.call, BillingRpc.SetNotes(root, date, text.filter(_.trim.nonEmpty)))
+              .map(_ => $.modState(st => st.copy(notes = st.notes - (root -> day))) >> price)
+              .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
+          )
+        )
+      }
+
+    /** Every Zoho entry the plan would create, as it would be sent: date, time, and notes, which can be edited. */
+    private def entriesPreview(root: String, plan: PlanJs, s: State): VdomNode =
       <.div(
         ^.className := "space-y-1 text-xs",
         <.div(
@@ -1197,10 +1212,11 @@ object SessionsView:
           s"Send to Zoho creates ${counted(plan.entries.length, "entry")} in ${targetText(plan)}:"
         ),
         plan.entries.toVector.map { e =>
-          val notes = ZohoEntries.notes(e.notes)
+          val shown = s.notes.getOrElse(root -> e.day, e.notes)
+          val sent  = ZohoEntries.notes(shown)
           <.div(
             ^.key       := e.day,
-            ^.className := "rounded border border-border px-2 py-1",
+            ^.className := "space-y-1 rounded border border-border px-2 py-1",
             <.div(
               ^.className := "flex flex-wrap gap-2",
               <.span(^.className := "font-medium", Words.dayLabel(e.day)),
@@ -1212,9 +1228,35 @@ object SessionsView:
                 else if e.notesFromModel then "notes written by the model"
                 else "notes are the stretches' lines joined"
               ),
-              <.span(^.className := "text-amber-600", s"notes cut to ${notes.length} characters").when(notes != e.notes)
+              <.span(^.className := "text-amber-600", s"notes cut to ${sent.length} characters").when(sent != shown)
             ),
-            <.div(^.className := "whitespace-pre-wrap", notes)
+            <.textarea(
+              ^.className := "w-full rounded-md border border-input bg-background px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              ^.rows      := 3,
+              ^.disabled  := s.busy,
+              ^.value     := shown,
+              ^.onChange ==> ((ev: ReactEventFromInput) =>
+                val v = ev.target.value
+                $.modState(st => st.copy(notes = st.notes.updated(root -> e.day, v)))
+              )
+            ),
+            <.div(
+              ^.className := "flex gap-2",
+              <.button(
+                ^.`type`    := "button",
+                ^.className := buttonClass,
+                ^.disabled  := (s.busy || shown == e.notes),
+                ^.onClick --> setNotes(root, e.day, Some(shown)),
+                "Save notes"
+              ),
+              <.button(
+                ^.`type`    := "button",
+                ^.className := buttonClass,
+                ^.disabled  := s.busy,
+                ^.onClick --> setNotes(root, e.day, None),
+                "Use the generated notes"
+              ).when(e.notesEdited)
+            )
           )
         }.toVdomArray
       )
@@ -1281,7 +1323,7 @@ object SessionsView:
                   )
                 )
               ),
-              plan.filter(_.entries.length > 0).map(entriesPreview),
+              plan.filter(_.entries.length > 0).map(entriesPreview(root, _, s)),
               plan.filter(_.handEntered.length > 0).map(pl =>
                 <.div(
                   ^.className := "space-y-0.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs",
@@ -1467,10 +1509,10 @@ object SessionsView:
 
   val Component = ScalaComponent
     .builder[Props]("SessionsView")
-    .initialState(State(None, loading = false, error = None, Set.empty, Map.empty, shared = None, busy = false, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, saving = None, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, reloadAgain = false, folding = Map.empty, deciding = None, sent = None))
+    .initialState(State(None, loading = false, error = None, Set.empty, Map.empty, shared = None, busy = false, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, saving = None, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, reloadAgain = false, folding = Map.empty, deciding = None, sent = None, notes = Map.empty))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(x => x.backend.load(None) >> x.backend.startClock)
+    .componentDidMount(x => x.backend.load(x.props.at) >> x.backend.startClock)
     .componentDidUpdate(x =>
       x.backend.trackBusy >> (arrived(x.prevProps.event, x.currentProps.event) match
         case Some(event) => x.backend.onEvent(event)

@@ -130,7 +130,6 @@ object Json:
       case _: BillingRpc.Overview                       => overview(out)
       case _: BillingRpc.SessionScreen                  => sessionScreen(out)
       case _: BillingRpc.SessionShared                  => sessionShared(out)
-      case _: BillingRpc.Ledger                         => ledger(out)
       case _: (BillingRpc.Draft | BillingRpc.Summarize) =>
         out match
           case p: PlanResult => planResult(p, service.blockers(p))
@@ -165,18 +164,8 @@ object Json:
     b: OverlapBlock,
     decided: Option[Allocation],
     billable: String => Boolean,
-    titles: Map[String, String],
-    blockThreads: Map[String, Vector[BlockThread]] = Map.empty): js.Dynamic =
+    titles: Map[String, String]): js.Dynamic =
     js.Dynamic.literal(
-      "threads"           -> blockThreads.getOrElse(b.key.text, Vector.empty).map(bt =>
-        js.Dynamic.literal(
-          "threadId"    -> bt.threadId,
-          "title"       -> bt.title,
-          "projectName" -> bt.projectName,
-          "billable"    -> billable(bt.threadId),
-          "messages"    -> bt.messages.map(message).toJSArray
-        )
-      ).toJSArray,
       "key"               -> b.key.text,
       "day"               -> b.day,
       "start"             -> b.start.toDouble,
@@ -275,7 +264,7 @@ object Json:
       "roots" -> roots.map((l, blocks) =>
         js.Dynamic.literal(
           "root"   -> l.root.threadId,
-          "blocks" -> blocks.map((b, a) => block(b, a, billableIn(l), l.titles, l.blockThreads)).toJSArray
+          "blocks" -> blocks.map((b, a) => block(b, a, billableIn(l), l.titles)).toJSArray
         )
       ).toJSArray
     )
@@ -284,41 +273,6 @@ object Json:
     l.billability(t) match
       case Billability.Billable(_) => true
       case Billability.NotBillable => false
-
-  def ledger(l: LedgerResult): js.Dynamic =
-    val billable = billableIn(l)
-    js.Dynamic.literal(
-      "root" -> thread(l.root),
-      "covered"     -> l.covered.map(thread).toJSArray,
-      "leftOut"     -> l.leftOut.map((t, why) => js.Dynamic.literal("thread" -> thread(t), "why" -> why)).toJSArray,
-      "target"      -> l.target.map(targetJs).orNull,
-      "timeZone"    -> l.calendar.timeZone,
-      "stretches"   -> l.stretches.map(stretchLine(_, l.titles)).toJSArray,
-      "blocks"      -> l.blocks.map((b, a) => block(b, a, billable, l.titles, l.blockThreads)).toJSArray,
-      "history"     -> l.history.map(submission).toJSArray,
-      "handEntered" -> l.handEntered.map { h =>
-        js.Dynamic.literal(
-          "timeEntryId"  -> h.entry.timeEntryId,
-          "date"         -> h.entry.date,
-          "minutes"      -> h.entry.minutes.toDouble,
-          "taskName"     -> h.entry.taskName,
-          "userName"     -> h.entry.userName,
-          "notes"        -> h.entry.notes,
-          "billedStatus" -> h.entry.billedStatus
-        )
-      }.toJSArray,
-      "handEnteredError"   -> l.handEnteredError.orNull,
-      "summariesAvailable" -> l.summariesAvailable,
-      "billableThreadIds"  -> (l.coveredIds ++ l.blocks.flatMap(_._1.threadIds)).distinct.filter(billable).toJSArray,
-      "recording"          -> l.recording.map(i =>
-        js.Dynamic.literal(
-          "day"      -> i.day,
-          "threadId" -> i.threadId,
-          "start"    -> i.start.toDouble,
-          "end"      -> i.end.toDouble
-        )
-      ).toJSArray
-    )
 
   /** A plan as the send confirmation shows it: the stretches without their conversations, which the form does not show
     * and which take a long thread's request past bb's 64 KiB limit on a request for input.

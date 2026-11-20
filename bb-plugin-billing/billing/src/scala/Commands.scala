@@ -44,7 +44,6 @@ type Served[R] = R match
   case Reply.Overview        => OverviewReply
   case Reply.SessionScreen   => SessionScreenResult
   case Reply.SessionShared   => Vector[(LedgerResult, Vector[(OverlapBlock, Option[Allocation])])]
-  case Reply.Ledger          => LedgerResult
   case Reply.Plan            => PlanResult
   case Reply.Submission      => SubmissionRecord
   case Reply.Deleted         => Int
@@ -92,7 +91,6 @@ final class Commands(
         yield OverviewReply(result, since, status, missing, projectZoho, unbillable, catalog, available)
       case BillingRpc.SessionScreen(at)                     => service.sessionScreen(at).flatMap(orFail)
       case BillingRpc.SessionShared(roots, period)          => service.sessionShared(roots, period).flatMap(orFail)
-      case BillingRpc.Ledger(threadId, subthreads)          => service.ledger(threadId, subthreads).flatMap(orFail)
       case BillingRpc.Draft(threadId, subthreads, pick)     =>
         service.planOf(threadId, subthreads, pick).flatMap(orFail)
       case BillingRpc.Summarize(threadId, subthreads, pick) =>
