@@ -1,6 +1,6 @@
 package billingapp
 
-import activitycore.{Window, Session, Sessions}
+import activitycore.{Session, Sessions, Signal, SignalKind, Window}
 
 import billingcore.*
 import japgolly.scalajs.react.*
@@ -877,8 +877,8 @@ object SessionsView:
       val boxOf    = byColumn.flatMap(_._2).map(b => b.box.info.id -> b).toMap
       // A signal sits on the left edge of its thread's box; one whose thread has no box goes in a lane of the axis,
       // which is widened for the lanes only when some signal needs one.
-      val (onBoxes, inLanes) = screen.signals.toVector.zipWithIndex
-        .flatMap((g, i) => SignalLanes.indexWhere(_._1 == g.kind) match { case -1 => None; case lane => Some((g, i, lane)) })
+      val (onBoxes, inLanes) = signalsOf(screen).zipWithIndex
+        .flatMap((g, i) => SignalLanes.indexWhere(_._1 == g.kind.name) match { case -1 => None; case lane => Some((g, i, lane)) })
         .partition((g, _, _) => boxOf.contains(g.threadId))
       val cols     = Columns(
         byColumn.collect {
@@ -1024,12 +1024,12 @@ object SessionsView:
             // The ring parts dots that overlap, and a dot from the box's border.
             ^.className := s"absolute rounded-full ring-1 ring-background ${SignalLanes(lane)._2}",
             ^.style     := js.Dynamic.literal(
-              "top"    -> (layout.yAt(g.at.toLong) - DotPx / 2.0),
+              "top"    -> (layout.yAt(g.start) - DotPx / 2.0),
               "left"   -> left,
               "width"  -> DotPx,
               "height" -> DotPx
             ),
-            ^.title     := s"${g.kind} · ${clock(g.at, tz)} · $title" +
+            ^.title     := s"${g.kind.name} · ${clock(g.start.toDouble, tz)} · $title" +
               (if boxOf.contains(g.threadId) then "" else " (a thread with no box in this session)")
           )
         }.toVdomArray,
@@ -1157,10 +1157,63 @@ object SessionsView:
           ).when(sole > 0)
         )
 
+    /** What the user did around a shared run, in time order: each signal of its threads that reaches into it, and the
+      * signals on either side that bridged a thread's gap across it. Lines outside the run are faint.
+      */
+    private def evidence(run: SharedRun, signals: Vector[Signal], tz: String, th: Threads): VdomNode =
+      val start = run.start.toLong
+      val end   = run.end.toLong
+      val lines = StretchEvidence.around(signals, run.threadIds.toSet, start, end)
+      def what(g: Signal): String =
+        val title = th.title(g.threadId)
+        g.kind match
+          case SignalKind.View     => s"$title on screen"
+          case SignalKind.Speech   => s"You spoke to $title"
+          case SignalKind.Message  => s"You sent $title a message"
+          case SignalKind.Playback => s"$title's reply read aloud"
+          case SignalKind.Turn     => s"$title's agent at work"
+      def mark(at: Long, words: String): VdomNode =
+        <.li(
+          ^.key       := s"mark-$words",
+          ^.className := "flex gap-2 border-y border-amber-500/60 bg-amber-500/10 px-1 font-medium",
+          <.span(^.className := "w-[5.5rem] shrink-0 tabular-nums", clockSeconds(at.toDouble, tz)),
+          <.span(words)
+        )
+      def line(g: Signal): VdomNode =
+        val inside = StretchEvidence.reachesInto(g, start, end)
+        val lane   = SignalLanes.indexWhere(_._1 == g.kind.name)
+        <.li(
+          ^.key       := g.id,
+          ^.className := s"flex items-center gap-2 px-1${if inside then "" else " text-muted-foreground opacity-70"}",
+          <.span(^.className := "w-[5.5rem] shrink-0 tabular-nums", clockSeconds(g.start.toDouble, tz)),
+          <.span(^.className := s"inline-block h-1.5 w-1.5 shrink-0 rounded-full ${SignalLanes(lane)._2}").when(lane >= 0),
+          <.span(^.className := "min-w-0 flex-1 truncate", ^.title := what(g), what(g)),
+          <.span(
+            ^.className := "shrink-0 tabular-nums text-muted-foreground",
+            s"until ${clockSeconds(g.end.toDouble, tz)} (${Durations.short(g.end - g.start)})"
+          ).when(g.end > g.start)
+        )
+      val (before, rest)  = lines.span(_.start < start)
+      val (during, after) = rest.span(_.start < end)
+      <.div(
+        ^.className := "space-y-1",
+        <.div(^.className := "font-medium", "What you did around it"),
+        if lines.isEmpty then <.div(^.className := "text-muted-foreground", "The recorder lists no signals of these threads here.")
+        else
+          <.ul(
+            ^.className := "space-y-0.5",
+            before.map(line).toVdomArray,
+            mark(start, "Shared stretch starts"),
+            during.map(line).toVdomArray,
+            mark(end, "Shared stretch ends"),
+            after.map(line).toVdomArray
+          )
+      )
+
     /** The decision panel of the shared stretches asked for, next to where it was asked for: one stretch with every
       * way to decide it, or a run of them decided together, each still open to its own decision below.
       */
-    private def decisionPanel(p: Props, s: State, tz: String, th: Threads): VdomNode =
+    private def decisionPanel(p: Props, s: State, tz: String, screen: SessionScreenJs, th: Threads): VdomNode =
       val runs = sharedRuns(s.shared.getOrElse(Vector.empty))
       s.deciding.flatMap(d => runs.find(_.keys == d.keys).orElse(runs.find(_.keys.exists(d.keys.contains))).map(d -> _))
         .fold(EmptyVdom: VdomNode) { (d, run) =>
@@ -1187,7 +1240,7 @@ object SessionsView:
               ^.className := "flex items-center gap-2",
               <.span(
                 ^.className := "font-medium",
-                s"Shared ${clock(run.start, tz)}–${clock(run.end, tz)} · ${hoursMinutes(run.durationMs)}"
+                s"Shared ${clockSeconds(run.start, tz)}–${clockSeconds(run.end, tz)} · ${Durations.short(run.durationMs.toLong)}"
               ),
               <.span(^.className := "text-muted-foreground", s"${run.blocks.length} stretches back to back").when(run.blocks.length > 1),
               <.button(
@@ -1197,6 +1250,7 @@ object SessionsView:
                 "✕"
               )
             ),
+            evidence(run, signalsOf(screen), tz, th),
             if run.blocks.length == 1 then card(run.blocks.head)
             else
               TagMod(
@@ -1492,7 +1546,7 @@ object SessionsView:
                 ).when(count > 0)
               },
               s.hover.map(keys => detailCard(s, tz, screen, th, keys)),
-              decisionPanel(p, s, tz, th),
+              decisionPanel(p, s, tz, screen, th),
               // Above the timeline header's opaque strip, which reaches 40px above the header to hide what scrolls under it.
               <.div(
                 ^.className := "relative z-50 space-y-1",

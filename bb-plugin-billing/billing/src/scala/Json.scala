@@ -266,9 +266,7 @@ object Json:
       "stretches"   -> r.stretches.map(stretchLine(_, r.titles)).toJSArray,
       "submissions" -> js.Dictionary(r.submissionStamps.toSeq.map((id, at) => id -> at.toDouble)*),
       "summarizing" -> r.summarizing.toJSArray,
-      "signals"     -> r.signals.map(g =>
-        js.Dynamic.literal("threadId" -> g.threadId, "kind" -> g.kind, "at" -> g.at.toDouble)
-      ).toJSArray
+      "signals"     -> r.signals.map(activitycore.ActivityJson.signal).toJSArray
     )
 
   /** Each root's undecided shared stretches, as the page decides them: in the root's own ledger. */
