@@ -527,8 +527,8 @@ final class Service(
     */
   private val screensUnderWay = mutable.Map.empty[Option[Long], Future[Either[String, SessionScreenResult]]]
 
-  /** The sessions of the last month over all recorded attention, and the session holding `at` (else the oldest with
-    * time to bill) with every thread's stretches in it. A stretch is a recorded interval cut at local midnight, in the
+  /** The sessions of the last month (or back to `at`) over all recorded attention, and the session holding `at` (else
+    * the oldest with time to bill) with every thread's stretches in it. A stretch is a recorded interval cut at local midnight, in the
     * ledger's state, with the summary the ledger would show.
     */
   def sessionScreen(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
@@ -544,7 +544,9 @@ final class Service(
   private def screenOf(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
     val now = js.Date.now().toLong
     calendar().flatMap { (cal, _) =>
-      intervalsOfLiveThreads(now - SessionHistoryMs, now).zip(agentSpansOfLiveThreads(now - SessionHistoryMs, now)).flatMap {
+      // The last month, reaching back to the day before `at` when that is older, so the session holding it is whole.
+      val from = at.fold(now - SessionHistoryMs)(a => math.min(now - SessionHistoryMs, cal.dayStart(a) - 24 * 3600_000L))
+      intervalsOfLiveThreads(from, now).zip(agentSpansOfLiveThreads(from, now)).flatMap {
         case (Left(error), _)       => Future.successful(Left(error))
         case (Right(all), agentSpans) =>
           val split    = Intervals.splitByDay(all, cal)
