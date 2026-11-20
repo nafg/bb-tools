@@ -151,7 +151,11 @@ object BlockCard:
       val header =
       <.div(
         ^.className := "flex flex-wrap items-center gap-2",
-        <.span(^.className := "font-medium", s"${clock(b.start, p.timeZone)}–${clock(b.end, p.timeZone)}"),
+        {
+          // Under a minute, clock minutes would show the same time twice.
+          val at = if b.durationMs < 60_000 then clockSeconds(_, p.timeZone) else clock(_, p.timeZone)
+          <.span(^.className := "font-medium", s"${at(b.start)}–${at(b.end)}")
+        },
         <.span(^.className := "text-muted-foreground", Durations.short(b.durationMs.toLong)),
         nullable(b.decision).map(d =>
           <.span(^.className := "rounded bg-green-500/20 px-1.5 text-xs", describe(p, d))
