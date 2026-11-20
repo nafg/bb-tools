@@ -25,10 +25,12 @@ saying the user sent it.
   (required plain text), plus optional `cc`, `subject`, `html`, and
   `attachments` (absolute paths on the machine this thread's environment runs
   on). Returns immediately with the draft id.
-- `agentmail_reply` — file a reply draft within an existing email thread:
+- `agentmail_reply` — file a reply-all draft within an existing email thread:
   `thread` (the AgentMail thread id) and `body`, plus optional `html` and
-  `attachments`. Recipients, subject, and threading derive from the message
-  being replied to.
+  `attachments`. It replies to the thread's latest message and is addressed
+  to that message's sender and all its To and Cc recipients, except this
+  inbox; subject and threading follow that message too. To leave someone
+  out, replace the draft's `to`/`cc` with `agentmail_update_draft`.
 - `agentmail_update_draft` — revise a pending draft when the user asks for
   changes: `draft` (the id) plus any of `to`, `cc`, `subject`, `body`, `html`,
   `attachments` (attachments are added, not replaced). A new `body` replaces

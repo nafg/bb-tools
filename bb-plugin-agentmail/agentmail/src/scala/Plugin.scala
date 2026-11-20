@@ -280,6 +280,7 @@ private object Outbound:
             attachments <- readAttachments(bb, hostId, attach)
             payload = draftBase(body, html, attachments)
             _       = payload.updateDynamic("in_reply_to")(lastMessageId)
+            _       = payload.updateDynamic("reply_all")(true)
             draft <- client.createDraft(payload)
           yield
             val draftId  = str(draft.draft_id)
@@ -367,7 +368,7 @@ object Cli:
           ),
           js.Dynamic.literal(
             "name"    -> "reply",
-            "summary" -> "File a reply draft within an existing email thread",
+            "summary" -> "File a reply-all draft within an existing email thread",
             "usage"   -> "bb agentmail reply --thread AGENTMAIL_THREAD_ID --body TEXT [--html HTML] [--attach /abs/path]..."
           ),
           js.Dynamic.literal(
@@ -656,9 +657,11 @@ object Tools:
       js.Dynamic.literal(
         "name" -> "agentmail_reply",
         "description" ->
-          ("File a reply draft within an existing AgentMail email thread owned by this bb thread. " +
-            "Like agentmail_send, this does NOT send anything — the user reviews and sends the draft " +
-            "from the Email panel."),
+          ("File a reply-all draft within an existing AgentMail email thread owned by this bb thread: " +
+            "it replies to the thread's latest message, addressed to that message's sender and all its " +
+            "To and Cc recipients except this inbox. To narrow the recipients, replace to/cc with " +
+            "agentmail_update_draft. Like agentmail_send, this does NOT send anything — the user reviews " +
+            "and sends the draft from the Email panel."),
         "presentation" -> js.Dynamic.literal(
           "label" -> js.Dynamic.literal(
             "pending"   -> "Filing email reply draft",
