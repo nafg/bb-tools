@@ -82,7 +82,8 @@ recorded for that bb thread, so later messages in it are matched by id.
 
 A message that matches no known email thread starts a new bb thread, and the
 email thread belongs to it from then on. Where that thread starts depends on
-the user's list of clients (`bb agentmail clients`): addresses and domains,
+the user's list of clients (`bb agentmail clients`, or the `agentmail_clients`
+tool): addresses and domains,
 each listed as a client of one project. A domain covers its subdomains, and a
 listed address outranks its domain.
 
@@ -95,8 +96,9 @@ listed address outranks its domain.
   project it is new work for (then asking the user whether to list the
   sender as that project's client), or ask the user.
 
-`bb agentmail move` moves an email thread to another bb thread (`--to`) or to
-a new thread in a project (`--project`, an id or name). The email received so
+`bb agentmail move` (the `agentmail_move` tool) moves an email thread to
+another bb thread (`--to`) or to a new thread in a project (`--project`, an id
+or name). The email received so
 far is delivered there, and later messages in the email thread go there too.
 
 The matching rules are in `agentmail-core` (tested on the JVM with

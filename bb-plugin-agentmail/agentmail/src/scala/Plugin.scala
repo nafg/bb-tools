@@ -213,8 +213,42 @@ private object Clients:
       .run(client, projectId)
 
   /** Whether the client was listed. */
-  def remove(db: SqliteDb, client: String): Boolean =
+  private def delete(db: SqliteDb, client: String): Boolean =
     str(db.prepare("DELETE FROM client_projects WHERE client = ?").run(client).changes).toIntOption.exists(_ > 0)
+
+  /** Every listed client with its project's name, one per line. */
+  def describe(bb: BbApi, db: SqliteDb)(using ExecutionContext): Future[String] =
+    listProjects(bb).map { projects =>
+      val listed = all(db).toList.sortBy(_._1)
+      if listed.isEmpty then "No clients listed."
+      else
+        listed.map { (client, projectId) =>
+          val name = projects.find(p => str(p.id) == projectId).fold("(project no longer exists)")(p => str(p.name))
+          s"$client  project=$name ($projectId)"
+        }.mkString("\n")
+    }
+
+  /** Lists `entry` (an address or domain) as a client of `project` (an id or name), replacing any project it had.
+    * Left explains why it could not.
+    */
+  def add(bb: BbApi, db: SqliteDb, entry: String, project: String)(using
+      ExecutionContext
+  ): Future[Either[String, String]] =
+    ClientProjects.key(entry) match
+      case None => Future.successful(Left(s"not an email address or a domain: $entry"))
+      case Some(client) =>
+        listProjects(bb).map { projects =>
+          resolveProject(projects, project).map { target =>
+            set(db, client, str(target.id))
+            s"$client is listed as a client of ${str(target.name)}."
+          }
+        }
+
+  /** Stops listing `entry` as a client. Left when it was not listed. */
+  def remove(db: SqliteDb, entry: String): Either[String, String] =
+    ClientProjects.key(entry) match
+      case Some(client) if delete(db, client) => Right(s"$client is no longer listed as a client.")
+      case _                                  => Left(s"$entry is not listed as a client (see `bb agentmail clients`)")
 
 /** bb's projects, the personal project included. */
 private def listProjects(bb: BbApi)(using ExecutionContext): Future[List[js.Dynamic]] =
@@ -659,32 +693,12 @@ object Cli:
   private def clients(bb: BbApi, db: SqliteDb, argv: List[String]): Future[js.Dynamic] =
     val (flags, positional) = parseArgs(argv)
     positional match
-      case Nil =>
-        listProjects(bb).map { projects =>
-          val listed = Clients.all(db).toList.sortBy(_._1)
-          if listed.isEmpty then ok("No clients listed.")
-          else
-            ok(listed.map { (client, projectId) =>
-              val name = projects.find(p => str(p.id) == projectId).fold("(project no longer exists)")(p => str(p.name))
-              s"$client  project=$name ($projectId)"
-            }.mkString("\n"))
-        }
+      case Nil => Clients.describe(bb, db).map(ok)
       case List("add", entry) =>
-        (ClientProjects.key(entry), flags.get("project").flatMap(_.headOption)) match
-          case (None, _) => Future.successful(err(s"not an email address or a domain: $entry"))
-          case (_, None) => Future.successful(err("--project is required (see `bb project list`)"))
-          case (Some(client), Some(project)) =>
-            listProjects(bb).map { projects =>
-              resolveProject(projects, project) match
-                case Left(problem) => err(problem)
-                case Right(target) =>
-                  Clients.set(db, client, str(target.id))
-                  ok(s"$client is listed as a client of ${str(target.name)}.")
-            }
-      case List("remove", entry) =>
-        Future.successful(ClientProjects.key(entry) match
-          case Some(client) if Clients.remove(db, client) => ok(s"$client is no longer listed as a client.")
-          case _ => err(s"$entry is not listed as a client (see `bb agentmail clients`)"))
+        flags.get("project").flatMap(_.headOption) match
+          case None          => Future.successful(err("--project is required (see `bb project list`)"))
+          case Some(project) => Clients.add(bb, db, entry, project).map(_.fold(err, ok))
+      case List("remove", entry) => Future.successful(Clients.remove(db, entry).fold(err, ok))
       case _ =>
         Future.successful(err("usage: bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]"))
 
@@ -716,9 +730,10 @@ object Cli:
         yield ok(s"Wrote ${str(written.sizeBytes)} bytes to $out (${str(meta.filename)})")
       case _ => Future.successful(err("--message, --attachment, and --out are all required"))
 
-/** Native agent tools. All of them only file or revise drafts — none of them
-  * can send email; sending is exclusively the user's Send button in the Email
-  * panel (the sendDraft rpc).
+/** Native agent tools. None of them can send email: the email tools only file
+  * or revise drafts, and sending is exclusively the user's Send button in the
+  * Email panel (the sendDraft rpc). The others route inbound email: moving an
+  * email thread to another bb thread, and the user's list of clients.
   */
 object Tools:
   private val AttachmentsDescription =
@@ -837,6 +852,89 @@ object Tools:
         ),
         "execute" -> ((input: js.Dynamic, toolCtx: js.Dynamic) =>
           executeUpdate(bb, settings, db, input, toolCtx).toJSPromise
+        )
+      )
+    )
+    registerRouting(bb, settings, db)
+
+  private def registerRouting(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb): Unit =
+    bb.agents.registerTool(
+      js.Dynamic.literal(
+        "name" -> "agentmail_move",
+        "description" ->
+          ("Move an email thread to the bb thread it belongs with: an existing bb thread (`to`), or a new " +
+            "thread in a project (`project`). The email received on it so far is delivered there, and later " +
+            "messages in the email thread go there instead of to the bb thread that had it."),
+        "presentation" -> js.Dynamic.literal(
+          "label" -> js.Dynamic.literal(
+            "pending"   -> "Moving email thread",
+            "completed" -> "Moved email thread"
+          )
+        ),
+        "parameters" -> js.Dynamic.literal(
+          "type" -> "object",
+          "properties" -> js.Dynamic.literal(
+            "thread"  -> stringSchema("AgentMail thread id (from a delivered email or `bb agentmail threads --all`)"),
+            "to"      -> stringSchema("Id of the existing bb thread to move it to; give this or project"),
+            "project" -> stringSchema("Id or name of the project to start a new thread in; give this or to")
+          ),
+          "required"             -> js.Array("thread"),
+          "additionalProperties" -> false
+        ),
+        "execute" -> ((input: js.Dynamic, _: js.Dynamic) =>
+          val moved = (optionalStr(input.thread), optionalStr(input.to), optionalStr(input.project)) match
+            case (None, _, _)                        => Future.successful(Left("thread is required"))
+            case (Some(thread), Some(to), None)      => Poller.moveToThread(bb, settings, db, thread, to)
+            case (Some(thread), None, Some(project)) => Poller.moveToProject(bb, settings, db, thread, project)
+            case _                                   => Future.successful(Left("give exactly one of to and project"))
+          moved
+            .map(_.fold(textError, message => message: js.Any))
+            .recover { case e => textError(e.getMessage) }
+            .toJSPromise
+        )
+      )
+    )
+    bb.agents.registerTool(
+      js.Dynamic.literal(
+        "name" -> "agentmail_clients",
+        "description" ->
+          ("The user's clients: email addresses and domains, each listed as a client of one project. Email " +
+            "from a client that starts a new conversation starts a thread in their project. `list` shows them; " +
+            "`add` lists an address or domain for a project, replacing any project it had; `remove` stops " +
+            "listing one. Add or remove only when the user asks or agrees."),
+        "presentation" -> js.Dynamic.literal(
+          "label" -> js.Dynamic.literal(
+            "pending"   -> "Updating email clients",
+            "completed" -> "Email clients"
+          )
+        ),
+        "parameters" -> js.Dynamic.literal(
+          "type" -> "object",
+          "properties" -> js.Dynamic.literal(
+            "action" -> js.Dynamic.literal(
+              "type"        -> "string",
+              "enum"        -> js.Array("list", "add", "remove"),
+              "description" -> "What to do"
+            ),
+            "client"  -> stringSchema("Email address or domain (e.g. dialarebbi.com), for add and remove"),
+            "project" -> stringSchema("Id or name of the client's project, for add")
+          ),
+          "required"             -> js.Array("action"),
+          "additionalProperties" -> false
+        ),
+        "execute" -> ((input: js.Dynamic, _: js.Dynamic) =>
+          val request = (str(input.action), optionalStr(input.client), optionalStr(input.project))
+          val result: Future[Either[String, String]] = request match
+            case ("list", _, _)                       => Clients.describe(bb, db).map(Right(_))
+            case ("add", Some(client), Some(project)) => Clients.add(bb, db, client, project)
+            case ("add", _, _)                        => Future.successful(Left("add needs client and project"))
+            case ("remove", Some(client), _)          => Future.successful(Clients.remove(db, client))
+            case ("remove", None, _)                  => Future.successful(Left("remove needs client"))
+            case (other, _, _)                        => Future.successful(Left(s"unknown action: $other"))
+          result
+            .map(_.fold(textError, message => message: js.Any))
+            .recover { case e => textError(e.getMessage) }
+            .toJSPromise
         )
       )
     )
@@ -1274,8 +1372,8 @@ object Poller:
   private def sortingInstructions(agentmailThreadId: String): String =
     s"""This email reached the agent inbox, but no bb thread owns its email thread and no address on it is listed as a client of a project, so it came here, to the personal project, to be sorted. Before working on it, find where it belongs:
        |
-       |- If it continues work an existing bb thread is doing, look for that thread (`bb thread search WORDS`, `bb thread list`) and move the email there: `bb agentmail move --thread $agentmailThreadId --to BB_THREAD_ID`. That thread gets the email, and later replies in this email thread go to it too. Then archive this thread: `bb thread archive --self`.
-       |- If it is new work for one of the user's projects (`bb project list`), start a thread there with it: `bb agentmail move --thread $agentmailThreadId --project PROJECT`. Then ask the user whether to list the sender's address or domain as a client of that project, so that email from them goes straight there; only if they agree, run `bb agentmail clients add ADDRESS_OR_DOMAIN --project PROJECT`.
+       |- If it continues work an existing bb thread is doing, look for that thread (`bb thread search WORDS`, `bb thread list`) and move the email there: call agentmail_move with thread $agentmailThreadId and `to` that bb thread's id. That thread gets the email, and later replies in this email thread go to it too. Then archive this thread: `bb thread archive --self`.
+       |- If it is new work for one of the user's projects (`bb project list`), start a thread there with it: call agentmail_move with thread $agentmailThreadId and `project`. Then ask the user whether to list the sender's address or domain as a client of that project, so that email from them goes straight there; only if they agree, call agentmail_clients with action add.
        |- If you can't tell where it belongs, or whether it needs any work, ask the user.""".stripMargin
 
   /** Starts a bb thread for a message no known email thread continues: in the project its addresses are listed as a
