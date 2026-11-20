@@ -64,14 +64,16 @@ object SessionView:
   /** Tiny stretches of one thread no further apart than this read as one mark. */
   val ClusterGapMs: Long = 10 * 60_000L
 
-  /** Whether `s` belongs in the mark `prev` already is: it begins where that mark ends, in the same state (a stretch the
-    * recorder cut at midnight is one piece of work), or both are tiny and close together.
+  /** Whether `s` belongs in the mark `prev` already is: it is in the same kind of state as the mark (one click acts on
+    * a whole mark, so a mark never mixes time it can tick with time it cannot), and it begins where that mark ends (a
+    * stretch the recorder cut at midnight is one piece of work) or both are tiny and close together.
     */
   private def joins(prev: Mark, s: SessionStretch): Boolean =
-    val contiguous = s.window.start == prev.end && prev.members.last.state.getClass == s.state.getClass
+    val sameKind   = prev.members.last.state.getClass == s.state.getClass
+    val contiguous = s.window.start == prev.end
     val tinyNear   = s.durationMs < TinyMs && prev.members.forall(_.durationMs < TinyMs) &&
       s.window.start - prev.end <= ClusterGapMs
-    contiguous || tinyNear
+    sameKind && (contiguous || tinyNear)
 
   /** Folds a thread's own stretches, in time order, so that runs of tiny ones close together become clusters. */
   def marks(stretches: Seq[SessionStretch]): Vector[Mark] =
