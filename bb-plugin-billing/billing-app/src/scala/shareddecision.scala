@@ -47,7 +47,8 @@ object SharedDecision:
     private def thread(p: Props, id: String): VdomNode =
       <.button(
         ^.`type`    := "button",
-        ^.className := "font-medium hover:underline",
+        // Inline, so a long name wraps with the sentence around it instead of standing as a centred box.
+        ^.className := "inline text-left font-medium hover:underline",
         ^.title     := "Open this thread",
         ^.onClick --> p.openThread(id),
         p.title(id)
