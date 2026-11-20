@@ -49,7 +49,9 @@ class AgentMailClient(apiKey: String, inboxId: String)(using ExecutionContext):
 
   /** Creates a draft; `in_reply_to` in the payload makes it a reply draft whose
     * recipients, subject, and threading derive from the referenced message.
-    * Returns the draft object including draft_id.
+    * With `reply_all`, it is addressed to that message's sender and all its To
+    * and Cc recipients, other than this inbox. Returns the draft object
+    * including draft_id.
     */
   def createDraft(payload: js.Any): Future[js.Dynamic] =
     request("POST", s"$inboxPath/drafts", Some(payload))
