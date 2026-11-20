@@ -37,6 +37,23 @@ object Allocation:
       case _                                 =>
         Portions(pieces.flatMap((ms, a) => a.share(ms)).groupMapReduce(_._1)(_._2)(_ + _).filter(_._2 > 0))
 
+  /** A split of back-to-back pieces of a stretch, each `(its key, its length)`, as one decision per piece: each
+    * thread's milliseconds fill the pieces in order, threads in order of id, so no piece is given more than it holds.
+    * Whatever the split leaves of a piece is billed to nobody.
+    */
+  def spread[K](ms: Map[String, Long], pieces: Seq[(K, Long)]): Vector[(K, Allocation)] =
+    val left = scala.collection.mutable.Map.from(ms)
+    pieces.toVector.map { (key, length) =>
+      var room  = length
+      val shares = ms.keys.toVector.sorted.flatMap { t =>
+        val take = math.min(left(t), room)
+        left(t) -= take
+        room -= take
+        Option.when(take > 0)(t -> take)
+      }
+      key -> Portions(shares.toMap)
+    }
+
   def decode(value: Wire): Option[Allocation] =
     value.field("kind").flatMap(_.asStr) match
       case Some("wholeTo")  => value.field("threadId").flatMap(_.asStr).filter(_.nonEmpty).map(WholeTo.apply)
