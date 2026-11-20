@@ -1,6 +1,6 @@
 package billingapp
 
-import activitycore.{Session, Sessions, Signal, SignalKind, Window}
+import activitycore.{Session, Sessions, Window}
 
 import billingcore.*
 import japgolly.scalajs.react.*
@@ -172,17 +172,6 @@ object SessionsView:
 
   /** A signal dot's diameter. */
   private val DotPx   = 5
-
-  /** The signal kinds, in their lanes left to right when they need lanes, each with its dot's colour and what it
-    * means.
-    */
-  private val SignalLanes = Vector(
-    ("speech", "bg-sky-500", "you spoke to the thread"),
-    ("playback", "bg-violet-500", "a reply was read aloud to you"),
-    ("message", "bg-emerald-500", "you sent a typed message"),
-    ("view", "bg-amber-500", "the thread was on screen while you were active"),
-    ("turn", "bg-zinc-400", "the agent ran a turn")
-  )
 
   private def billingOf(t: ThreadAccount): Billing =
     if t.billsTo.isDefined then Billing.Bills
@@ -521,12 +510,11 @@ object SessionsView:
         else load(s.screen.filter(_.current >= 0).map(sc => sc.sessions(sc.current).start.toLong))
       )
 
-    private def decide(root: String)(key: BlockKey, allocation: Allocation): Callback =
-      decideRun(root, Vector(key), allocation)
-
-    /** The same decision for each of the stretches, in the ledger of `root`. */
-    private def decideRun(root: String, keys: Vector[BlockKey], allocation: Allocation): Callback =
-      saveDecisions(keys.map(key => call => rpc(call, BillingRpc.Decide(root, subthreads = true, key, allocation))))
+    /** Each stretch's decision, in the ledger of `root`. */
+    private def decideEach(root: String, decisions: Vector[(BlockKey, Allocation)]): Callback =
+      saveDecisions(decisions.map((key, allocation) =>
+        call => rpc(call, BillingRpc.Decide(root, subthreads = true, key, allocation))
+      ))
 
     /** Gives every undecided shared stretch of the open session that has exactly one client thread to that thread. */
     private def settleSole: Callback =
@@ -539,8 +527,6 @@ object SessionsView:
             saveDecisions(roots.map(root => call => rpc(call, BillingRpc.SettleAll(root, subthreads = true, Some(period)))))
           case _                                => Callback.empty
       }
-
-    private def undecide(key: BlockKey): Callback = undecideRun(Vector(key))
 
     private def undecideRun(keys: Vector[BlockKey]): Callback =
       saveDecisions(keys.map(key => call => rpc(call, BillingRpc.Undecide(key))))
@@ -1157,135 +1143,41 @@ object SessionsView:
           ).when(sole > 0)
         )
 
-    /** What the user did around a shared run, in time order: each signal of its threads that reaches into it, and the
-      * signals on either side that bridged a thread's gap across it. Lines outside the run are faint.
-      */
-    private def evidence(run: SharedRun, signals: Vector[Signal], tz: String, th: Threads): VdomNode =
-      val start = run.start.toLong
-      val end   = run.end.toLong
-      val lines = StretchEvidence.around(signals, run.threadIds.toSet, start, end)
-      def what(g: Signal): String =
-        val title = th.title(g.threadId)
-        g.kind match
-          case SignalKind.View     => s"$title on screen"
-          case SignalKind.Speech   => s"You spoke to $title"
-          case SignalKind.Message  => s"You sent $title a message"
-          case SignalKind.Playback => s"A reply in $title read aloud"
-          case SignalKind.Turn     => s"The agent at work in $title"
-      def mark(at: Long, words: String): VdomNode =
-        <.li(
-          ^.key       := s"mark-$words",
-          ^.className := "flex gap-2 border-y border-amber-500/60 bg-amber-500/10 px-1 font-medium",
-          <.span(^.className := "w-[5.5rem] shrink-0 tabular-nums", clockSeconds(at.toDouble, tz)),
-          <.span(words)
-        )
-      def line(g: Signal): VdomNode =
-        val inside = StretchEvidence.reachesInto(g, start, end)
-        val lane   = SignalLanes.indexWhere(_._1 == g.kind.name)
-        <.li(
-          ^.key       := g.id,
-          ^.className := s"flex items-baseline gap-2 px-1${if inside then "" else " text-muted-foreground opacity-70"}",
-          <.span(^.className := "w-[5.5rem] shrink-0 tabular-nums", clockSeconds(g.start.toDouble, tz)),
-          <.span(^.className := s"inline-block h-1.5 w-1.5 shrink-0 rounded-full ${SignalLanes(lane)._2}").when(lane >= 0),
-          <.span(^.className := "min-w-0 flex-1", what(g)),
-          <.span(
-            ^.className := "shrink-0 tabular-nums text-muted-foreground",
-            s"until ${clockSeconds(g.end.toDouble, tz)} (${Durations.short(g.end - g.start)})"
-          ).when(g.end > g.start)
-        )
-      val (before, rest)  = lines.span(_.start < start)
-      val (during, after) = rest.span(_.start < end)
-      <.div(
-        ^.className := "space-y-1",
-        <.div(^.className := "font-medium", "What you did around it"),
-        if lines.isEmpty then <.div(^.className := "text-muted-foreground", "The recorder lists no signals of these threads here.")
-        else
-          <.ul(
-            ^.className := "space-y-0.5",
-            before.map(line).toVdomArray,
-            mark(start, "Shared stretch starts"),
-            during.map(line).toVdomArray,
-            mark(end, "Shared stretch ends"),
-            after.map(line).toVdomArray
-          )
-      )
-
-    /** The decision panel of the shared stretches asked for, next to where it was asked for: one stretch with every
-      * way to decide it, or a run of them decided together, each still open to its own decision below.
+    /** The panel of the shared stretches asked for, next to where it was asked for: the run they belong to, as one
+      * timeline that ends in who gets it.
       */
     private def decisionPanel(p: Props, s: State, tz: String, screen: SessionScreenJs, th: Threads): VdomNode =
       val runs = sharedRuns(s.shared.getOrElse(Vector.empty))
       s.deciding.flatMap(d => runs.find(_.keys == d.keys).orElse(runs.find(_.keys.exists(d.keys.contains))).map(d -> _))
         .fold(EmptyVdom: VdomNode) { (d, run) =>
-          val width = 440.0
-          val left  = math.max(8.0, math.min(d.x + 12, dom.window.innerWidth - width - 8))
-          val top   = math.max(8.0, math.min(d.y - 20, dom.window.innerHeight * 0.3))
-          def card(b: Block): VdomNode =
-            BlockCard.Component.withKey(b.key)(BlockCard.Props(
-              b,
-              tz,
-              b.titles.toMap,
-              busy = s.busy,
-              key = keyOf(b),
-              decide = decide(run.root),
-              undecide = undecide,
-              openThread = p.openThread,
-              foldDecided = false
-            ))
-          val keys  = run.blocks.map(keyOf)
+          val width   = 440.0
+          val left    = math.max(8.0, math.min(d.x + 12, dom.window.innerWidth - width - 8))
+          val top     = math.max(8.0, math.min(d.y - 20, dom.window.innerHeight * 0.3))
+          val pieces  = run.blocks.map(b => keyOf(b) -> b.durationMs.toLong)
+          val decided = run.blocks.map(b => nullable(b.decision).flatMap(d => Allocation.decode(WireJs.fromJs(d))))
+          // A split of a run is cut along its stretches; anything else is the same for each.
+          def decideAll(a: Allocation): Callback =
+            a match
+              case Allocation.Portions(ms) if pieces.length > 1 => decideEach(run.root, Allocation.spread(ms, pieces))
+              case _                                            => decideEach(run.root, pieces.map(_._1 -> a))
           <.div(
-            ^.className := "fixed z-[80] max-h-[70vh] space-y-2 overflow-auto rounded-md border border-border bg-card p-3 text-xs shadow-lg",
+            ^.className := "fixed z-[80] max-h-[70vh] overflow-auto rounded-md border border-border bg-card p-3 text-xs shadow-lg",
             ^.style     := js.Dynamic.literal("left" -> left, "top" -> top, "width" -> width),
-            <.div(
-              ^.className := "flex items-center gap-2",
-              <.span(
-                ^.className := "font-medium",
-                s"Shared ${clockSeconds(run.start, tz)}–${clockSeconds(run.end, tz)} · ${Durations.short(run.durationMs.toLong)}"
-              ),
-              <.span(^.className := "text-muted-foreground", s"${run.blocks.length} stretches back to back").when(run.blocks.length > 1),
-              <.button(
-                ^.`type`    := "button",
-                ^.className := "ml-auto rounded px-1 text-muted-foreground hover:bg-muted",
-                ^.onClick --> $.modState(_.copy(deciding = None)),
-                "✕"
-              )
-            ),
-            evidence(run, signalsOf(screen), tz, th),
-            if run.blocks.length == 1 then card(run.blocks.head)
-            else
-              TagMod(
-                <.div(
-                  ^.className := "flex flex-wrap items-center gap-2",
-                  run.threadIds.map(t =>
-                    <.button(
-                      ^.key       := t,
-                      ^.`type`    := "button",
-                      ^.className := buttonClass,
-                      ^.disabled  := s.busy,
-                      ^.onClick --> decideRun(run.root, keys, Allocation.WholeTo(t)),
-                      s"All to ${th.title(t).take(30)}"
-                    )
-                  ).toVdomArray,
-                  <.button(
-                    ^.`type`    := "button",
-                    ^.className := buttonClass,
-                    ^.disabled  := s.busy,
-                    ^.onClick --> decideRun(run.root, keys, Allocation.Nobody),
-                    "Nobody gets it"
-                  ),
-                  <.button(
-                    ^.`type`    := "button",
-                    ^.className := buttonClass,
-                    ^.disabled  := s.busy,
-                    ^.onClick --> undecideRun(run.blocks.filter(_.decision != null).map(keyOf)),
-                    "Undo decisions"
-                  ).when(run.blocks.exists(_.decision != null))
-                ),
-                <.details(
-                  <.summary(^.className := "cursor-pointer select-none text-muted-foreground", "Each stretch on its own, with what went on in it"),
-                  <.div(^.className := "space-y-1", run.blocks.map(card).toVdomArray)
-                )
-              )
+            SharedDecision.Component.withKey(run.keys.mkString(" "))(SharedDecision.Props(
+              start = run.start.toLong,
+              end = run.end.toLong,
+              threadIds = run.threadIds,
+              title = th.title,
+              billable = run.blocks.head.billableThreadIds.toSet,
+              decision = Option.when(decided.forall(_.nonEmpty))(Allocation.join(pieces.map(_._2).zip(decided.flatten))),
+              signals = signalsOf(screen),
+              timeZone = tz,
+              busy = s.busy,
+              decide = decideAll,
+              undo = undecideRun(run.blocks.filter(_.decision != null).map(keyOf)),
+              openThread = p.openThread,
+              close = $.modState(_.copy(deciding = None))
+            ))
           )
         }
 

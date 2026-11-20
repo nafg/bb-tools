@@ -30,3 +30,10 @@ class DecisionsTest extends munit.FunSuite:
   test("the pieces of a key are the stored keys inside it with its threads"):
     val stored = Seq(key(0, 4), key(4, 10), key(10, 12), BlockKey(Day, at(0), at(4), Set("a")), key(0, 10))
     assertEquals(Decisions.piecesOf(key(0, 10), stored).toSet, Set(key(0, 4), key(4, 10)))
+
+  test("a split of back-to-back pieces fills them in order, and never gives a piece more than it holds"):
+    val pieces = Seq("p1" -> 10L, "p2" -> 30L)
+    assertEquals(
+      Allocation.spread(Map("a" -> 15L, "b" -> 20L), pieces),
+      Vector("p1" -> Allocation.Portions(Map("a" -> 10L)), "p2" -> Allocation.Portions(Map("a" -> 5L, "b" -> 20L)))
+    )
