@@ -1146,43 +1146,57 @@ object SessionsView:
           ).when(sole > 0)
         )
 
-    /** The panel of the shared stretches asked for, next to where it was asked for: the run they belong to, as one
-      * timeline that ends in who gets it.
+    /** The area of shared time holding the stretches asked for: every shared stretch of the session close to them, as
+      * one timeline to decide them on.
       */
     private def decisionPanel(p: Props, s: State, tz: String, screen: SessionScreenJs, th: Threads): VdomNode =
-      val runs = sharedRuns(s.shared.getOrElse(Vector.empty))
-      s.deciding.flatMap(d => runs.find(_.keys == d.keys).orElse(runs.find(_.keys.exists(d.keys.contains))).map(d -> _))
-        .fold(EmptyVdom: VdomNode) { (d, run) =>
-          val width   = 440.0
-          val left    = math.max(8.0, math.min(d.x + 12, dom.window.innerWidth - width - 8))
-          val top     = math.max(8.0, math.min(d.y - 20, dom.window.innerHeight * 0.3))
-          val pieces  = run.blocks.map(b => keyOf(b) -> b.durationMs.toLong)
+      val runs  = sharedRuns(s.shared.getOrElse(Vector.empty))
+      val areas = OverlapArea.group(runs)(_.start.toLong, _.end.toLong)
+      s.deciding.flatMap(d => areas.find(_.exists(_.keys.exists(d.keys.contains)))).fold(EmptyVdom: VdomNode) { area =>
+        val byId = area.map(r => r.keys.mkString(" ") -> r).toMap
+        def pieces(run: SharedRun) = run.blocks.map(b => keyOf(b) -> b.durationMs.toLong)
+        def decisionOf(run: SharedRun): Option[Allocation] =
           val decided = run.blocks.map(b => nullable(b.decision).flatMap(d => Allocation.decode(WireJs.fromJs(d))))
-          // A split of a run is cut along its stretches; anything else is the same for each.
-          def decideAll(a: Allocation): Callback =
+          Option.when(decided.forall(_.nonEmpty))(Allocation.join(pieces(run).map(_._2).zip(decided.flatten)))
+        // A split of a run is cut along its stretches; anything else is the same for each.
+        def decide(id: String, a: Allocation): Callback =
+          byId.get(id).fold(Callback.empty) { run =>
             a match
-              case Allocation.Portions(ms) if pieces.length > 1 => decideEach(run.root, Allocation.spread(ms, pieces))
-              case _                                            => decideEach(run.root, pieces.map(_._1 -> a))
-          <.div(
-            ^.className := "fixed z-[80] max-h-[70vh] overflow-auto rounded-md border border-border bg-card p-3 text-xs shadow-lg",
-            ^.style     := js.Dynamic.literal("left" -> left, "top" -> top, "width" -> width),
-            SharedDecision.Component.withKey(run.keys.mkString(" "))(SharedDecision.Props(
-              start = run.start.toLong,
-              end = run.end.toLong,
-              threadIds = run.threadIds,
-              title = th.title,
-              billable = run.blocks.head.billableThreadIds.toSet,
-              decision = Option.when(decided.forall(_.nonEmpty))(Allocation.join(pieces.map(_._2).zip(decided.flatten))),
-              signals = signalsOf(screen),
-              timeZone = tz,
-              busy = s.busy,
-              decide = decideAll,
-              undo = undecideRun(run.blocks.filter(_.decision != null).map(keyOf)),
-              openThread = p.openThread,
-              close = $.modState(_.copy(deciding = None))
-            ))
-          )
-        }
+              case Allocation.Portions(ms) if run.blocks.length > 1 => decideEach(run.root, Allocation.spread(ms, pieces(run)))
+              case _                                               => decideEach(run.root, pieces(run).map(_._1 -> a))
+          }
+        def undo(id: String): Callback =
+          byId.get(id).fold(Callback.empty)(run => undecideRun(run.blocks.filter(_.decision != null).map(keyOf)))
+        <.div(
+          ^.className := "fixed z-[80] max-h-[90vh] overflow-auto rounded-md border border-border bg-card p-3 text-xs shadow-lg",
+          ^.style     := js.Dynamic.literal(
+            "left"      -> "50%",
+            "top"       -> "5vh",
+            "transform" -> "translateX(-50%)",
+            "width"     -> s"min(96vw, ${16 + 18 * area.flatMap(_.threadIds).distinct.length}rem)"
+          ),
+          OverlapAreaView.Component.withKey(area.head.keys.head)(OverlapAreaView.Props(
+            shared = area.map(run =>
+              OverlapAreaView.Shared(
+                run.keys.mkString(" "),
+                run.start.toLong,
+                run.end.toLong,
+                run.threadIds,
+                run.blocks.head.billableThreadIds.toSet,
+                decisionOf(run)
+              )
+            ),
+            title = th.title,
+            signals = signalsOf(screen),
+            timeZone = tz,
+            busy = s.busy,
+            decide = decide,
+            undo = undo,
+            openThread = p.openThread,
+            close = $.modState(_.copy(deciding = None))
+          ))
+        )
+      }
 
     /** Where a plan's entries go in Zoho, in words. */
     private def targetText(plan: PlanJs): String =
