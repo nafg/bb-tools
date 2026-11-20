@@ -31,3 +31,11 @@ class StarterTest extends munit.FunSuite:
   test("a starter survives being kept as text"):
     val all = Seq(None, Some(Starter.User), Some(Starter.Threads(Set("b", "a"))))
     all.foreach(s => assertEquals(Starter.decode(Starter.encode(s)), s))
+
+  test("a message is the user's unless another thread, bb, an automation or a plugin sent it"):
+    assert(ordinary.isUserMessage)
+    assert(!ordinary.copy(senderThreadId = Some("t")).isUserMessage)
+    assert(!ordinary.copy(text = "[bb automation due:auto_x]").isUserMessage)
+    assert(!ordinary.copy(originPluginId = Some("some-plugin")).isUserMessage)
+    assert(!ordinary.copy(text = "BB plan-progress automatic reminder: several work calls have run.").isUserMessage)
+    assert(!ordinary.copy(initiator = "system").isUserMessage)
