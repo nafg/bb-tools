@@ -6,6 +6,7 @@ import billingcore.{
   BillingRpc,
   BlockKey,
   CivilDate,
+  Durations,
   MappingSource,
   ProjectZoho,
   Reply,
@@ -151,7 +152,7 @@ object BlockCard:
       <.div(
         ^.className := "flex flex-wrap items-center gap-2",
         <.span(^.className := "font-medium", s"${clock(b.start, p.timeZone)}–${clock(b.end, p.timeZone)}"),
-        <.span(^.className := "text-muted-foreground", hoursMinutes(b.durationMs)),
+        <.span(^.className := "text-muted-foreground", Durations.short(b.durationMs.toLong)),
         nullable(b.decision).map(d =>
           <.span(^.className := "rounded bg-green-500/20 px-1.5 text-xs", describe(p, d))
         ),

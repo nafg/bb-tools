@@ -119,6 +119,10 @@ thread's **ledger**:
   day with every thread named and its context. Every stretch involving a
   client thread needs a choice before sending: all of it to one thread, a
   split by minutes, or nobody. Decisions are keyed by the stretch itself.
+  Deciding one on the Sessions tab shows what the recorder saw around it, to
+  the second: which thread was on screen, when you spoke, sent or listened,
+  and each thread's signals on either side that bridged its gap across the
+  stretch.
 - **State, always stated**: the screen is a state machine (`LedgerPhase` in
   `billing-app`: loading, reviewing, writing summaries, sending, sent,
   failed); every screen is a function of the phase, a change that does not

@@ -50,10 +50,7 @@ final case class SessionScreenResult(
   /** The billing roots whose summaries are being written now. */
   summarizing: Set[String],
   /** The recorded signals of the chosen session's threads that start in it. */
-  signals: Vector[SignalMark])
-
-/** A recorded signal where it starts: its kind is the activity recorder's name for it (`speech`, `message`, …). */
-final case class SignalMark(threadId: String, kind: String, at: Long)
+  signals: Vector[activitycore.Signal])
 
 /** A window as the submission panel shows it: with its day, clock times, and one-line summary. */
 final case class WindowLine(
@@ -687,7 +684,6 @@ final class Service(
         store.submissionsOf(None).map(sub => sub.id -> sub.createdAt.toLong).toMap,
         summarizing,
         sigs.filter(g => ids.contains(g.threadId) && g.start >= s.start && g.start <= s.end)
-          .map(g => SignalMark(g.threadId, g.kind.name, g.start))
       )
 
   /** The threads under `root`, every level, archived ones included. */

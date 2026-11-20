@@ -300,6 +300,20 @@ def clock(ms: Double, timeZone: String): String =
   )
   format.format(new js.Date(ms)).asInstanceOf[String]
 
+/** `2:05:32 PM` of an instant in the given zone. */
+def clockSeconds(ms: Double, timeZone: String): String =
+  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
+    "en-US",
+    js.Dynamic.literal(
+      "timeZone"  -> timeZone,
+      "hourCycle" -> "h12",
+      "hour"      -> "numeric",
+      "minute"    -> "2-digit",
+      "second"    -> "2-digit"
+    )
+  )
+  format.format(new js.Date(ms)).asInstanceOf[String]
+
 /** `Oct 18` of an instant in the given zone. */
 def shortDay(ms: Double, timeZone: String): String =
   val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
@@ -325,6 +339,12 @@ def stamp(ms: Double, timeZone: String): String =
 
 def hoursMinutes(ms: Double): String = billingcore.Durations.hoursMinutes(ms.toLong)
 
+/** The session screen's signals. The server read them with the same parser, so a rejection here cannot happen in
+  * practice; it would show no signals, which only takes away an aid.
+  */
+def signalsOf(screen: SessionScreenJs): Vector[activitycore.Signal] =
+  activitycore.ActivityJson.signals(screen.asInstanceOf[js.Dynamic]).getOrElse(Vector.empty)
+
 /** The account or record behind a value of the wire; a value the codec does not know is dropped. */
 def accountOf(value: js.Any): Option[ThreadAccount]             = ThreadAccount.decode(WireJs.fromJs(value))
 def accounts(values: js.Array[js.Any]): Vector[ThreadAccount]   = values.toVector.flatMap(accountOf)
@@ -348,12 +368,6 @@ trait SessionRefJs extends js.Object:
   val unbilledMs: Double
 
 /** The sessions screen's reply: the recent sessions, and the stretches of every thread in the current one. */
-trait SignalMarkJs extends js.Object:
-  val threadId: String
-
-  /** The activity recorder's name for the kind: `speech`, `playback`, `message`, `turn` or `view`. */
-  val kind: String
-  val at: Double
 
 /** One billing root's undecided shared stretches in a session, from the root's own ledger. */
 trait RootSharedJs extends js.Object:
@@ -385,5 +399,7 @@ trait SessionScreenJs extends js.Object:
   /** The billing roots whose summaries are being written now. */
   val summarizing: js.Array[String]
 
-  /** The recorded signals of the session's threads, where each starts. */
-  val signals: js.Array[SignalMarkJs]
+  /** The recorded signals of the session's threads that start in it, as the activity recorder gives them: read them
+    * with [[signalsOf]].
+    */
+  val signals: js.Array[js.Any]
