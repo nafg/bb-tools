@@ -1170,8 +1170,8 @@ object SessionsView:
           case SignalKind.View     => s"$title on screen"
           case SignalKind.Speech   => s"You spoke to $title"
           case SignalKind.Message  => s"You sent $title a message"
-          case SignalKind.Playback => s"$title's reply read aloud"
-          case SignalKind.Turn     => s"$title's agent at work"
+          case SignalKind.Playback => s"A reply in $title read aloud"
+          case SignalKind.Turn     => s"The agent at work in $title"
       def mark(at: Long, words: String): VdomNode =
         <.li(
           ^.key       := s"mark-$words",
