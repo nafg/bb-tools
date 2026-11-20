@@ -1,6 +1,6 @@
 package agentmail
 
-import agentmailcore.{EmailAddress, KnownEmailThread, UnthreadedReply}
+import agentmailcore.{ClientProjects, EmailAddress, KnownEmailThread, UnthreadedReply}
 import bbplugin.*
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -96,7 +96,12 @@ def plugin(bb: BbApi): js.Promise[Unit] =
         |  created_at INTEGER NOT NULL DEFAULT (unixepoch())
         |)""".stripMargin,
       // A JSON array of bare addresses; NULL for threads recorded before it existed.
-      "ALTER TABLE email_threads ADD COLUMN correspondents TEXT"
+      "ALTER TABLE email_threads ADD COLUMN correspondents TEXT",
+      // The user's clients: `client` is a ClientProjects.key, an address or a domain.
+      """CREATE TABLE IF NOT EXISTS client_projects (
+        |  client TEXT PRIMARY KEY,
+        |  project_id TEXT NOT NULL
+        |)""".stripMargin
     )
   )
 
@@ -165,6 +170,12 @@ private object Mapping:
       )
       .run(agentmailThreadId, bbThreadId, lastMessageId, subject, counterparty, js.JSON.stringify(correspondents.toJSArray))
 
+  /** Points a recorded email thread at another bb thread; later messages in it are delivered there. */
+  def reassign(db: SqliteDb, agentmailThreadId: String, bbThreadId: String): Unit =
+    val _ = db
+      .prepare("UPDATE email_threads SET bb_thread_id = ? WHERE agentmail_thread_id = ?")
+      .run(bbThreadId, agentmailThreadId)
+
   def recordLastMessage(db: SqliteDb, agentmailThreadId: String, lastMessageId: String): Unit =
     val _ = db
       .prepare("UPDATE email_threads SET last_message_id = ? WHERE agentmail_thread_id = ?")
@@ -186,6 +197,61 @@ private object Mapping:
         createdAt = str(row.created_at).toLongOption.getOrElse(0L)
       )
     }
+
+/** The user's clients: addresses and domains, each listed as a client of one project. */
+private object Clients:
+  /** Client key -> project id. */
+  def all(db: SqliteDb): Map[String, String] =
+    db.prepare("SELECT * FROM client_projects").all().toList.map(row => str(row.client) -> str(row.project_id)).toMap
+
+  def set(db: SqliteDb, client: String, projectId: String): Unit =
+    val _ = db
+      .prepare(
+        """INSERT INTO client_projects (client, project_id) VALUES (?, ?)
+          |ON CONFLICT (client) DO UPDATE SET project_id = excluded.project_id""".stripMargin
+      )
+      .run(client, projectId)
+
+  /** Whether the client was listed. */
+  def remove(db: SqliteDb, client: String): Boolean =
+    str(db.prepare("DELETE FROM client_projects WHERE client = ?").run(client).changes).toIntOption.exists(_ > 0)
+
+/** bb's projects, the personal project included. */
+private def listProjects(bb: BbApi)(using ExecutionContext): Future[List[js.Dynamic]] =
+  bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture.map(_.toList)
+
+/** Starts a thread in `projectId`, in the project's default environment, with `prompt` as its first message. Returns
+  * its id.
+  */
+private def spawnThread(bb: BbApi, projectId: String, title: String, prompt: String)(using
+    ExecutionContext
+): Future[String] =
+  bb.sdk.threads
+    .spawn(
+      js.Dynamic.literal(
+        "projectId"   -> projectId,
+        "environment" -> js.Dynamic.literal("type" -> "project-default"),
+        "prompt"      -> prompt,
+        "title"       -> title
+      )
+    )
+    .toFuture
+    .map(spawned => str(spawned.id))
+
+/** The title of a thread started for an email thread. */
+private def emailThreadTitle(subject: String, from: String): String =
+  if subject.nonEmpty then s"Email: $subject" else s"Email from $from"
+
+/** The project `idOrName` names: by id, else by name ignoring case. Left explains why none was found. */
+private def resolveProject(projects: List[js.Dynamic], idOrName: String): Either[String, js.Dynamic] =
+  projects.find(p => str(p.id) == idOrName) match
+    case Some(project) => Right(project)
+    case None =>
+      projects.filter(p => str(p.name).equalsIgnoreCase(idOrName)) match
+        case List(project) => Right(project)
+        case Nil           => Left(s"no project named or with id $idOrName (see `bb project list`)")
+        case several =>
+          Left(s"several projects are named $idOrName; give one of their ids: ${several.map(p => str(p.id)).mkString(", ")}")
 
 private object Drafts:
   def lookup(db: SqliteDb, draftId: String): Option[js.Dynamic] =
@@ -397,6 +463,16 @@ object Cli:
             "usage"   -> "bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path"
           ),
           js.Dynamic.literal(
+            "name"    -> "move",
+            "summary" -> "Move an email thread to another bb thread, or to a new thread in a project; its email is delivered there",
+            "usage"   -> "bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)"
+          ),
+          js.Dynamic.literal(
+            "name"    -> "clients",
+            "summary" -> "List, add or remove client addresses and domains; email from a client that starts a new email thread starts a bb thread in their project",
+            "usage"   -> "bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]"
+          ),
+          js.Dynamic.literal(
             "name"    -> "poll",
             "summary" -> "Check for new inbound email now instead of waiting for the schedule",
             "usage"   -> "bb agentmail poll"
@@ -422,10 +498,12 @@ object Cli:
       case "threads" :: rest      => Future.successful(threads(db, rest, ctx))
       case "read" :: rest         => read(settings, rest)
       case "attachment" :: rest   => attachment(bb, settings, rest, ctx)
+      case "move" :: rest         => move(bb, settings, db, rest)
+      case "clients" :: rest      => clients(bb, db, rest)
       case other =>
         Future.successful(
           err(
-            s"unknown command: ${other.mkString(" ")}\nCommands: send, reply, update-draft, drafts, threads, read, attachment, poll"
+            s"unknown command: ${other.mkString(" ")}\nCommands: send, reply, update-draft, drafts, threads, read, attachment, move, clients, poll"
           )
         )
     result.recover { case e => err(e.getMessage) }
@@ -564,6 +642,51 @@ object Cli:
             }
           }
         }
+
+  private def move(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, argv: List[String]): Future[js.Dynamic] =
+    val (flags, _) = parseArgs(argv)
+    val moved = (
+      flags.get("thread").flatMap(_.headOption),
+      flags.get("to").flatMap(_.headOption),
+      flags.get("project").flatMap(_.headOption)
+    ) match
+      case (None, _, _)                        => Future.successful(Left("--thread is required (see `bb agentmail threads --all`)"))
+      case (Some(thread), Some(to), None)      => Poller.moveToThread(bb, settings, db, thread, to)
+      case (Some(thread), None, Some(project)) => Poller.moveToProject(bb, settings, db, thread, project)
+      case _ => Future.successful(Left("give exactly one of --to BB_THREAD_ID and --project PROJECT"))
+    moved.map(_.fold(err, ok))
+
+  private def clients(bb: BbApi, db: SqliteDb, argv: List[String]): Future[js.Dynamic] =
+    val (flags, positional) = parseArgs(argv)
+    positional match
+      case Nil =>
+        listProjects(bb).map { projects =>
+          val listed = Clients.all(db).toList.sortBy(_._1)
+          if listed.isEmpty then ok("No clients listed.")
+          else
+            ok(listed.map { (client, projectId) =>
+              val name = projects.find(p => str(p.id) == projectId).fold("(project no longer exists)")(p => str(p.name))
+              s"$client  project=$name ($projectId)"
+            }.mkString("\n"))
+        }
+      case List("add", entry) =>
+        (ClientProjects.key(entry), flags.get("project").flatMap(_.headOption)) match
+          case (None, _) => Future.successful(err(s"not an email address or a domain: $entry"))
+          case (_, None) => Future.successful(err("--project is required (see `bb project list`)"))
+          case (Some(client), Some(project)) =>
+            listProjects(bb).map { projects =>
+              resolveProject(projects, project) match
+                case Left(problem) => err(problem)
+                case Right(target) =>
+                  Clients.set(db, client, str(target.id))
+                  ok(s"$client is listed as a client of ${str(target.name)}.")
+            }
+      case List("remove", entry) =>
+        Future.successful(ClientProjects.key(entry) match
+          case Some(client) if Clients.remove(db, client) => ok(s"$client is no longer listed as a client.")
+          case _ => err(s"$entry is not listed as a client (see `bb agentmail clients`)"))
+      case _ =>
+        Future.successful(err("usage: bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]"))
 
   private def attachment(
       bb: BbApi,
@@ -1130,44 +1253,119 @@ object Poller:
       }
     }
 
+  /** Spawns a bb thread in `projectId` that starts with `prompt` and owns the email thread. Returns its id. */
+  private def spawnOwner(
+      bb: BbApi,
+      db: SqliteDb,
+      full: js.Dynamic,
+      agentmailThreadId: String,
+      projectId: String,
+      prompt: String,
+      correspondents: List[String]
+  )(using ExecutionContext): Future[String] =
+    val subject = str(full.subject)
+    val from    = str(full.selectDynamic("from"))
+    spawnThread(bb, projectId, emailThreadTitle(subject, from), prompt).map { spawnedId =>
+      Mapping.record(db, agentmailThreadId, spawnedId, str(full.message_id), subject, from, correspondents)
+      spawnedId
+    }
+
+  /** What a thread in the personal project is asked to do with an email nothing else claimed. */
+  private def sortingInstructions(agentmailThreadId: String): String =
+    s"""This email reached the agent inbox, but no bb thread owns its email thread and no address on it is listed as a client of a project, so it came here, to the personal project, to be sorted. Before working on it, find where it belongs:
+       |
+       |- If it continues work an existing bb thread is doing, look for that thread (`bb thread search WORDS`, `bb thread list`) and move the email there: `bb agentmail move --thread $agentmailThreadId --to BB_THREAD_ID`. That thread gets the email, and later replies in this email thread go to it too. Then archive this thread: `bb thread archive --self`.
+       |- If it is new work for one of the user's projects (`bb project list`), start a thread there with it: `bb agentmail move --thread $agentmailThreadId --project PROJECT`. Then ask the user whether to list the sender's address or domain as a client of that project, so that email from them goes straight there; only if they agree, run `bb agentmail clients add ADDRESS_OR_DOMAIN --project PROJECT`.
+       |- If you can't tell where it belongs, or whether it needs any work, ask the user.""".stripMargin
+
+  /** Starts a bb thread for a message no known email thread continues: in the project its addresses are listed as a
+    * client of, else in the personal project, asked to sort it. Returns the bb thread id.
+    */
   private def spawnForUnmatched(
       bb: BbApi,
       db: SqliteDb,
       full: js.Dynamic,
       agentmailThreadId: String,
-      text: String,
       correspondents: List[String]
   )(using ExecutionContext): Future[String] =
-    bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture.flatMap { projects =>
-      projects.find(p => str(p.kind) == "personal") match
-        case None => Future.failed(AgentMailException("no personal project found for unmatched inbound email"))
-        case Some(personal) =>
-          val subject = str(full.subject)
-          val title   = if subject.nonEmpty then s"Email: $subject" else s"Email from ${str(full.selectDynamic("from"))}"
-          bb.sdk.threads
-            .spawn(
-              js.Dynamic.literal(
-                "projectId"   -> str(personal.id),
-                "environment" -> js.Dynamic.literal("type" -> "project-default"),
-                "prompt"      -> text,
-                "title"       -> title
-              )
-            )
-            .toFuture
-            .map { spawned =>
-              val spawnedId = str(spawned.id)
-              Mapping.record(
-                db,
-                agentmailThreadId,
-                spawnedId,
-                str(full.message_id),
-                subject,
-                str(full.selectDynamic("from")),
-                correspondents
-              )
-              spawnedId
-            }
+    listProjects(bb).flatMap { projects =>
+      val text   = formatInbound(full, agentmailThreadId, None)
+      val listed = ClientProjects.projectFor(str(full.selectDynamic("from")), correspondents, Clients.all(db))
+      listed.flatMap(id => projects.find(p => str(p.id) == id)) match
+        case Some(project) =>
+          val note =
+            s"""This email started a new thread here because an address on it is listed as a client of this project (`bb agentmail clients`)."""
+          spawnOwner(bb, db, full, agentmailThreadId, str(project.id), s"$text\n\n$note", correspondents)
+        case None =>
+          listed.foreach(id => bb.log.warn(s"client project $id no longer exists; sorting email thread $agentmailThreadId"))
+          projects.find(p => str(p.kind) == "personal") match
+            case None => Future.failed(AgentMailException("no personal project found for unmatched inbound email"))
+            case Some(personal) =>
+              val prompt = s"$text\n\n${sortingInstructions(agentmailThreadId)}"
+              spawnOwner(bb, db, full, agentmailThreadId, str(personal.id), prompt, correspondents)
     }
+
+  /** The received messages of an email thread, formatted as delivered, preceded by a note that it moved from `fromBbThread`. */
+  private def movedText(client: AgentMailClient, agentmailThreadId: String, fromBbThread: String)(using
+      ExecutionContext
+  ): Future[String] =
+    client.getThread(agentmailThreadId).map { thread =>
+      val received = thread.messages
+        .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
+        .fold(List.empty[js.Dynamic])(_.toList)
+        .filterNot(m => strArray(m.labels).contains("sent"))
+      val messages = received.map(formatInbound(_, agentmailThreadId, None))
+      (s"Email thread $agentmailThreadId was moved here from bb thread $fromBbThread; its email follows." :: messages)
+        .mkString("\n\n")
+    }
+
+  /** Moves a recorded email thread to an existing bb thread: delivers its received email there, and later messages go
+    * there too. Left explains why it could not.
+    */
+  def moveToThread(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, agentmailThreadId: String, toBbThread: String)(
+      using ExecutionContext
+  ): Future[Either[String, String]] =
+    Mapping.lookup(db, agentmailThreadId) match
+      case None => Future.successful(Left(s"unknown email thread: $agentmailThreadId (see `bb agentmail threads --all`)"))
+      case Some(row) if str(row.bb_thread_id) == toBbThread =>
+        Future.successful(Left(s"email thread $agentmailThreadId already belongs to $toBbThread"))
+      case Some(row) =>
+        val fromBbThread = str(row.bb_thread_id)
+        for
+          client <- clientFromSettings(settings)
+          text   <- movedText(client, agentmailThreadId, fromBbThread)
+          _      <- deliverToThread(bb, toBbThread, text)
+        yield
+          Mapping.reassign(db, agentmailThreadId, toBbThread)
+          publishChanged(bb, fromBbThread)
+          publishChanged(bb, toBbThread)
+          Right(s"Moved email thread $agentmailThreadId to $toBbThread, and delivered its email there.")
+
+  /** Moves a recorded email thread to a new bb thread in `project` (an id or name) that starts with its received
+    * email. Left explains why it could not.
+    */
+  def moveToProject(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, agentmailThreadId: String, project: String)(
+      using ExecutionContext
+  ): Future[Either[String, String]] =
+    Mapping.lookup(db, agentmailThreadId) match
+      case None => Future.successful(Left(s"unknown email thread: $agentmailThreadId (see `bb agentmail threads --all`)"))
+      case Some(row) =>
+        val fromBbThread = str(row.bb_thread_id)
+        listProjects(bb).flatMap { projects =>
+          resolveProject(projects, project) match
+            case Left(problem) => Future.successful(Left(problem))
+            case Right(target) =>
+              val title = emailThreadTitle(str(row.subject), str(row.counterparty))
+              for
+                client    <- clientFromSettings(settings)
+                text      <- movedText(client, agentmailThreadId, fromBbThread)
+                spawnedId <- spawnThread(bb, str(target.id), title, text)
+              yield
+                Mapping.reassign(db, agentmailThreadId, spawnedId)
+                publishChanged(bb, fromBbThread)
+                publishChanged(bb, spawnedId)
+                Right(s"Moved email thread $agentmailThreadId to new thread $spawnedId in project ${str(target.name)}.")
+        }
 
   /** Delivers a message whose email thread has no bb thread yet: to the bb thread of the known email thread it
     * continues by subject and sender, else to a new bb thread. Returns the bb thread id.
@@ -1190,7 +1388,7 @@ object Poller:
           original.bbThreadId
         }
       case None =>
-        spawnForUnmatched(bb, db, full, agentmailThreadId, formatInbound(full, agentmailThreadId, None), correspondents)
+        spawnForUnmatched(bb, db, full, agentmailThreadId, correspondents)
 
   private def processMessage(bb: BbApi, db: SqliteDb, client: AgentMailClient, inbox: String, item: js.Dynamic)(using
       ExecutionContext

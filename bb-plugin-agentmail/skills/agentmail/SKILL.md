@@ -59,6 +59,28 @@ read the full back-and-forth in the Email panel, so keep your summary of a
 received email brief and include the `::agentmail{}` directive (no draft
 attribute) to link the panel.
 
+## Email that belongs somewhere else
+
+Email that doesn't continue a known email thread starts a new bb thread: in
+the project its sender is listed as a client of, or else in the personal
+project, with instructions to sort it. If an email thread reached the wrong bb
+thread, move it:
+
+```
+bb agentmail move --thread AGENTMAIL_THREAD_ID --to BB_THREAD_ID      # to an existing bb thread
+bb agentmail move --thread AGENTMAIL_THREAD_ID --project PROJECT      # to a new thread in a project
+```
+
+Its email so far is delivered there, and later replies go there too.
+
+The user's clients are addresses and domains listed for a project. List them
+with `bb agentmail clients`; change them only when the user asks or agrees:
+
+```
+bb agentmail clients add ADDRESS_OR_DOMAIN --project PROJECT
+bb agentmail clients remove ADDRESS_OR_DOMAIN
+```
+
 ## Inspecting
 
 ```
