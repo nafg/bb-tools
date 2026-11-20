@@ -116,11 +116,13 @@ bill first, as a box per thread down a shared time axis:
 - **Shared time to settle**: a stretch when two or more threads were open at
   once, cut anew whenever the set of open threads changes. Every stretch
   involving a client thread needs a choice before sending. Clicking one opens
-  a single timeline of what the recorder saw around it, to the second: which
-  thread was on screen, when you spoke, wrote or listened, and each thread's
-  signals on either side that bridged its gap across the stretch. It ends in
-  who gets it: one thread, nobody, or a split. Decisions are keyed by the
-  stretch itself. "Give each to its only client thread" decides every
+  its whole area of shared time (shared stretches no more than five minutes
+  apart) as one timeline: a column per thread showing, to the second, when it
+  was on screen, when you spoke, wrote or listened, and each thread's signals
+  on either side that bridged its gap across a stretch. Each shared stretch is
+  a band across it; a click in a thread's column inside a band gives the
+  stretch to that thread, and the band's edge offers nobody or a split.
+  Decisions are keyed by the stretch itself. "Give each to its only client thread" decides every
   stretch that has exactly one.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
   days of a send, for checking against double billing.
