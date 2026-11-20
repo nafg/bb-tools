@@ -38,8 +38,22 @@ final case class TurnRequest(
   text: String,
   /** The request that started the thread, for which `parentThreadId` is the thread that spawned it. */
   startsThread: Boolean,
-  parentThreadId: Option[String]
-)
+  parentThreadId: Option[String],
+  /** The plugin that sent the message, when one did. */
+  originPluginId: Option[String] = None
+):
+  /** Whether the user wrote this message: not another thread, bb, an automation or a plugin. Automations arrive tagged
+    * as the user, so their `[bb ` prefix is the only sign of them. A plugin's message carries `originPluginId`, except
+    * plan-progress reminders sent before bb stamped it, which only their opening words give away.
+    */
+  def isUserMessage: Boolean =
+    val t = text.trim
+    initiator == "user" && senderThreadId.forall(_.isEmpty) && originPluginId.forall(_.isEmpty) &&
+      !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
+
+object TurnRequest:
+  /** How a plan-progress reminder begins. */
+  val UnstampedReminder = "BB plan-progress automatic reminder:"
 
 object Starter:
   /** The system messages that wake a thread because a thread it started has finished, failed or needs help. */

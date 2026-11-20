@@ -82,8 +82,9 @@ private object Converse:
 private object ThreadEvents:
   val Types     = js.Array("client/turn/requested", "turn/input/accepted", "turn/started", "turn/completed")
   val PageLimit = 100 // the most bb serves per request
-  // Versioned: reading turn requests and their acceptance (who started each turn) meant reading every thread again.
-  def cursor(threadId: String): String = s"thread-v2:$threadId"
+  // Versioned: a change to what is read from a thread's events means reading every thread again. v2 read who started
+  // each turn; v3 stopped taking messages plugins send for the user's, and removes the ones recorded before.
+  def cursor(threadId: String): String = s"thread-v3:$threadId"
 
 private val DefaultGapMs        = 300_000L
 private val DefaultStaleAfterMs = 86_400_000L
@@ -202,6 +203,9 @@ final class Store(storage: BbStorageArea):
           }
         }
 
+  def delete(source: String, id: String): Unit =
+    val _ = db.prepare("DELETE FROM signals WHERE source = ? AND id = ?").run(source, id)
+
   def setEnd(source: String, id: String, end: Long): Unit =
     val _ = db.prepare("UPDATE signals SET end_at = ? WHERE source = ? AND id = ?").run(end.toDouble, source, id)
 
@@ -308,8 +312,12 @@ final class ThreadIngest(bb: BbApi, store: Store):
     val at       = number(row.createdAt).map(_.toLong)
     (str(row.`type`), at) match
       case ("client/turn/requested", Some(at)) =>
-        if isUserMessage(row.data) then store.upsert(Signal(str(row.id), threadId, SignalKind.Message, at, at, Source))
-        store.setRequestStarter(threadId, str(row.data.requestId), starterOf(info, row.data))
+        val request = turnRequest(info, row.data)
+        // A message once taken for the user's and no longer is goes: the reader reads every thread again when the
+        // rule changes.
+        if request.isUserMessage then store.upsert(Signal(str(row.id), threadId, SignalKind.Message, at, at, Source))
+        else store.delete(Source, str(row.id))
+        store.setRequestStarter(threadId, str(row.data.requestId), Option.unless(info.hidden)(request).flatMap(Starter.of))
       case ("turn/input/accepted", Some(_)) =>
         store.requestStarter(threadId, str(row.data.clientRequestId)).foreach(starter =>
           store.setTurnStarter(threadId, str(row.scope.turnId), starter)
@@ -324,37 +332,27 @@ final class ThreadIngest(bb: BbApi, store: Store):
         }
       case _ => ()
 
-  /** Who started the turn this request begins, when it is work the user set going. A hidden thread is one of bb's
-    * own workers (recap, summaries), which never counts.
+  /** The turn request as the recorder reads it. A hidden thread is one of bb's own workers (recap, summaries), whose
+    * turns the caller never counts as work the user set going.
     */
-  private def starterOf(info: ThreadInfo, data: js.Dynamic): Option[Starter] =
-    if info.hidden then None
-    else
-      val subject = data.systemMessageSubject
-      val subjectIds =
-        if !isDefined(subject) || subject == null then Set.empty[String]
-        else
-          val own      = Option(str(subject.threadId)).filter(_.nonEmpty).toSet
-          val outcomes = subject.outcomes.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold(Set.empty[String])(_.iterator.map(o => str(o.threadId)).filter(_.nonEmpty).toSet)
-          own ++ outcomes
-      Starter.of(
-        TurnRequest(
-          initiator = str(data.initiator),
-          senderThreadId = Option(str(data.senderThreadId)).filter(_.nonEmpty),
-          systemMessageKind = str(data.systemMessageKind),
-          subjectThreadIds = subjectIds,
-          text = text(data),
-          startsThread = isDefined(data.target) && str(data.target.kind) == "thread-start",
-          parentThreadId = info.parentThreadId
-        )
-      )
-
-  /** A message the user wrote: not one an agent, bb, or an automation sent.
-    * Automations arrive tagged as the user, so their "[bb " prefix is the
-    * only sign of them.
-    */
-  private def isUserMessage(data: js.Dynamic): Boolean =
-    str(data.initiator) == "user" && str(data.senderThreadId).isEmpty && !text(data).startsWith("[bb ")
+  private def turnRequest(info: ThreadInfo, data: js.Dynamic): TurnRequest =
+    val subject = data.systemMessageSubject
+    val subjectIds =
+      if !isDefined(subject) || subject == null then Set.empty[String]
+      else
+        val own      = Option(str(subject.threadId)).filter(_.nonEmpty).toSet
+        val outcomes = subject.outcomes.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold(Set.empty[String])(_.iterator.map(o => str(o.threadId)).filter(_.nonEmpty).toSet)
+        own ++ outcomes
+    TurnRequest(
+      initiator = str(data.initiator),
+      senderThreadId = Option(str(data.senderThreadId)).filter(_.nonEmpty),
+      systemMessageKind = str(data.systemMessageKind),
+      subjectThreadIds = subjectIds,
+      text = text(data),
+      startsThread = isDefined(data.target) && str(data.target.kind) == "thread-start",
+      parentThreadId = info.parentThreadId,
+      originPluginId = Option(str(data.originPluginId)).filter(_.nonEmpty)
+    )
 
   private def text(data: js.Dynamic): String =
     data.input.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold("") { blocks =>
