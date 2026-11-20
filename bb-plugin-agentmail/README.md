@@ -45,6 +45,8 @@ bb agentmail reply --thread AGENTMAIL_THREAD_ID --body TEXT [--html HTML] [--att
 bb agentmail threads [--all]
 bb agentmail read --thread AGENTMAIL_THREAD_ID
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
+bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
+bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 bb agentmail poll
 ```
 
@@ -74,9 +76,28 @@ email thread that meets both of these:
 
 The message goes to the bb thread of the match with the longest subject, then
 the most recent, and says why it was matched there. Its AgentMail thread is
-recorded for that bb thread, so later messages in it are matched by id. Only
-when nothing matches does the message start a new bb thread in the personal
-project.
+recorded for that bb thread, so later messages in it are matched by id.
+
+## Email that starts a conversation
+
+A message that matches no known email thread starts a new bb thread, and the
+email thread belongs to it from then on. Where that thread starts depends on
+the user's list of clients (`bb agentmail clients`): addresses and domains,
+each listed as a client of one project. A domain covers its subdomains, and a
+listed address outranks its domain.
+
+- If the sender is listed, the thread starts in the sender's project. If the
+  sender isn't, but the message's other addresses (To, Cc, Reply-To) that are
+  listed are all clients of one project, it starts there; this covers the user
+  copying the agent inbox on a conversation with a client.
+- Otherwise it starts in the personal project, asked first to sort the email:
+  move it to the existing bb thread it continues, or to a new thread in the
+  project it is new work for (then asking the user whether to list the
+  sender as that project's client), or ask the user.
+
+`bb agentmail move` moves an email thread to another bb thread (`--to`) or to
+a new thread in a project (`--project`, an id or name). The email received so
+far is delivered there, and later messages in the email thread go there too.
 
 The matching rules are in `agentmail-core` (tested on the JVM with
 `npm test`).
