@@ -5,6 +5,8 @@ import billingcore.{Allocation, Durations, StretchEvidence}
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
 
+import scala.scalajs.js
+
 /** The signal kinds, in their lanes left to right when they need lanes, each with its dot's colour and what it means.
   */
 private[billingapp] val SignalLanes = Vector(
@@ -47,8 +49,10 @@ object SharedDecision:
     private def thread(p: Props, id: String): VdomNode =
       <.button(
         ^.`type`    := "button",
-        // Inline, so a long name wraps with the sentence around it instead of standing as a centred box.
-        ^.className := "inline text-left font-medium hover:underline",
+        // Inline, so a long name wraps with the sentence around it instead of standing as a centred box. A style, since
+        // the host's stylesheet has no `inline` class.
+        ^.className := "text-left font-medium hover:underline",
+        ^.style     := js.Dynamic.literal("display" -> "inline"),
         ^.title     := "Open this thread",
         ^.onClick --> p.openThread(id),
         p.title(id)
