@@ -22,6 +22,10 @@ parent design thread; dates are 2026.
 - **Entry notes come from a model run in a hidden thread** on a model the user picks (see the summaries section of the
   README). The user will not supply an API key.
 - **All of billing is doable by an agent**, but sending always waits for the user's confirmation in the thread.
+- **The Sessions tab is where time is billed** (Nov 2026). The per-thread review screen was removed: its only
+  remaining uses were editing entry notes, which moved to the Sessions tab, and seeing a thread's older time, which "Bill
+  in Sessions →" on the To bill tab now opens. Shared time is decided on one timeline per area of overlap, by clicking
+  in a thread's column, not through a list of choices.
 
 ## Turned down
 
