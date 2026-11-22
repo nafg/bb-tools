@@ -17,7 +17,8 @@ with the converse sequences concerned.
   Without converse, or before it serves that method, the status reports it
   unavailable and the rest keeps working.
 - `message`: you sent the thread a typed message. Messages sent by agents,
-  by bb, or by automations ("[bb ..." prefix) are not recorded.
+  by bb, by automations ("[bb ..." prefix) or by plugins (`originPluginId`,
+  or a plan-progress reminder from before bb stamped it) are not recorded.
 - `turn`: the thread's agent ran a turn. Recorded, but left out of intervals
   unless asked for: it is the agent's time, not yours.
 - `view`: the thread's pane was focused, the page visible and focused, and
