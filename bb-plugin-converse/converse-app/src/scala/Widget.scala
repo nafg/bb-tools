@@ -196,7 +196,7 @@ object Widget:
         if list != null && list.parentElement != null then
           val _ = list.parentElement.insertBefore(root, list)
 
-    // The host-rendered fallback toggle (the sidebarFooterAction in app.tsx,
+    // The host-rendered fallback toggle (the sidebar footer action in app.tsx,
     // matched by its title) is redundant while this widget is anchored: keep
     // it visible only when the widget has nowhere to dock.
     def syncFallbackToggle(show: Boolean): Unit =
