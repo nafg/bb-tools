@@ -11,18 +11,10 @@ export interface PanelCoreProps {
   signal: number;
 }
 
-export interface HeaderButtonCoreProps {
-  threadId: string;
-  call: RpcCall;
-  signal: number;
-  openPanel: () => void;
-}
-
 export interface DirectiveCoreProps {
   draft?: string;
-  openPanel: () => void;
+  openEmailPanel: () => void;
 }
 
 export const EmailPanel: React.FC<PanelCoreProps>;
-export const EmailHeaderButton: React.FC<HeaderButtonCoreProps>;
 export const AgentmailDirective: React.FC<DirectiveCoreProps>;

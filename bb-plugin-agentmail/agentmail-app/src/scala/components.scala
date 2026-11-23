@@ -424,51 +424,6 @@ object EmailPanel:
     )
     .build
 
-object EmailHeaderButton:
-  final case class State(badge: Option[EmailBadgeResult])
-
-  final class Backend($ : BackendScope[HeaderButtonProps, State]):
-    def load: Callback =
-      $.props.flatMap { props =>
-        Callback.future(
-          props
-            .call("emailBadge", js.Dynamic.literal("threadId" -> props.threadId))
-            .toFuture
-            .map(result => $.modState(_.copy(badge = Some(result.asInstanceOf[EmailBadgeResult]))))
-            .recover { case _ => $.modState(_.copy(badge = None)) }
-        )
-      }
-
-    def render(props: HeaderButtonProps, s: State): VdomNode =
-      s.badge.filter(b => b.pendingDrafts > 0 || b.emailThreads > 0) match
-        case None => EmptyVdom
-        case Some(badge) =>
-          val label =
-            if badge.pendingDrafts > 0 then
-              s"Email: ${badge.pendingDrafts} draft${if badge.pendingDrafts == 1 then "" else "s"} awaiting review"
-            else "Email"
-          <.button(
-            ^.`type`     := "button",
-            ^.aria.label := label,
-            ^.title      := label,
-            ^.className := "relative flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-            ^.onClick --> Callback(props.openPanel()),
-            mailIcon("h-4 w-4"),
-            <.span(^.className := "absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-primary")
-              .when(badge.pendingDrafts > 0)
-          )
-
-  val Component = ScalaComponent
-    .builder[HeaderButtonProps]("EmailHeaderButton")
-    .initialState(State(badge = None))
-    .backend(new Backend(_))
-    .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(_.backend.load)
-    .componentDidUpdate(x =>
-      if x.prevProps.signal != x.currentProps.signal then x.backend.load else Callback.empty
-    )
-    .build
-
 object AgentmailDirective:
   val Component = ScalaFnComponent[DirectiveProps] { props =>
     val draft = props.draft.getOrElse("")
@@ -477,7 +432,7 @@ object AgentmailDirective:
     <.button(
       ^.`type`    := "button",
       ^.className := "my-1 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent",
-      ^.onClick --> Callback(props.openPanel()),
+      ^.onClick --> Callback(props.openEmailPanel()),
       mailIcon("h-4 w-4 text-muted-foreground"),
       <.span(label),
       <.span(^.className := "font-mono text-xs text-muted-foreground", draft).when(draft.nonEmpty),
@@ -492,10 +447,6 @@ object Exports:
   @JSExportTopLevel("EmailPanel")
   val emailPanel: js.Function1[PanelProps, js.Any] =
     props => EmailPanel.Component(props).vdomElement.rawElement
-
-  @JSExportTopLevel("EmailHeaderButton")
-  val emailHeaderButton: js.Function1[HeaderButtonProps, js.Any] =
-    props => EmailHeaderButton.Component(props).vdomElement.rawElement
 
   @JSExportTopLevel("AgentmailDirective")
   val agentmailDirective: js.Function1[DirectiveProps, js.Any] =
