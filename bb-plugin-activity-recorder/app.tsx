@@ -162,22 +162,24 @@ function rowOf(own: HTMLElement): HTMLElement {
   return row;
 }
 
-/** Whether anything in `row` other than `own` and its containers is cut off. */
-function cutsOffNeighbours(row: HTMLElement, own: HTMLElement): boolean {
+/** What in `row`, other than `own` and its containers, is cut off. */
+function cutOffNeighbours(row: HTMLElement, own: HTMLElement): Set<Element> {
+  const cut = new Set<Element>();
   for (const el of row.querySelectorAll("*")) {
     if (!(el instanceof HTMLElement) || el.contains(own) || own.contains(el)) continue;
     if (el.scrollWidth <= el.clientWidth + 1) continue;
     const style = getComputedStyle(el);
-    if (style.overflowX !== "visible" || style.textOverflow === "ellipsis") return true;
+    if (style.overflowX !== "visible" || style.textOverflow === "ellipsis") cut.add(el);
   }
-  return false;
+  return cut;
 }
 
 /**
  * The thread's attention today, as much of it as fits: minutes and seconds,
  * then minutes only, then nothing, so it never cuts off the model name or
- * anything else in the row. Whenever the row changes size or content it
- * starts again from the largest form.
+ * anything else in the row. What the row cuts off with the timer hidden (bb
+ * collapses some controls on purpose) does not count against it. Whenever the
+ * row changes width, or content other than the timer's own, it measures again.
  */
 function ThreadTimer({ threadId }: { threadId: string }) {
   const recording = useSyncExternalStore(recordingThreads.subscribe, () => recordingThreads.has(threadId));
@@ -191,7 +193,10 @@ function ThreadTimer({ threadId }: { threadId: string }) {
   }, [recording]);
 
   const ref = useRef<HTMLSpanElement>(null);
-  const [fit, setFit] = useState<TimerFit>("full");
+  // `cutWhenHidden` is null until the row is measured with the timer hidden,
+  // which is how each fitting starts.
+  const [fit, setFit] = useState<TimerFit>("hidden");
+  const cutWhenHidden = useRef<Set<Element> | null>(null);
   const [refits, setRefits] = useState(0);
   useEffect(() => {
     const own = ref.current;
@@ -201,14 +206,24 @@ function ThreadTimer({ threadId }: { threadId: string }) {
     const refit = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        setFit("full");
+        cutWhenHidden.current = null;
+        setFit("hidden");
         setRefits((n) => n + 1);
       });
     };
-    const resizes = new ResizeObserver(refit);
+    // Only width: the timer's own form can change the row's height, by wrapping.
+    let width = row.getBoundingClientRect().width;
+    const resizes = new ResizeObserver(() => {
+      const now = row.getBoundingClientRect().width;
+      if (now !== width) {
+        width = now;
+        refit();
+      }
+    });
     resizes.observe(row);
+    // A node the timer replaced is no longer connected, and so not inside `own` either.
     const mutations = new MutationObserver((records) => {
-      if (records.some((record) => !own.contains(record.target))) refit();
+      if (records.some((record) => record.target.isConnected && !own.contains(record.target))) refit();
     });
     mutations.observe(row, { childList: true, characterData: true, subtree: true });
     return () => {
@@ -223,7 +238,15 @@ function ThreadTimer({ threadId }: { threadId: string }) {
   // Runs before paint, so the forms that do not fit are never seen.
   useLayoutEffect(() => {
     const own = ref.current;
-    if (own && text !== "" && cutsOffNeighbours(rowOf(own), own)) setFit(SmallerFit[fit]);
+    if (!own) return;
+    const row = rowOf(own);
+    if (cutWhenHidden.current === null) {
+      cutWhenHidden.current = cutOffNeighbours(row, own);
+      setFit("full");
+    } else if (text !== "") {
+      const baseline = cutWhenHidden.current;
+      if ([...cutOffNeighbours(row, own)].some((el) => !baseline.has(el))) setFit(SmallerFit[fit]);
+    }
   }, [fit, refits, text]);
 
   return (
