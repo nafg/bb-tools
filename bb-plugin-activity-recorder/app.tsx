@@ -162,24 +162,32 @@ function rowOf(own: HTMLElement): HTMLElement {
   return row;
 }
 
-/** What in `row`, other than `own` and its containers, is cut off. */
-function cutOffNeighbours(row: HTMLElement, own: HTMLElement): Set<Element> {
-  const cut = new Set<Element>();
+/** The widths of everything in `row` other than `own` and its containers. */
+function neighbourWidths(row: HTMLElement, own: HTMLElement): Map<HTMLElement, number> {
+  const widths = new Map<HTMLElement, number>();
   for (const el of row.querySelectorAll("*")) {
-    if (!(el instanceof HTMLElement) || el.contains(own) || own.contains(el)) continue;
-    if (el.scrollWidth <= el.clientWidth + 1) continue;
-    const style = getComputedStyle(el);
-    if (style.overflowX !== "visible" || style.textOverflow === "ellipsis") cut.add(el);
+    if (el instanceof HTMLElement && !el.contains(own) && !own.contains(el)) widths.set(el, el.clientWidth);
   }
-  return cut;
+  return widths;
+}
+
+/** Whether anything in `row` is cut off and narrower than it was at `before`. */
+function cutsOffMoreThan(before: Map<HTMLElement, number>, row: HTMLElement, own: HTMLElement): boolean {
+  for (const [el, width] of neighbourWidths(row, own)) {
+    if (el.scrollWidth <= width + 1 || width >= (before.get(el) ?? Infinity)) continue;
+    const style = getComputedStyle(el);
+    if (style.overflowX !== "visible" || style.textOverflow === "ellipsis") return true;
+  }
+  return false;
 }
 
 /**
  * The thread's attention today, as much of it as fits: minutes and seconds,
  * then minutes only, then nothing, so it never cuts off the model name or
- * anything else in the row. What the row cuts off with the timer hidden (bb
- * collapses some controls on purpose) does not count against it. Whenever the
- * row changes width, or content other than the timer's own, it measures again.
+ * anything else in the row any further than the row does with the timer
+ * hidden (bb collapses some controls on purpose, and clips the model name
+ * where it is tight). Whenever the row changes width, or content other than
+ * the timer's own, it measures again.
  */
 function ThreadTimer({ threadId }: { threadId: string }) {
   const recording = useSyncExternalStore(recordingThreads.subscribe, () => recordingThreads.has(threadId));
@@ -193,10 +201,10 @@ function ThreadTimer({ threadId }: { threadId: string }) {
   }, [recording]);
 
   const ref = useRef<HTMLSpanElement>(null);
-  // `cutWhenHidden` is null until the row is measured with the timer hidden,
-  // which is how each fitting starts.
+  // `widthsWhenHidden` is null until the row is measured with the timer
+  // hidden, which is how each fitting starts.
   const [fit, setFit] = useState<TimerFit>("hidden");
-  const cutWhenHidden = useRef<Set<Element> | null>(null);
+  const widthsWhenHidden = useRef<Map<HTMLElement, number> | null>(null);
   const [refits, setRefits] = useState(0);
   useEffect(() => {
     const own = ref.current;
@@ -206,7 +214,7 @@ function ThreadTimer({ threadId }: { threadId: string }) {
     const refit = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        cutWhenHidden.current = null;
+        widthsWhenHidden.current = null;
         setFit("hidden");
         setRefits((n) => n + 1);
       });
@@ -240,12 +248,11 @@ function ThreadTimer({ threadId }: { threadId: string }) {
     const own = ref.current;
     if (!own) return;
     const row = rowOf(own);
-    if (cutWhenHidden.current === null) {
-      cutWhenHidden.current = cutOffNeighbours(row, own);
+    if (widthsWhenHidden.current === null) {
+      widthsWhenHidden.current = neighbourWidths(row, own);
       setFit("full");
-    } else if (text !== "") {
-      const baseline = cutWhenHidden.current;
-      if ([...cutOffNeighbours(row, own)].some((el) => !baseline.has(el))) setFit(SmallerFit[fit]);
+    } else if (text !== "" && cutsOffMoreThan(widthsWhenHidden.current, row, own)) {
+      setFit(SmallerFit[fit]);
     }
   }, [fit, refits, text]);
 
