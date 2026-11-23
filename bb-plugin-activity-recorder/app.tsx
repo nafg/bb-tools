@@ -1,9 +1,9 @@
-// Frontend entry: a probe in each thread pane's context row reports when that
-// pane is being viewed, and shows the thread's attention today as a timer
-// that runs while the pane counts. The tracking itself lives in the
-// Scala.js core (app-core.cjs).
-import { useEffect, useRef, useState } from "react";
-import { definePluginApp, useRpc, useSidebarSplitLayout } from "@get-bb/plugin-sdk/app";
+// Frontend entry: an invisible probe in each thread pane reports when that
+// pane is being viewed, and the composer's bottom row shows the thread's
+// attention today as a timer that runs while its pane counts. The tracking
+// itself lives in the Scala.js core (app-core.cjs).
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { definePluginApp, useComposer, useRpc, useSidebarSplitLayout } from "@get-bb/plugin-sdk/app";
 import { createViewTracker, type PaneHandle, type ViewTracker } from "./app-core.cjs";
 
 // Plain fetch so a final report can use `keepalive` and finish after the
@@ -80,27 +80,67 @@ function useTodayTotal(threadId: string, recording: boolean): { ms: number; at: 
   return total;
 }
 
-function ViewProbe({ threadId }: { threadId: string }) {
+/**
+ * Which threads have a pane counting as viewed right now. Probes write it;
+ * timers read it.
+ */
+const recordingThreads = (() => {
+  const counts = new Map<string, number>();
+  const listeners = new Set<() => void>();
+  return {
+    /** One more (or, with -1, one fewer) of `threadId`'s panes is recording. */
+    add(threadId: string, delta: 1 | -1): void {
+      const next = (counts.get(threadId) ?? 0) + delta;
+      if (next > 0) counts.set(threadId, next);
+      else counts.delete(threadId);
+      for (const listener of listeners) listener();
+    },
+    has: (threadId: string): boolean => counts.has(threadId),
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+})();
+
+/** Follows one thread pane for the tracker. Renders nothing. */
+function PaneProbe({ threadId }: { threadId: string }) {
   const layout = useSidebarSplitLayout();
   const focused =
     layout === null || layout.panes.some((pane) => pane.threadId === threadId && pane.isFocused);
   const handle = useRef<PaneHandle | null>(null);
-  const [recording, setRecording] = useState(false);
   useEffect(() => {
     const pane = getTracker().attach(threadId);
     handle.current = pane;
-    setRecording(pane.recording());
-    const unsubscribe = pane.subscribe(() => setRecording(pane.recording()));
+    let recording = false;
+    const sync = () => {
+      if (pane.recording() === recording) return;
+      recording = !recording;
+      recordingThreads.add(threadId, recording ? 1 : -1);
+    };
+    sync();
+    const unsubscribe = pane.subscribe(sync);
     return () => {
       unsubscribe();
       pane.dispose();
+      if (recording) recordingThreads.add(threadId, -1);
       handle.current = null;
     };
   }, [threadId]);
   useEffect(() => {
     handle.current?.setFocused(focused);
   }, [threadId, focused]);
+  return null;
+}
 
+/** The thread's attention today, in its composer's bottom row. */
+function TodayTimer() {
+  const { scope } = useComposer();
+  return scope.kind === "thread" ? <ThreadTimer threadId={scope.threadId} /> : null;
+}
+
+function ThreadTimer({ threadId }: { threadId: string }) {
+  const recording = useSyncExternalStore(recordingThreads.subscribe, () => recordingThreads.has(threadId));
   const total = useTodayTotal(threadId, recording);
   // Re-render each second while the timer runs.
   const [, setTick] = useState(0);
@@ -127,11 +167,16 @@ function ViewProbe({ threadId }: { threadId: string }) {
 }
 
 export default definePluginApp((app) => {
-  app.slots.experimental_threadContextSegment({
+  // A header row that renders nothing: it mounts once per visible thread
+  // pane, split panes included, which is what the tracker follows.
+  app.slots.experimental_threadHeaderRow({
     id: "view-probe",
-    title: "Attention today",
-    group: "4_attention",
-    summary: ViewProbe,
+    component: PaneProbe,
+  });
+  app.composer.customize({
+    id: "attention-today",
+    scopes: ["thread"],
+    actions: [{ id: "timer", component: TodayTimer }],
   });
   app.contentScripts.register({
     id: "view-tracker",
