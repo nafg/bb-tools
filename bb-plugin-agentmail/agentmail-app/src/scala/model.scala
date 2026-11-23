@@ -46,10 +46,6 @@ trait EmailMessage extends js.Object:
 trait ThreadMessagesResult extends js.Object:
   val messages: js.Array[EmailMessage]
 
-trait EmailBadgeResult extends js.Object:
-  val pendingDrafts: Int
-  val emailThreads: Int
-
 /** signal increments when a realtime change lands for this thread; components
   * refetch when it moves.
   */
@@ -58,15 +54,9 @@ trait PanelProps extends js.Object:
   val call: RpcCall
   val signal: Int
 
-trait HeaderButtonProps extends js.Object:
-  val threadId: String
-  val call: RpcCall
-  val signal: Int
-  val openPanel: js.Function0[Unit]
-
 trait DirectiveProps extends js.Object:
   val draft: js.UndefOr[String]
-  val openPanel: js.Function0[Unit]
+  val openEmailPanel: js.Function0[Unit]
 
 def errorMessage(e: Throwable): String =
   e match
