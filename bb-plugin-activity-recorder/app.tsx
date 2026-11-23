@@ -2,7 +2,7 @@
 // pane is being viewed, and the composer's bottom row shows the thread's
 // attention today as a timer that runs while its pane counts. The tracking
 // itself lives in the Scala.js core (app-core.cjs).
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { definePluginApp, useComposer, useRpc, useSidebarSplitLayout } from "@get-bb/plugin-sdk/app";
 import { createViewTracker, type PaneHandle, type ViewTracker } from "./app-core.cjs";
 
@@ -46,6 +46,12 @@ function formatElapsed(ms: number): string {
   const mm = m.toString().padStart(2, "0");
   const ss = s.toString().padStart(2, "0");
   return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+}
+
+function formatMinutes(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  const h = Math.floor(minutes / 60);
+  return h > 0 ? `${h}h${(minutes % 60).toString().padStart(2, "0")}` : `${minutes}m`;
 }
 
 /** The thread's attention today, as the recorder has it. */
@@ -139,6 +145,40 @@ function TodayTimer() {
   return scope.kind === "thread" ? <ThreadTimer threadId={scope.threadId} /> : null;
 }
 
+/** How much of the timer its composer row has room for, largest first. */
+type TimerFit = "full" | "minutes" | "hidden";
+const SmallerFit: Record<TimerFit, TimerFit> = { full: "minutes", minutes: "hidden", hidden: "hidden" };
+
+/** Taller than one composer row: the climb from the timer to its row stops below this. */
+const RowMaxHeightPx = 72;
+
+/** The composer row holding `own`: its outermost ancestor still one row high. */
+function rowOf(own: HTMLElement): HTMLElement {
+  let row = own;
+  for (let parent = own.parentElement; parent; parent = parent.parentElement) {
+    if (parent.getBoundingClientRect().height > RowMaxHeightPx) break;
+    row = parent;
+  }
+  return row;
+}
+
+/** Whether anything in `row` other than `own` and its containers is cut off. */
+function cutsOffNeighbours(row: HTMLElement, own: HTMLElement): boolean {
+  for (const el of row.querySelectorAll("*")) {
+    if (!(el instanceof HTMLElement) || el.contains(own) || own.contains(el)) continue;
+    if (el.scrollWidth <= el.clientWidth + 1) continue;
+    const style = getComputedStyle(el);
+    if (style.overflowX !== "visible" || style.textOverflow === "ellipsis") return true;
+  }
+  return false;
+}
+
+/**
+ * The thread's attention today, as much of it as fits: minutes and seconds,
+ * then minutes only, then nothing, so it never cuts off the model name or
+ * anything else in the row. Whenever the row changes size or content it
+ * starts again from the largest form.
+ */
 function ThreadTimer({ threadId }: { threadId: string }) {
   const recording = useSyncExternalStore(recordingThreads.subscribe, () => recordingThreads.has(threadId));
   const total = useTodayTotal(threadId, recording);
@@ -150,18 +190,57 @@ function ThreadTimer({ threadId }: { threadId: string }) {
     return () => clearInterval(timer);
   }, [recording]);
 
-  if (total === null) return null;
-  const elapsed = total.ms + (recording ? Date.now() - total.at : 0);
+  const ref = useRef<HTMLSpanElement>(null);
+  const [fit, setFit] = useState<TimerFit>("full");
+  const [refits, setRefits] = useState(0);
+  useEffect(() => {
+    const own = ref.current;
+    if (!own) return;
+    const row = rowOf(own);
+    let frame = 0;
+    const refit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        setFit("full");
+        setRefits((n) => n + 1);
+      });
+    };
+    const resizes = new ResizeObserver(refit);
+    resizes.observe(row);
+    const mutations = new MutationObserver((records) => {
+      if (records.some((record) => !own.contains(record.target))) refit();
+    });
+    mutations.observe(row, { childList: true, characterData: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      resizes.disconnect();
+      mutations.disconnect();
+    };
+  }, []);
+
+  const elapsed = total === null ? null : total.ms + (recording ? Date.now() - total.at : 0);
+  const text = elapsed === null || fit === "hidden" ? "" : fit === "full" ? formatElapsed(elapsed) : formatMinutes(elapsed);
+  // Runs before paint, so the forms that do not fit are never seen.
+  useLayoutEffect(() => {
+    const own = ref.current;
+    if (own && text !== "" && cutsOffNeighbours(rowOf(own), own)) setFit(SmallerFit[fit]);
+  }, [fit, refits, text]);
+
   return (
     <span
+      ref={ref}
       className={`flex items-center gap-1 font-mono text-xs tabular-nums ${recording ? "text-foreground" : "text-muted-foreground"}`}
       title={recording ? "Attention on this thread today; counting while this pane is viewed" : "Attention on this thread today; not counting now"}
       aria-live="off"
     >
-      <span aria-hidden="true" className={recording ? "text-destructive" : "opacity-40"}>
-        ●
-      </span>
-      {formatElapsed(elapsed)}
+      {text !== "" && (
+        <>
+          <span aria-hidden="true" className={recording ? "text-destructive" : "opacity-40"}>
+            ●
+          </span>
+          {text}
+        </>
+      )}
     </span>
   );
 }

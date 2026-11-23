@@ -32,7 +32,8 @@ then follows new events as they arrive.
 Each thread's composer shows the thread's attention today as a timer in its
 bottom row. It runs, with a red dot, while that thread's pane is being viewed
 and counting; it stands still otherwise, and re-reads the recorder's total
-every minute.
+every minute. Where the row is tight it shows minutes only, and where even
+that would cut off the model name or anything else in the row it hides.
 
 ## Intervals
 
