@@ -39,12 +39,12 @@ subscriptions and removes the key; an archived thread's list is dropped.
 
 ## Surfaces
 
-- A **Goal** pill in the thread header; its popover is the same editor as the
-  Goals page's pane header (goal, value, my move, waiting on).
 - **Goal** and **Goal value** entries in thread menus, and a glyph on sidebar
-  rows of labeled threads. Both appear only in lists that render plugin menu
-  actions and row statuses; bb-sidebar 0.2.34 renders neither, so there only
-  the header pill and the Goals page show labels.
+  rows of labeled threads. The open thread's actions menu always has the
+  entries; a sidebar shows them and the glyph only if it renders plugin menu
+  actions and row statuses, and bb-sidebar 0.2.34 renders neither. The Goals
+  page's pane header edits all of a thread's labels (goal, value, my move,
+  waiting on).
 - The `goals_set_label` agent tool and `bb goals show | set | list | import`
   (see `skills/goals/SKILL.md`).
 - The **Goals** page, with two views:

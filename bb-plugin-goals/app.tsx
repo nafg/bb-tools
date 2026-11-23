@@ -3,7 +3,6 @@
 // result: a header picker, menu actions, sidebar row glyphs, and the Goals
 // page with its nested-box map.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import * as Popover from "@radix-ui/react-popover";
 import {
   definePluginApp,
   experimental_THREAD_ACTION_GROUPS,
@@ -327,8 +326,7 @@ function MyMoveControl({ threadId, own, onError }: { threadId: string; own: OwnL
   );
 }
 
-/** The controls for one thread's labels: goal, value, my move, and what it waits on. Used inline in the Goals pane and inside the
- * thread-header popover. */
+/** The controls for one thread's labels: goal, value, my move, and what it waits on. */
 function LabelEditor({ threadId }: { threadId: string }) {
   const { rows, error } = useLabelState();
   const dark = useDarkMode();
@@ -438,36 +436,6 @@ function LabelEditor({ threadId }: { threadId: string }) {
       ))}
       {(writeError ?? error) && <div className="text-xs text-destructive">{writeError ?? error}</div>}
     </div>
-  );
-}
-
-/** The thread header's control: the current label as a pill, the editor in a popover. */
-function GoalHeaderPicker({ threadId }: { threadId: string }) {
-  const { rows } = useLabelState();
-  const dark = useDarkMode();
-  const effective = rows.get(threadId)?.effective ?? null;
-  const color = goalColor(effective?.goal, dark);
-  const text = effective ? shortLabel(effective) : "Goal";
-  const inherited = effective?.source.kind === "inherited";
-  return (
-    <Popover.Root>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          aria-label={`Goal: ${describeLabel(effective)}`}
-          title={describeLabel(effective)}
-          className="flex h-7 items-center gap-1 rounded border px-2 text-xs font-medium"
-          style={{ borderColor: color, borderStyle: inherited ? "dashed" : "solid", color: effective ? color : undefined }}
-        >
-          {text}
-        </button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} className="z-50 w-80 rounded-md border bg-popover p-3 text-sm text-popover-foreground shadow-md">
-          <LabelEditor threadId={threadId} />
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
   );
 }
 
@@ -1218,11 +1186,6 @@ function GoalsPage({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp((app) => {
-  app.slots.experimental_threadHeaderAction({
-    id: "goal",
-    title: "Goal",
-    component: GoalHeaderPicker,
-  });
   app.slots.experimental_threadAction(goalAction);
   app.slots.experimental_threadAction(valueAction);
   app.slots.experimental_appOverlay({ id: "label-sync", component: LabelSync });
