@@ -966,6 +966,9 @@ function UtteranceCard({ u }: { u: RecentUtterance }) {
   );
 }
 
+// The side panel tab the "Recording" message action opens.
+const utteranceTab = { id: "utterance", context: { kind: "thread" }, availability: "action" } as const;
+
 // Opened from a heard message's "Recording" action: that message's upload.
 function UtterancePanel({ params }: { threadId: string; params: unknown }) {
   const id = params && typeof params === "object" && "id" in params ? String((params as { id: unknown }).id) : null;
@@ -1256,18 +1259,19 @@ export default definePluginApp((app) => {
   // Native fallback toggle: always registered, but Widget.scala hides it
   // (matching this title) while the injected widget is anchored, so it only
   // shows when the widget cannot anchor (e.g. bb's sidebar DOM changes).
-  app.slots.sidebarFooterAction({
+  app.experimental_sidebarFooter.register({
+    kind: "action",
     id: "voice-toggle",
-    title: "Toggle voice conversation",
+    label: "Toggle voice conversation",
     icon: "Mic",
-    run: () => {
+    onActivate: () => {
       const ctl = getController();
       if (ctl.getSnapshot().on) ctl.stop();
       else ctl.startViewed();
     },
   });
-  app.slots.threadPanelAction({
-    id: "utterance",
+  app.slots.experimental_tab({
+    ...utteranceTab,
     title: "Voice recording",
     icon: "Mic",
     component: UtterancePanel,
@@ -1276,9 +1280,9 @@ export default definePluginApp((app) => {
     id: "recording",
     title: "Recording and transcription details",
     icon: "AudioLines",
-    run: async ({ threadId, message, openPanel }) => {
+    run: async ({ threadId, message, experimental_panel }) => {
       const result = (await rpcCall("utteranceForMessage", { threadId, text: message.text })) as { utterance: RecentUtterance | null };
-      openPanel({ actionId: "utterance", title: "Voice recording", params: result.utterance ? { id: result.utterance.id } : {} });
+      experimental_panel.openTab({ tab: utteranceTab, title: "Voice recording", params: result.utterance ? { id: result.utterance.id } : {} });
     },
   });
   app.slots.messageAction({
