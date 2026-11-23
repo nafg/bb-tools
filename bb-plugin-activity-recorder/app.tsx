@@ -1,4 +1,4 @@
-// Frontend entry: a probe in each thread pane's header reports when that
+// Frontend entry: a probe in each thread pane's context row reports when that
 // pane is being viewed, and shows the thread's attention today as a timer
 // that runs while the pane counts. The tracking itself lives in the
 // Scala.js core (app-core.cjs).
@@ -127,10 +127,11 @@ function ViewProbe({ threadId }: { threadId: string }) {
 }
 
 export default definePluginApp((app) => {
-  app.slots.experimental_threadHeaderAction({
+  app.slots.experimental_threadContextSegment({
     id: "view-probe",
     title: "Attention today",
-    component: ViewProbe,
+    group: "4_attention",
+    summary: ViewProbe,
   });
   app.contentScripts.register({
     id: "view-tracker",
