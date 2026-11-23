@@ -67,8 +67,10 @@ export default definePluginApp((app) => {
     id: "send-thread",
     component: SendThreadSlot,
   });
-  app.slots.threadPanelAction({
+  app.slots.experimental_tab({
     id: "billing",
+    context: { kind: "thread" },
+    availability: "action",
     title: "Billing",
     icon: "Receipt",
     component: ThreadPanelSlot,
