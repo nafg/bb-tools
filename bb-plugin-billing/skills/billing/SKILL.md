@@ -1,6 +1,6 @@
 ---
 name: billing
-description: Bill recorded bb thread time to Zoho Books: say which Zoho project a bb project or thread bills to, review a thread's stretches of work, settle time shared between threads, send a thread up to a moment after the user confirms, mark a thread settled without billing, and report time sent per customer. Use when the user talks about billing, invoicing, timesheets, client hours, Zoho Books, or which client a thread's work is for.
+description: "Bill recorded bb thread time to Zoho Books: say which Zoho project a bb project or thread bills to, review a thread's stretches of work, settle time shared between threads, send a thread up to a moment after the user confirms, mark a thread settled without billing, and report time sent per customer. Use when the user talks about billing, invoicing, timesheets, client hours, Zoho Books, or which client a thread's work is for."
 ---
 
 # Billing: recorded thread time to Zoho Books
