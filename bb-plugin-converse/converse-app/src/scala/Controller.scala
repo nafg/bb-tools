@@ -569,7 +569,10 @@ final class Controller(
                         "audio" -> js.Dynamic.literal(
                           "echoCancellation" -> true,
                           "noiseSuppression" -> true,
-                          "autoGainControl"  -> true
+                          // Off so that a voice far from the microphone stays
+                          // quieter than the user's: with it on, background
+                          // talk was recorded as loud as the user's speech.
+                          "autoGainControl"  -> false
                         )
                       )
                     )
