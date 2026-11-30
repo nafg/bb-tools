@@ -22,12 +22,18 @@ import conversecore.{
   SoundCue,
   SoundCueSettings,
   SoundCueSettingsJson,
+  Span,
+  SpeakerCheck,
+  SpeakerGate,
+  SpeakerVerdict,
+  SpeakerWindow,
   Speech,
   Ssml,
   ThreadVoiceAssignments,
   TranscriptionFailure,
   TurnActivityTracker,
-  TurnEvent
+  TurnEvent,
+  VoiceProfile
 }
 
 import scala.collection.mutable
@@ -174,11 +180,29 @@ private val ChatterboxService = ManagedService(
     Some(ServiceVersionCheck(s"http://127.0.0.1:${ChatterboxServer.Port}/version", ChatterboxServer.Version))
 )
 
+private val SpeakerService = ManagedService(
+  key = "speaker",
+  label = "speaker recognition",
+  probeUrl = SpeakerServer.url("/version"),
+  startCommand = SpeakerServer.startCommand,
+  // The first start installs sherpa-onnx and downloads the 40 MB model.
+  readyWithinSeconds = 300,
+  // Every recording waits for it, so it does not stop between conversations.
+  idleMinutes = 60,
+  files = Map(SpeakerServer.ScriptRelativePath -> SpeakerServer.Script),
+  versionCheck = Some(ServiceVersionCheck(SpeakerServer.url("/version"), SpeakerServer.Version))
+)
+
+/** How long the speaker service may take over one recording before the
+  * recording is delivered unchecked: it takes well under a second.
+  */
+private val SpeakerAnswerWithinMs = 20_000.0
+
 /** Every managed service, in a form that identifies it, for stopping idle
   * ones.
   */
 private val ManagedServices =
-  List(PocketService, QwenService, ChatterboxService, parakeetService(ParakeetDevice.GpuIfFree))
+  List(PocketService, QwenService, ChatterboxService, parakeetService(ParakeetDevice.GpuIfFree), SpeakerService)
 
 private def ttsConfigKey(provider: String): String = s"tts.config.$provider"
 
@@ -301,6 +325,10 @@ private final class State:
   val browserStates: mutable.Map[String, (js.Dynamic, Double)] = mutable.Map.empty
   // When each managed service's version checks began timing out, if they are.
   val serviceBusySince: mutable.Map[String, Double] = mutable.Map.empty
+  // The voice profile being built, if one is, so concurrent requests share it.
+  var voiceProfileBuild: Option[Future[Either[String, js.Dynamic]]] = None
+  // Why the last voice profile build failed, until one succeeds.
+  var voiceProfileError: Option[String] = None
   private var eventCounter              = 0
   def nextEventId(): String =
     eventCounter += 1
@@ -431,7 +459,10 @@ def plugin(bb: BbApi): Unit =
         |FROM utterances
         |WHERE thread_id != '' AND detector_frames IS NOT NULL AND speech_start_at IS NULL
         |ORDER BY at""".stripMargin,
-      "ALTER TABLE utterances ADD COLUMN say_again INTEGER"
+      "ALTER TABLE utterances ADD COLUMN say_again INTEGER",
+      "ALTER TABLE utterances ADD COLUMN speaker_check TEXT",
+      "ALTER TABLE utterances ADD COLUMN speaker_detail TEXT",
+      "ALTER TABLE utterances ADD COLUMN speaker_windows TEXT"
     )
   )
   val awaitingReplies = AwaitingReplies(db)
@@ -444,7 +475,8 @@ def plugin(bb: BbApi): Unit =
   val UtterancesListed   = 50
   val UtteranceColumns =
     "id, at, thread_id, project_id, mime_type, length(audio) AS bytes, text, segments, detector_frames, " +
-      "detector_speech_frames, detector_peak_speech_probability, detector_peak_rms, transcriber, status, last_error"
+      "detector_speech_frames, detector_peak_speech_probability, detector_peak_rms, transcriber, status, last_error, " +
+      "speaker_check, speaker_detail, speaker_windows"
   def recordingStored(id: String): Boolean =
     db.prepare("SELECT 1 FROM utterances WHERE id = ?").get(id).isDefined
   def storeRecording(r: ReceivedRecording): Unit =
@@ -473,9 +505,14 @@ def plugin(bb: BbApi): Unit =
       )
     val _ = db
       .prepare(
-        "DELETE FROM utterances WHERE at < ? AND (status IS NULL OR status IN (?, ?))"
+        "DELETE FROM utterances WHERE at < ? AND (status IS NULL OR status IN (?, ?, ?))"
       )
-      .run(js.Date.now() - UtterancesKeptDays * 86_400_000.0, RecordingStatus.Sent.code, RecordingStatus.Empty.code)
+      .run(
+        js.Date.now() - UtterancesKeptDays * 86_400_000.0,
+        RecordingStatus.Sent.code,
+        RecordingStatus.Empty.code,
+        RecordingStatus.SetAside.code
+      )
   def setRecordingStatus(id: String, status: RecordingStatus): Unit =
     status match
       case RecordingStatus.Failed(reason) =>
@@ -558,6 +595,15 @@ def plugin(bb: BbApi): Unit =
       "status"      -> row.status,
       "lastError"   -> row.last_error,
       "segments"    -> row.segments,
+      "speaker" -> (
+        if row.speaker_check == null then null
+        else
+          js.Dynamic.literal(
+            "check"   -> row.speaker_check,
+            "detail"  -> row.speaker_detail,
+            "windows" -> (if row.speaker_windows == null then null else js.JSON.parse(str(row.speaker_windows)))
+          )
+      ),
       "detector" -> (
         if row.detector_frames == null then null
         else
@@ -576,6 +622,10 @@ def plugin(bb: BbApi): Unit =
     db.prepare(s"SELECT $UtteranceColumns FROM utterances WHERE thread_id = ? AND text = ? ORDER BY at DESC LIMIT 1")
       .get(threadId, text.trim)
       .toOption
+      .map(utteranceRow)
+  def setAsideUtterances(): js.Array[js.Dynamic] =
+    db.prepare(s"SELECT $UtteranceColumns FROM utterances WHERE status = ? ORDER BY at DESC LIMIT ?")
+      .all(RecordingStatus.SetAside.code, UtterancesListed)
       .map(utteranceRow)
   def utteranceAudio(id: String): Option[(String, js.Dynamic)] =
     db.prepare("SELECT mime_type, audio FROM utterances WHERE id = ?").get(id).toOption.map(row => (str(row.mime_type), row.audio))
@@ -662,6 +712,17 @@ def plugin(bb: BbApi): Unit =
         "type"    -> "string",
         "label"   -> "AGENT: maximum time to wait for continued speech (milliseconds)",
         "default" -> "8000"
+      ),
+      "speakerCheck" -> js.Dynamic.literal(
+        "type"    -> "boolean",
+        "label"   -> "VOICE CHECK: set aside speech that is not in your voice, and cut other voices out of yours",
+        "default" -> true
+      ),
+      "speakerMatchThreshold" -> js.Dynamic.literal(
+        "type"  -> "string",
+        "label" -> ("VOICE CHECK: how closely speech must match your voice to count as yours (0–1; lower it if your " +
+          "own speech is set aside, raise it if other voices get through)"),
+        "default" -> "0.3"
       )
     )
   )
@@ -1666,12 +1727,205 @@ def plugin(bb: BbApi): Unit =
         .toJSPromise
   )
 
+  // --------------------------------------------------------- speaker check
+
+  val VoiceProfileKey = "voiceProfile"
+
+  /** A voice profile is built from up to this many of the latest delivered
+    * recordings with at least `ProfileMinSpeechFrames` frames of speech
+    * (32 ms each, so 8 s).
+    */
+  val ProfileRecordings      = 40
+  val ProfileMinSpeechFrames = 250
+
+  /** The stored voice profile: `vector`, and when and from what it was built. */
+  def voiceProfile(): Future[Option[js.Dynamic]] =
+    bb.storage.kv.get(VoiceProfileKey).toFuture.map(stored =>
+      stored.asInstanceOf[js.UndefOr[js.Dynamic | Null]].toOption.flatMap(Option(_)).map(_.asInstanceOf[js.Dynamic])
+    )
+
+  /** POSTs `file` and `fields` to the speaker service at `path`; the response
+    * once it answers with success.
+    */
+  def askSpeakerService(path: String, file: js.Dynamic, fields: (String, String)*): Future[js.Dynamic] =
+    val form = js.Dynamic.newInstance(js.Dynamic.global.FormData)()
+    val _    = form.set("file", file)
+    fields.foreach((name, value) => form.set(name, value))
+    val init = js.Dynamic.literal(
+      "method" -> "POST",
+      "body"   -> form,
+      "signal" -> js.Dynamic.global.AbortSignal.timeout(SpeakerAnswerWithinMs)
+    )
+    js.Dynamic.global
+      .fetch(SpeakerServer.url(path), init)
+      .asInstanceOf[js.Promise[js.Dynamic]]
+      .toFuture
+      .flatMap { response =>
+        if response.ok.asInstanceOf[Any] == true then Future.successful(response)
+        else
+          response.text().asInstanceOf[js.Promise[String]].toFuture.flatMap { body =>
+            Future.failed(new RuntimeException(s"speaker service ${str(response.status)} at $path: ${body.take(300)}"))
+          }
+      }
+
+  def responseJson(response: js.Dynamic): Future[js.Dynamic] =
+    response.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture
+
+  def base64Of(buffer: js.Dynamic): String =
+    js.Dynamic.global.Buffer.from(buffer).applyDynamic("toString")("base64").asInstanceOf[String]
+
+  /** Builds the voice profile from the latest delivered recordings and
+    * stores it; concurrent requests share one build.
+    */
+  def buildVoiceProfile(): Future[Either[String, js.Dynamic]] =
+    state.voiceProfileBuild.getOrElse {
+      val build = buildVoiceProfileNow().recover { case e => Left(s"could not build the voice profile: ${e.getMessage}") }
+      state.voiceProfileBuild = Some(build)
+      build.foreach { result =>
+        state.voiceProfileBuild = None
+        state.voiceProfileError = result.left.toOption
+        result match
+          case Left(message) => bb.log.warn(s"voice profile not built: $message")
+          case Right(profile) =>
+            bb.log.info(s"voice profile built from ${str(profile.windows)} windows of ${str(profile.recordings)} recordings")
+        bb.realtime.publish("converse-utterances", js.Dynamic.literal())
+      }
+      build
+    }
+
+  def buildVoiceProfileNow(): Future[Either[String, js.Dynamic]] =
+    val rows = db
+      .prepare(
+        "SELECT mime_type, audio FROM utterances WHERE status = ? AND detector_speech_frames >= ? " +
+          "AND (speaker_check IS NULL OR speaker_check IN (?, ?, ?)) ORDER BY at DESC LIMIT ?"
+      )
+      .all(
+        RecordingStatus.Sent.code,
+        ProfileMinSpeechFrames,
+        SpeakerCheck.Kept.code,
+        SpeakerCheck.Unchecked.code,
+        SpeakerCheck.SentAnyway.code,
+        ProfileRecordings
+      )
+      .toVector
+    ensureService(SpeakerService).flatMap {
+      case Left(message) => Future.successful(Left(s"the speaker service is unavailable: $message"))
+      case Right(_) =>
+        // One at a time: the service embeds one window at a time anyway.
+        rows
+          .foldLeft(Future.successful(Vector.empty[Vector[Double]])) { (embeddedSoFar, row) =>
+            embeddedSoFar.flatMap { soFar =>
+              askSpeakerService("/v1/speaker/embeddings", audioFile(str(row.mime_type), base64Of(row.audio)))
+                .flatMap(responseJson)
+                .map { payload =>
+                  soFar ++ payload.windows
+                    .asInstanceOf[js.Array[js.Dynamic]]
+                    .toVector
+                    .filter(_.dbfs.asInstanceOf[Double] >= SpeakerGate.SilentBelowDbfs)
+                    .map(_.embedding.asInstanceOf[js.Array[Double]].toVector)
+                }
+            }
+          }
+          .flatMap { embeddings =>
+            VoiceProfile.build(embeddings) match
+              case Left(message) => Future.successful(Left(s"${rows.size} recordings gave $message"))
+              case Right(vector) =>
+                val profile = js.Dynamic.literal(
+                  "vector"     -> vector.toJSArray,
+                  "builtAt"    -> js.Date.now(),
+                  "recordings" -> rows.size,
+                  "windows"    -> embeddings.size
+                )
+                bb.storage.kv.set(VoiceProfileKey, profile).toFuture.map(_ => Right(profile))
+          }
+    }
+
+  /** What the speaker check made of a recording: `check` and `detail` for
+    * the record, its windows as JSON when they were scored, and the audio to
+    * transcribe (a cut one, or the recording as it came).
+    */
+  final case class CheckedRecording(
+      check: SpeakerCheck,
+      detail: String,
+      windowsJson: Option[String],
+      mimeType: String,
+      audioBase64: String
+  )
+
+  def checkSpeaker(
+      previous: Option[SpeakerCheck],
+      mimeType: String,
+      audioBase64: String,
+      context: String
+  ): Future[CheckedRecording] =
+    def unchecked(why: String) =
+      bb.log.info(s"voice check skipped ($context): $why")
+      CheckedRecording(SpeakerCheck.Unchecked, why, None, mimeType, audioBase64)
+    if previous.contains(SpeakerCheck.SentAnyway) then
+      Future.successful(CheckedRecording(SpeakerCheck.SentAnyway, "", None, mimeType, audioBase64))
+    else
+      settings.get().toFuture.flatMap { s =>
+        val threshold = str(s.speakerMatchThreshold).toDoubleOption.getOrElse(0.3)
+        if s.speakerCheck.asInstanceOf[Any] == false then Future.successful(unchecked("the voice check is off"))
+        else
+          voiceProfile().flatMap {
+            case None =>
+              val _ = buildVoiceProfile()
+              Future.successful(unchecked("there is no voice profile yet; one is being built from your recordings"))
+            case Some(profile) =>
+              ensureService(SpeakerService).flatMap {
+                case Left(message) => Future.successful(unchecked(s"the speaker service is unavailable: $message"))
+                case Right(_) =>
+                  val file = audioFile(mimeType, audioBase64)
+                  askSpeakerService("/v1/speaker/match", file, "profile" -> js.JSON.stringify(profile.vector))
+                    .flatMap(responseJson)
+                    .flatMap { payload =>
+                      val windows = payload.windows.asInstanceOf[js.Array[js.Dynamic]].toVector.map { w =>
+                        SpeakerWindow(
+                          Span(w.start.asInstanceOf[Double], w.end.asInstanceOf[Double]),
+                          w.dbfs.asInstanceOf[Double],
+                          w.selectDynamic("match").asInstanceOf[Double]
+                        )
+                      }
+                      val windowsJson = Some(js.JSON.stringify(payload.windows))
+                      val duration    = payload.duration.asInstanceOf[Double]
+                      val best        = windows.map(_.voiceMatch).maxOption.fold("none")(m => f"$m%.2f")
+                      def seconds(spans: List[Span]) =
+                        spans.map(span => f"${span.startSec}%.1f–${span.endSec}%.1f s").mkString(", ")
+                      SpeakerGate.verdict(windows, duration, threshold) match
+                        case SpeakerVerdict.Kept =>
+                          bb.log.info(s"voice check ($context): the user's voice (best match $best)")
+                          Future.successful(CheckedRecording(SpeakerCheck.Kept, "", windowsJson, mimeType, audioBase64))
+                        case SpeakerVerdict.SetAside =>
+                          val detail = s"best match $best, below $threshold"
+                          bb.log.info(s"voice check ($context): set aside, $detail")
+                          Future.successful(CheckedRecording(SpeakerCheck.SetAside, detail, windowsJson, mimeType, audioBase64))
+                        case SpeakerVerdict.Cut(keep, dropped) =>
+                          val detail = s"left out ${seconds(dropped)}"
+                          bb.log.info(s"voice check ($context): $detail")
+                          val keepJson = js.JSON.stringify(keep.map(k => js.Array(k.startSec, k.endSec)).toJSArray)
+                          askSpeakerService("/v1/speaker/cut", file, "keep" -> keepJson)
+                            .flatMap(_.arrayBuffer().asInstanceOf[js.Promise[js.Dynamic]].toFuture)
+                            .map(wav => CheckedRecording(SpeakerCheck.Cut, detail, windowsJson, "audio/wav", base64Of(wav)))
+                    }
+                    .recover { case e => unchecked(s"the voice check failed: ${e.getMessage}") }
+              }
+          }
+      }
+
+  def saveSpeakerCheck(id: String, checked: CheckedRecording): Unit =
+    val _ = db
+      .prepare("UPDATE utterances SET speaker_check = ?, speaker_detail = ?, speaker_windows = ? WHERE id = ?")
+      .run(checked.check.code, checked.detail, checked.windowsJson.orNull, id)
+
   // ------------------------------------------------------ stored recordings
 
   /** What became of a stored recording. */
   enum RecordingOutcome:
     case Delivered(text: String, createdThreadId: Option[String])
     case NothingSaid
+    /** Not in the user's voice: transcribed but not delivered. */
+    case SetAside(text: String)
     /** `sayingAgainHelps` is false when the same words would meet the same
       * obstacle, so the user should not be asked to repeat them.
       */
@@ -1703,20 +1957,25 @@ def plugin(bb: BbApi): Unit =
           .map(json => js.JSON.parse(json).asInstanceOf[js.Array[String]].toList)
           .getOrElse(Nil)
           .map(ReplyInterruption.Note(threadId, _))
-        val transcribed: Future[Either[String, String]] =
-          if row.transcriber != null then Future.successful(Right(str(row.text)))
+        val storedCheck = SpeakerCheck.fromCode(row.speaker_check.asInstanceOf[String | Null])
+        // The transcript, and whether the speaker check set the recording aside.
+        val transcribed: Future[Either[String, (String, Boolean)]] =
+          if row.transcriber != null then Future.successful(Right((str(row.text), storedCheck.contains(SpeakerCheck.SetAside))))
           else
-            val audioBase64 = js.Dynamic.global.Buffer.from(row.audio).applyDynamic("toString")("base64").asInstanceOf[String]
-            transcribeUntilDone(id, str(row.mime_type), audioBase64, context, attempt = 1).map(_.map { transcription =>
-              bb.log.info(s"transcribed ($context) ${transcription.text.length} chars")
-              saveTranscription(id, transcription)
-              transcription.text
-            })
+            checkSpeaker(storedCheck, str(row.mime_type), base64Of(row.audio), context).flatMap { checked =>
+              saveSpeakerCheck(id, checked)
+              transcribeUntilDone(id, checked.mimeType, checked.audioBase64, context, attempt = 1).map(_.map { transcription =>
+                bb.log.info(s"transcribed ($context) ${transcription.text.length} chars")
+                saveTranscription(id, transcription)
+                (transcription.text, checked.check == SpeakerCheck.SetAside)
+              })
+            }
         transcribed
           .flatMap {
-            case Left(reason)                => Future.successful(RecordingOutcome.NotDelivered(reason, sayingAgainHelps = true))
-            case Right(text) if text.isEmpty => Future.successful(RecordingOutcome.NothingSaid)
-            case Right(text) =>
+            case Left(reason)                     => Future.successful(RecordingOutcome.NotDelivered(reason, sayingAgainHelps = true))
+            case Right((text, _)) if text.isEmpty => Future.successful(RecordingOutcome.NothingSaid)
+            case Right((text, true))              => Future.successful(RecordingOutcome.SetAside(text))
+            case Right((text, false)) =>
               deliverUntilDone(id, sessionId, threadId, projectId, text, notes, attempt = 1)
           }
           .map { outcome =>
@@ -1725,6 +1984,7 @@ def plugin(bb: BbApi): Unit =
               outcome match
                 case RecordingOutcome.Delivered(_, _)      => RecordingStatus.Sent
                 case RecordingOutcome.NothingSaid          => RecordingStatus.Empty
+                case RecordingOutcome.SetAside(_)          => RecordingStatus.SetAside
                 case RecordingOutcome.NotDelivered(reason, _) => RecordingStatus.Failed(reason)
             )
             outcome match
@@ -1738,6 +1998,7 @@ def plugin(bb: BbApi): Unit =
               case RecordingOutcome.Delivered(text, created) =>
                 Seq("outcome" -> "sent", "text" -> text, "createdThreadId" -> created.orNull)
               case RecordingOutcome.NothingSaid          => Seq("outcome" -> "empty")
+              case RecordingOutcome.SetAside(text)       => Seq("outcome" -> "set-aside", "text" -> text)
               case RecordingOutcome.NotDelivered(reason, sayingAgainHelps) =>
                 Seq("outcome" -> "failed", "error" -> reason, "sayAgain" -> sayingAgainHelps)
             publishSignal("utterance-processed", sessionId, signalThread, (("recordingId" -> (id: js.Any)) +: details)*)
@@ -1945,6 +2206,10 @@ def plugin(bb: BbApi): Unit =
       "soundCueSettings" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "recentUtterances" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "retryRecording" -> js.Dynamic.literal("input" -> Schema.strings("id" -> 100), "output" -> Schema.passthrough),
+      "sendAnyway" -> js.Dynamic.literal("input" -> Schema.strings("id" -> 100), "output" -> Schema.passthrough),
+      "setAsideUtterances" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
+      "voiceProfile" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
+      "rebuildVoiceProfile" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "sessionSync" -> js.Dynamic.literal("input" -> Schema.strings("sessionId" -> 100), "output" -> Schema.passthrough),
       "activitySpans" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "reportPlayback" -> js.Dynamic.literal(
@@ -2011,6 +2276,11 @@ def plugin(bb: BbApi): Unit =
           if str(s.sttProvider) == "parakeet" then
             ensureService(parakeetFor(s)).foreach {
               case Left(message) => bb.log.warn(s"transcriber warm-up: $message")
+              case Right(_)      => ()
+            }
+          if s.speakerCheck.asInstanceOf[Any] != false then
+            ensureService(SpeakerService).foreach {
+              case Left(message) => bb.log.warn(s"speaker service warm-up: $message")
               case Right(_)      => ()
             }
         }
@@ -2207,6 +2477,8 @@ def plugin(bb: BbApi): Unit =
                     "createdThreadId" -> (if str(row.project_id).nonEmpty then row.thread_id else null)
                   )
                 case RecordingStatus.Empty => js.Dynamic.literal("recordingId" -> row.id, "outcome" -> "empty")
+                case RecordingStatus.SetAside =>
+                  js.Dynamic.literal("recordingId" -> row.id, "outcome" -> "set-aside", "text" -> row.text)
                 case RecordingStatus.Failed(reason) =>
                   js.Dynamic.literal(
                     "recordingId" -> row.id,
@@ -2230,6 +2502,38 @@ def plugin(bb: BbApi): Unit =
             enqueueRecording(id)
             Future.successful(js.Dynamic.literal("ok" -> true)).toJSPromise
           case _ => rejected("only a recording that failed can be retried")
+      },
+      "sendAnyway" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
+        val id = str(input.id)
+        db.prepare("SELECT status, last_error FROM utterances WHERE id = ?").get(id).toOption.flatMap(recordingStatus) match
+          case Some(RecordingStatus.SetAside) =>
+            bb.log.info(s"recording $id was set aside; the user sent it anyway")
+            state.active.foreach(session => db.prepare("UPDATE utterances SET session_id = ? WHERE id = ?").run(session.sessionId, id))
+            val _ = db.prepare("UPDATE utterances SET speaker_check = ? WHERE id = ?").run(SpeakerCheck.SentAnyway.code, id)
+            setRecordingStatus(id, RecordingStatus.Received)
+            enqueueRecording(id)
+            Future.successful(js.Dynamic.literal("ok" -> true)).toJSPromise
+          case _ => rejected("only a recording that was set aside can be sent anyway")
+      },
+      "setAsideUtterances" -> js.Any.fromFunction1 { (_: js.Dynamic) =>
+        Future.successful(js.Dynamic.literal("utterances" -> setAsideUtterances())).toJSPromise
+      },
+      "voiceProfile" -> js.Any.fromFunction1 { (_: js.Dynamic) =>
+        voiceProfile().map { profile =>
+          js.Dynamic.literal(
+            "profile" -> profile.fold(null: js.Any)(p =>
+              js.Dynamic.literal("builtAt" -> p.builtAt, "recordings" -> p.recordings, "windows" -> p.windows)
+            ),
+            "building" -> state.voiceProfileBuild.isDefined,
+            "error"    -> state.voiceProfileError.orNull
+          )
+        }.toJSPromise
+      },
+      "rebuildVoiceProfile" -> js.Any.fromFunction1 { (_: js.Dynamic) =>
+        buildVoiceProfile().flatMap {
+          case Left(message) => Future.failed(new RuntimeException(message))
+          case Right(_)      => Future.successful(js.Dynamic.literal("ok" -> true))
+        }.toJSPromise
       },
       "captureState" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
         val sessionId = str(input.sessionId)

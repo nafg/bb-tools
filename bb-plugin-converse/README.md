@@ -21,7 +21,8 @@ onto browser audio APIs and the bb plugin SDK.
   ownership, Silero VAD driving, preview capture, upload, playback queue with
   prefetch, and barge-in. Exports `createController` consumed by `app.tsx`.
 - `converse-core/` — pure shared logic (cross-built JVM/JS): speech-detector
-  segment state and `Speech` (markdown cleanup + sentence chunking).
+  segment state, `Speech` (markdown cleanup + sentence chunking), and the
+  voice check's verdicts and voice profile.
 - `converse-core-test/` — munit tests for the pure logic (JVM).
 - `app.tsx` — React shell around the Scala.js controller: composer banners
   that report the thread in view, show the live transcript and ring the
@@ -68,6 +69,41 @@ bb plugin install .    # from this directory
   `converse_wait_for_more_speech` tool blocks for the next utterance (default
   `8000` milliseconds). Speech received during the wait becomes part of the
   current turn instead of a steer.
+
+- **Voice check** — on by default: each recording is compared with the
+  user's voice before it is transcribed (see below). **Voice match
+  threshold** (default `0.3`): how closely speech must match the user's voice
+  to count as theirs; lower it if the user's own speech is set aside, raise
+  it if other voices get through.
+
+## Voices that aren't the user's
+
+The microphone also picks up other people: someone talking nearby, the other
+side of a call. A local speaker-recognition service (TitaNet-small through
+sherpa-onnx, on the CPU, started on demand like Parakeet) scores every
+recording in 3-second windows against a profile of the user's voice:
+
+- a recording with no stretch that is clearly another voice is delivered as
+  it is;
+- other voices are cut out of a recording that also holds the user's, and
+  only the rest is transcribed;
+- a recording with nothing in the user's voice is transcribed but not
+  delivered. It is listed under **Voices that aren't yours** in the
+  settings, where it can be sent anyway.
+
+A stretch counts as another voice only when every window over it with sound
+in it does, and only when it lasts at least 2 seconds, so the user's own
+words near it are kept. Each recording's verdict and per-window matches show
+in the recordings lists.
+
+The voice profile is learned from the user's latest delivered recordings with
+at least 8 seconds of speech, after leaving out windows far from the rest; it
+is learned automatically the first time it is needed, and again on request
+(after a change of microphone, say). Until there is one, and whenever the
+service cannot be reached, recordings are delivered unchecked.
+
+The check cannot tell the user talking to someone else from the user talking
+to the agent: that is the same voice.
 
 ## v1 behavior and limits
 
