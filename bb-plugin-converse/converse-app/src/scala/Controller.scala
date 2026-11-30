@@ -1117,6 +1117,10 @@ final class Controller(
             viewedThread = created
             openThread(created)
           }
+        case "set-aside" =>
+          val text = p.text.asInstanceOf[js.UndefOr[String]].getOrElse("")
+          debug(s"set aside, not in the user's voice: $text")
+          notice = s"set aside as not your voice: “$text” (send it anyway from the converse settings)"
         case other =>
           debug(s"recording not delivered ($other)")
           if other == "failed" then

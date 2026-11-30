@@ -16,6 +16,9 @@ enum RecordingStatus:
 
   /** Transcribed to nothing; there was no message to deliver. */
   case Empty
+
+  /** Not in the user's voice, so not delivered; the user can send it anyway. */
+  case SetAside
   case Failed(reason: String)
 
   /** The value stored in the status column. */
@@ -24,6 +27,7 @@ enum RecordingStatus:
     case Sending   => "sending"
     case Sent      => "sent"
     case Empty     => "empty"
+    case SetAside  => "set-aside"
     case Failed(_) => "failed"
 
 object RecordingStatus:
@@ -39,6 +43,7 @@ object RecordingStatus:
       case "sending"  => Sending
       case "sent"     => Sent
       case "empty"    => Empty
+      case "set-aside" => SetAside
       case "failed"   => Failed(Option(lastError).getOrElse(""))
       case other      => throw new IllegalArgumentException(s"unknown recording status: $other")
     }

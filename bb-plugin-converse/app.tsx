@@ -906,8 +906,14 @@ type RecentUtterance = {
   transcriber: string | null;
   segments: string | null;
   detector: { frames: number; speechFrames: number; peakSpeechProbability: number; peakRms: number } | null;
+  // Null for uploads stored before the voice check existed, or not yet checked.
+  speaker: {
+    check: "kept" | "cut" | "set-aside" | "unchecked" | "sent-anyway";
+    detail: string | null;
+    windows: { start: number; end: number; dbfs: number; match: number }[] | null;
+  } | null;
   // Null for uploads stored before delivery was tracked.
-  status: "received" | "sending" | "sent" | "empty" | "failed" | null;
+  status: "received" | "sending" | "sent" | "empty" | "set-aside" | "failed" | null;
   lastError: string | null;
 };
 
@@ -916,16 +922,26 @@ const recordingStatusLabels = {
   sending: "being delivered",
   sent: "delivered",
   empty: "nothing to deliver",
+  "set-aside": "set aside: not your voice",
   failed: "not delivered",
+};
+
+const speakerCheckLabels = {
+  kept: "your voice",
+  cut: "other voices cut out",
+  "set-aside": "not your voice",
+  unchecked: "not checked",
+  "sent-anyway": "sent anyway",
 };
 
 function RecordingStatus({ u }: { u: RecentUtterance }) {
   const [retryError, setRetryError] = useState<string | null>(null);
   if (!u.status) return null;
-  const retry = () =>
-    rpcCall("retryRecording", { id: u.id })
+  const call = (method: string) =>
+    rpcCall(method, { id: u.id })
       .then(() => setRetryError(null))
       .catch((cause) => setRetryError(cause instanceof Error ? cause.message : String(cause)));
+  const retry = () => call("retryRecording");
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className={u.status === "failed" ? "text-destructive" : "text-muted-foreground"}>{recordingStatusLabels[u.status]}</span>
@@ -937,6 +953,11 @@ function RecordingStatus({ u }: { u: RecentUtterance }) {
           </button>
           <span className="text-muted-foreground">If you already said it again, retrying sends it twice. It fails again until whatever stopped it is fixed.</span>
         </>
+      )}
+      {u.status === "set-aside" && (
+        <button type="button" className="rounded border px-2 text-xs hover:bg-muted" onClick={() => void call("sendAnyway")}>
+          Send anyway
+        </button>
       )}
       {retryError && <span className="text-destructive">{retryError}</span>}
     </div>
@@ -962,6 +983,89 @@ function UtteranceCard({ u }: { u: RecentUtterance }) {
         </p>
       )}
       {u.segments && <p className="break-all font-mono text-muted-foreground">transcriber: {u.segments}</p>}
+      {u.speaker && <SpeakerCheckLine speaker={u.speaker} />}
+    </div>
+  );
+}
+
+// What the voice check made of a recording, with each window's match to the
+// voice profile (1 is the same voice).
+function SpeakerCheckLine({ speaker }: { speaker: NonNullable<RecentUtterance["speaker"]> }) {
+  return (
+    <p className="break-words font-mono text-muted-foreground">
+      voice check: {speakerCheckLabels[speaker.check]}
+      {speaker.detail && ` (${speaker.detail})`}
+      {speaker.windows &&
+        speaker.windows.length > 0 &&
+        `; matches by window: ${speaker.windows.map((w) => `${w.start.toFixed(0)}s ${w.match.toFixed(2)}`).join(", ")}`}
+    </p>
+  );
+}
+
+type VoiceProfileStatus = {
+  profile: { builtAt: number; recordings: number; windows: number } | null;
+  building: boolean;
+  error: string | null;
+};
+
+// The voice profile recordings are checked against, and the recordings set
+// aside because they did not match it.
+function VoiceCheckSection() {
+  const [status, setStatus] = useState<VoiceProfileStatus | null>(null);
+  const [setAside, setSetAside] = useState<RecentUtterance[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const report = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
+  const load = () => {
+    rpcCall("voiceProfile", {})
+      .then((result) => setStatus(result as VoiceProfileStatus))
+      .catch(report);
+    rpcCall("setAsideUtterances", {})
+      .then((result) => setSetAside((result as { utterances: RecentUtterance[] }).utterances))
+      .catch(report);
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  useRealtime("converse-utterances", () => load());
+  const rebuild = () => {
+    setError(null);
+    setStatus((current) => (current ? { ...current, building: true } : current));
+    rpcCall("rebuildVoiceProfile", {}).then(load).catch((cause) => {
+      report(cause);
+      load();
+    });
+  };
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {!status ? (
+          <span className="text-muted-foreground">Loading…</span>
+        ) : status.profile ? (
+          <span>
+            Your voice was learned {new Date(status.profile.builtAt).toLocaleString()} from {status.profile.windows} three-second windows of{" "}
+            {status.profile.recordings} recordings.
+          </span>
+        ) : (
+          <span className="text-muted-foreground">No voice profile yet: recordings are delivered unchecked until there is one.</span>
+        )}
+        <button type="button" disabled={!status || status.building} className="rounded border px-2 py-1 hover:bg-muted disabled:opacity-50" onClick={rebuild}>
+          {status?.building ? "Learning your voice…" : status?.profile ? "Learn again" : "Learn my voice"}
+        </button>
+      </div>
+      <p className="text-muted-foreground">
+        Your voice is learned from your latest delivered recordings with at least 8 seconds of speech. Learn it again after a change of
+        microphone, or if your own speech is being set aside.
+      </p>
+      {(error ?? status?.error) && <p className="text-destructive">{error ?? status?.error}</p>}
+      {!setAside ? null : setAside.length === 0 ? (
+        <p className="text-muted-foreground">Nothing set aside in the last week.</p>
+      ) : (
+        <div className="space-y-2">
+          {setAside.map((u) => (
+            <UtteranceCard key={u.id} u={u} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1155,6 +1259,12 @@ export default definePluginApp((app) => {
     title: "Sound cues",
     description: "Tones that mark what the voice session is doing.",
     component: SoundCueSettingsSection,
+  });
+  app.slots.settingsSection({
+    id: "voice-check",
+    title: "Voices that aren't yours",
+    description: "Speech that does not match your voice is set aside instead of sent, and other voices are cut out of yours.",
+    component: VoiceCheckSection,
   });
   app.slots.settingsSection({
     id: "recent-utterances",
