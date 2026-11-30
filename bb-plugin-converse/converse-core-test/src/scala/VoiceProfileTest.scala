@@ -10,8 +10,9 @@ class VoiceProfileTest extends munit.FunSuite:
   test("the profile is the user's voice even when other voices got into their recordings"):
     val embeddings = (0 until 40).map(near(user, _)) ++ (0 until 12).map(near(other, _))
     val profile    = VoiceProfile.build(embeddings).toOption.get
-    assert(VoiceProfile.cosine(profile, user) > 0.97, profile)
-    assert(VoiceProfile.cosine(profile, other) < 0.05, profile)
+    assert(VoiceProfile.cosine(profile.vector, user) > 0.97, profile)
+    assert(VoiceProfile.cosine(profile.vector, other) < 0.05, profile)
+    assertEquals(profile.windows, 40)
 
   test("too few windows make no profile"):
     assert(VoiceProfile.build((0 until 10).map(near(user, _))).isLeft)

@@ -1829,12 +1829,12 @@ def plugin(bb: BbApi): Unit =
           .flatMap { embeddings =>
             VoiceProfile.build(embeddings) match
               case Left(message) => Future.successful(Left(s"${rows.size} recordings gave $message"))
-              case Right(vector) =>
+              case Right(learned) =>
                 val profile = js.Dynamic.literal(
-                  "vector"     -> vector.toJSArray,
+                  "vector"     -> learned.vector.toJSArray,
                   "builtAt"    -> js.Date.now(),
                   "recordings" -> rows.size,
-                  "windows"    -> embeddings.size
+                  "windows"    -> learned.windows
                 )
                 bb.storage.kv.set(VoiceProfileKey, profile).toFuture.map(_ => Right(profile))
           }

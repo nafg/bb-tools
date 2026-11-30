@@ -2,21 +2,24 @@ package conversecore
 
 /** The user's voice as one unit vector: the mean of speaker embeddings taken
   * from recordings of them, after leaving out the windows far from the rest,
-  * which are other voices or noise that got into those recordings.
+  * which are other voices or noise that got into those recordings. `windows`
+  * is how many embeddings the mean is of.
   */
+final case class VoiceProfile(vector: Vector[Double], windows: Int)
+
 object VoiceProfile:
   /** Fewer windows than this, after outliers are left out, describe a voice
     * too thinly to judge others by.
     */
   val FewestWindows = 30
 
-  /** A window this far from the mean of the others is left out. The user's
-    * windows matched their profile at 0.45 and above in the stored
-    * recordings; other voices at 0.3 and below.
+  /** A window that matches the mean of the rest less closely than this is
+    * left out: in the stored recordings, other voices matched the user's at
+    * under 0.3.
     */
   val OutlierBelow = 0.35
 
-  def build(embeddings: Seq[Vector[Double]]): Either[String, Vector[Double]] =
+  def build(embeddings: Seq[Vector[Double]]): Either[String, VoiceProfile] =
     def tooFew(n: Int) = Left(s"$n windows of speech to learn the voice from; at least $FewestWindows are needed")
     if embeddings.size < FewestWindows then tooFew(embeddings.size)
     else
@@ -24,7 +27,7 @@ object VoiceProfile:
       val first  = unit(mean(embeddings))
       val second = unit(mean(embeddings.filter(cosine(_, first) >= OutlierBelow)))
       val kept   = embeddings.filter(cosine(_, second) >= OutlierBelow)
-      if kept.size < FewestWindows then tooFew(kept.size) else Right(unit(mean(kept)))
+      if kept.size < FewestWindows then tooFew(kept.size) else Right(VoiceProfile(unit(mean(kept)), kept.size))
 
   def cosine(a: Vector[Double], b: Vector[Double]): Double =
     val norms = math.sqrt(dot(a, a)) * math.sqrt(dot(b, b))
