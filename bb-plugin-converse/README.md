@@ -103,7 +103,9 @@ is learned automatically the first time it is needed, and again on request
 service cannot be reached, recordings are delivered unchecked.
 
 The check cannot tell the user talking to someone else from the user talking
-to the agent: that is the same voice.
+to the agent: that is the same voice. It also runs only on finished
+recordings, so the live transcript shown while speech is captured still
+includes other voices.
 
 ## v1 behavior and limits
 
