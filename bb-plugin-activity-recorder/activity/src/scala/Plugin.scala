@@ -317,7 +317,7 @@ final class ThreadIngest(bb: BbApi, store: Store):
         // rule changes.
         if request.isUserMessage then store.upsert(Signal(str(row.id), threadId, SignalKind.Message, at, at, Source))
         else store.delete(Source, str(row.id))
-        store.setRequestStarter(threadId, str(row.data.requestId), Option.unless(info.hidden)(request).flatMap(Starter.of))
+        store.setRequestStarter(threadId, str(row.data.requestId), Starter.of(request))
       case ("turn/input/accepted", Some(_)) =>
         store.requestStarter(threadId, str(row.data.clientRequestId)).foreach(starter =>
           store.setTurnStarter(threadId, str(row.scope.turnId), starter)
@@ -332,9 +332,7 @@ final class ThreadIngest(bb: BbApi, store: Store):
         }
       case _ => ()
 
-  /** The turn request as the recorder reads it. A hidden thread is one of bb's own workers (recap, summaries), whose
-    * turns the caller never counts as work the user set going.
-    */
+  /** The turn request as the recorder reads it. */
   private def turnRequest(info: ThreadInfo, data: js.Dynamic): TurnRequest =
     val subject = data.systemMessageSubject
     val subjectIds =
@@ -351,7 +349,8 @@ final class ThreadIngest(bb: BbApi, store: Store):
       text = text(data),
       startsThread = isDefined(data.target) && str(data.target.kind) == "thread-start",
       parentThreadId = info.parentThreadId,
-      originPluginId = Option(str(data.originPluginId)).filter(_.nonEmpty)
+      originPluginId = Option(str(data.originPluginId)).filter(_.nonEmpty),
+      inHiddenThread = info.hidden
     )
 
   private def text(data: js.Dynamic): String =

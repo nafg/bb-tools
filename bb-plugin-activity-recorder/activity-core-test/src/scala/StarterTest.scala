@@ -39,3 +39,12 @@ class StarterTest extends munit.FunSuite:
     assert(!ordinary.copy(originPluginId = Some("some-plugin")).isUserMessage)
     assert(!ordinary.copy(text = "BB plan-progress automatic reminder: several work calls have run.").isUserMessage)
     assert(!ordinary.copy(initiator = "system").isUserMessage)
+
+  test("the request that starts one of bb's hidden workers is not the user's message"):
+    assert(!ordinary.copy(startsThread = true, inHiddenThread = true).isUserMessage)
+
+  test("what the user writes in a hidden side chat is the user's message"):
+    assert(ordinary.copy(inHiddenThread = true).isUserMessage)
+
+  test("a hidden thread's turns are not work the user set going"):
+    assert(Starter.of(ordinary.copy(inHiddenThread = true)).isEmpty)

@@ -40,16 +40,19 @@ final case class TurnRequest(
   startsThread: Boolean,
   parentThreadId: Option[String],
   /** The plugin that sent the message, when one did. */
-  originPluginId: Option[String] = None
+  originPluginId: Option[String] = None,
+  /** Whether the thread is hidden: one of bb's own workers (recap, summaries) or a side chat. */
+  inHiddenThread: Boolean = false
 ):
   /** Whether the user wrote this message: not another thread, bb, an automation or a plugin. Automations arrive tagged
     * as the user, so their `[bb ` prefix is the only sign of them. A plugin's message carries `originPluginId`, except
-    * plan-progress reminders sent before bb stamped it, which only their opening words give away.
+    * plan-progress reminders sent before bb stamped it, which only their opening words give away. The request that
+    * starts a hidden thread is stamped as the user's too; the user writes in a hidden side chat, but never starts one.
     */
   def isUserMessage: Boolean =
     val t = text.trim
     initiator == "user" && senderThreadId.forall(_.isEmpty) && originPluginId.forall(_.isEmpty) &&
-      !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
+      !(inHiddenThread && startsThread) && !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
 
 object TurnRequest:
   /** How a plan-progress reminder begins. */
@@ -68,12 +71,13 @@ object Starter:
     *
     * An automation or subscription arrives tagged as the user, so its `[bb ` prefix is the only sign of it. The first
     * request of a thread someone else spawned is stamped as the user's too, so it is told apart by the thread's
-    * parent. A thread nobody spawned and the user did not write to (bb's own workers are hidden threads, which the
-    * caller leaves out before asking) has no starter.
+    * parent. A thread nobody spawned and the user did not write to has no starter, and neither does a hidden thread
+    * (bb's own workers and side chats).
     */
   def of(request: TurnRequest): Option[Starter] =
     val text = request.text.trim
     request.senderThreadId.filter(_.nonEmpty) match
+      case _ if request.inHiddenThread                                            => None
       case Some(sender)                                                           => Some(Threads(Set(sender)))
       case None if request.initiator == "system" && ChildKinds(request.systemMessageKind) =>
         Some(request.subjectThreadIds ++ mentionedThreads(text)).filter(_.nonEmpty).map(Threads(_))
