@@ -1,0 +1,21 @@
+{
+  "name": "bb-plugin-thread-summaries",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bbPluginSdk": "^0.6.157"
+  },
+  "scripts": {
+    "build": "bleep --directory .. link thread-summaries && cp ../.bleep/builds/normal/.bloop/thread-summaries/link-output/debug/js/main.js server.js",
+    "test": "bleep --directory .. test thread-summaries-core-test",
+    "reload": "npm run build && bb plugin build . && bb plugin reload thread-summaries"
+  },
+  "bb": {
+    "name": "Thread summaries",
+    "description": "Summaries of what happened in each thread, session by session, written by the claude CLI from the thread's events, with a short brief per thread that carries its context from session to session.",
+    "branding": {
+      "icon": "ScrollText"
+    },
+    "server": "./server.js"
+  }
+}

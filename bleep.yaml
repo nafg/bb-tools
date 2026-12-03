@@ -114,6 +114,14 @@ projects:
     dependencies:
     - com.github.japgolly.scalajs-react::core:4.0.0
     folder: ./bb-plugin-billing/billing-app
+  thread-summaries:
+    dependsOn:
+    - bb-plugin-facades
+    - thread-summaries-core
+    extends:
+    - template-common
+    - template-js
+    folder: ./bb-plugin-thread-summaries/thread-summaries
   thread-summaries-core:
     dependsOn: activity-core
     cross:

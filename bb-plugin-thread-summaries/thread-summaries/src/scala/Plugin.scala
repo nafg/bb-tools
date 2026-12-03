@@ -1,0 +1,280 @@
+package threadsummaries
+
+import activitycore.Session
+import bbplugin.*
+import bbplugin.Dyn.str
+import threadsummariescore.*
+
+import scala.concurrent.{ExecutionContext, Future}
+import scala.scalajs.js
+import scala.scalajs.js.JSConverters.*
+import scala.scalajs.js.annotation.JSExportTopLevel
+
+given ExecutionContext = ExecutionContext.parasitic
+
+/** `bb thread-summaries` arguments. Dates are `YYYY-MM-DD` in the bb server's local time; `--to` is the last day
+  * included.
+  */
+final case class Args(
+  from: Long,
+  to: Long,
+  threads: Vector[String],
+  projects: Vector[String],
+  write: Boolean,
+  json: Boolean)
+
+object Args:
+  val Usage: String =
+    """bb thread-summaries sessions --from YYYY-MM-DD [--to YYYY-MM-DD] [--json]
+      |bb thread-summaries threads --from YYYY-MM-DD [--to YYYY-MM-DD] [--project ID]... [--json]
+      |bb thread-summaries get --from YYYY-MM-DD [--to YYYY-MM-DD] (--thread ID... | --project ID...) [--write] [--json]
+      |bb thread-summaries status""".stripMargin
+
+  private val DayPattern = """(\d{4})-(\d{2})-(\d{2})""".r
+
+  private def day(text: String): Either[String, Long] = text match
+    case DayPattern(y, m, d) =>
+      val date = new js.Date(y.toInt, m.toInt - 1, d.toInt)
+      if date.getFullYear() == y.toInt && date.getMonth() == m.toInt - 1 && date.getDate() == d.toInt then Right(date.getTime().toLong)
+      else Left(s"not a calendar date: $text")
+    case _ => Left(s"expected YYYY-MM-DD, got '$text'")
+
+  private def nextDay(dayStart: Long): Long =
+    val d = new js.Date(dayStart.toDouble)
+    new js.Date(d.getFullYear().toInt, d.getMonth().toInt, d.getDate().toInt + 1).getTime().toLong
+
+  def parse(args: List[String]): Either[String, Args] =
+    def loop(rest: List[String], acc: Args, from: Option[String], to: Option[String]): Either[String, Args] = rest match
+      case Nil =>
+        for
+          f    <- from.toRight("--from is required").flatMap(day)
+          last <- to.fold[Either[String, Long]](Right(js.Date.now().toLong))(day)
+          _    <- Either.cond(last >= f, (), "--to must not be before --from")
+        yield acc.copy(from = f, to = if to.isDefined then nextDay(last) else last)
+      case "--from" :: v :: tail    => loop(tail, acc, Some(v), to)
+      case "--to" :: v :: tail      => loop(tail, acc, from, Some(v))
+      case "--thread" :: v :: tail  => loop(tail, acc.copy(threads = acc.threads :+ v), from, to)
+      case "--project" :: v :: tail => loop(tail, acc.copy(projects = acc.projects :+ v), from, to)
+      case "--write" :: tail        => loop(tail, acc.copy(write = true), from, to)
+      case "--json" :: tail         => loop(tail, acc.copy(json = true), from, to)
+      case other :: _               => Left(s"unknown argument '$other'\nusage:\n$Usage")
+    loop(args, Args(0, 0, Vector.empty, Vector.empty, write = false, json = false), None, None)
+
+@JSExportTopLevel("default")
+def plugin(bb: BbApi): Unit =
+  val store    = Store(bb.storage)
+  val reader   = Reader(bb, store)
+  val recorder = Recorder(bb)
+  val writer   = Writer(bb, store)
+
+  val settings = bb.settings.define(
+    js.Dynamic.literal(
+      "model" -> js.Dynamic.literal(
+        "type"    -> "string",
+        "label"   -> "Model the claude CLI runs for summaries",
+        "default" -> "claude-haiku-5-5"
+      ),
+      "effort" -> js.Dynamic.literal(
+        "type"    -> "string",
+        "label"   -> "Effort level passed to claude (low, medium, high, xhigh, max); empty for the CLI's default",
+        "default" -> ""
+      ),
+      "claudePath" -> js.Dynamic.literal(
+        "type"    -> "string",
+        "label"   -> "The claude CLI to run",
+        "default" -> "claude"
+      ),
+      "parallelWorkers" -> js.Dynamic.literal(
+        "type"    -> "string",
+        "label"   -> "Threads summarized at once",
+        "default" -> "3"
+      )
+    )
+  )
+
+  final case class Settings(model: Model, parallelWorkers: Int)
+  def currentSettings: Future[Settings] =
+    settings.get().toFuture.map { s =>
+      Settings(
+        Model(
+          Option(str(s.claudePath).trim).filter(_.nonEmpty).getOrElse("claude"),
+          Option(str(s.model).trim).filter(_.nonEmpty).getOrElse("claude-haiku-5-5"),
+          Option(str(s.effort).trim).filter(_.nonEmpty),
+          timeoutMs = 15 * 60_000L
+        ),
+        str(s.parallelWorkers).toIntOption.filter(_ > 0).getOrElse(3)
+      )
+    }
+
+  def projectNames(): Future[Map[String, String]] =
+    bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture
+      .map(_.toVector.map(p => str(p.id) -> str(p.name)).toMap)
+      .recover { case _ => Map.empty }
+
+  /** bb's own workers (recap, the billing summarizer, this plugin's runs if it ever spawns any) are hidden threads. */
+  def candidates(args: Args): Future[Vector[ThreadInfo]] =
+    reader.threads().map { all =>
+      val visible = all.filterNot(_.hidden)
+      val chosen  =
+        if args.threads.nonEmpty then visible.filter(t => args.threads.contains(t.id))
+        else if args.projects.nonEmpty then visible.filter(t => args.projects.contains(t.projectId))
+        else visible
+      // A thread with nothing since `from` has no entries a session in the range could own.
+      chosen.filter(_.updatedAt >= args.from)
+    }
+
+  def readAll(infos: Vector[ThreadInfo]): Future[Unit] =
+    val limit = Limiter(4)
+    Future.traverse(infos)(info => limit(reader.sync(info))).map(_ => ())
+
+  def context(info: ThreadInfo, byId: Map[String, ThreadInfo], projects: Map[String, String]): ThreadContext =
+    ThreadContext(
+      info.id,
+      info.title,
+      projects.getOrElse(info.projectId, info.projectId),
+      info.parentThreadId.map(p => ParentContext(p, byId.get(p).fold(p)(_.title), store.latestBrief(p)))
+    )
+
+  /** The thread's sessions starting in the range that own any of its entries. */
+  def ownedSessions(info: ThreadInfo, sessions: Vector[Session], to: Long): Vector[Session] =
+    sessions.filter(s => s.start < to && store.entries(info.id, s.start, ThreadSessions.ownedUntil(sessions, s)).nonEmpty)
+
+  def ok(stdout: String): js.Dynamic   = js.Dynamic.literal("exitCode" -> 0, "stdout" -> stdout)
+  def fail(stderr: String): js.Dynamic = js.Dynamic.literal("exitCode" -> 1, "stderr" -> stderr)
+  def pretty(value: js.Any): String    = js.JSON.stringify(value, null: js.Array[js.Any], 2)
+
+  def sessionsCommand(args: Args): Future[js.Dynamic] =
+    recorder.sessions(args.from, args.to).map { all =>
+      val inRange = all.filter(_.start < args.to)
+      if args.json then
+        ok(pretty(inRange.map(s => js.Dynamic.literal(
+          "start" -> s.start.toDouble, "end" -> s.end.toDouble, "threadIds" -> s.threadIds.toVector.sorted.toJSArray
+        )).toJSArray))
+      else
+        ok(inRange.map(s => s"${Times.at(s.start)} – ${Times.at(s.end)}  ${s.threadIds.size} thread(s)").mkString("\n"))
+    }
+
+  def threadsCommand(args: Args): Future[js.Dynamic] =
+    for
+      sessions <- recorder.sessions(args.from, args.to)
+      infos    <- candidates(args)
+      _        <- readAll(infos)
+      projects <- projectNames()
+    yield
+      val inRange = sessions.filter(_.start < args.to)
+      val rows = inRange.headOption.fold(Vector.empty[(ThreadInfo, Long, Long)]) { first =>
+        val until = sessions.find(_.start >= args.to).fold(Long.MaxValue)(_.start)
+        infos.flatMap(info => store.span(info.id, first.start, until).map((f, l) => (info, f, l)))
+      }.sortBy(_._2)
+      if args.json then
+        ok(pretty(rows.map((t, f, l) => js.Dynamic.literal(
+          "id"             -> t.id,
+          "title"          -> t.title,
+          "projectId"      -> t.projectId,
+          "project"        -> projects.getOrElse(t.projectId, t.projectId),
+          "parentThreadId" -> t.parentThreadId.orNull,
+          "archived"       -> t.archivedAt.isDefined,
+          "firstActivity"  -> f.toDouble,
+          "lastActivity"   -> l.toDouble
+        )).toJSArray))
+      else
+        ok(rows.map((t, f, l) =>
+          s"${t.id}  ${Times.at(f)} – ${Times.at(l)}  [${projects.getOrElse(t.projectId, t.projectId)}] ${t.title}" +
+            t.parentThreadId.fold("")(p => s"  (child of $p)") + t.archivedAt.fold("")(_ => "  (archived)")
+        ).mkString("\n"))
+
+  def getCommand(args: Args): Future[js.Dynamic] =
+    if args.threads.isEmpty && args.projects.isEmpty then Future.successful(fail("get needs --thread or --project"))
+    else
+      for
+        s        <- currentSettings
+        sessions <- recorder.sessions(args.from, args.to)
+        infos    <- candidates(args)
+        _        <- readAll(infos)
+        projects <- projectNames()
+        all      <- reader.threads()
+        byId      = all.map(t => t.id -> t).toMap
+        report   <-
+          if !args.write then Future.successful(WriteReport.Empty)
+          else
+            val limit = Limiter(s.parallelWorkers)
+            // Parents first, so a subthread's run sees its parent's newest brief.
+            val (parents, children) = infos.partition(_.parentThreadId.forall(p => !infos.exists(_.id == p)))
+            def run(group: Vector[ThreadInfo]) =
+              Future.traverse(group)(info => limit(writer.write(s.model, context(info, byId, projects), sessions, args.to)))
+                .map(_.foldLeft(WriteReport.Empty)(_ + _))
+            run(parents).flatMap(a => run(children).map(a + _))
+      yield
+        val rows = infos.flatMap { info =>
+          val owned = ownedSessions(info, sessions, args.to)
+          Option.when(owned.nonEmpty)(info -> owned.map(o => o -> store.summary(info.id, o.start)))
+        }
+        val problems = report.failures.map((t, why) => s"$t: $why")
+        if args.json then
+          ok(pretty(js.Dynamic.literal(
+            "written"  -> report.written,
+            "upToDate" -> report.upToDate,
+            "failures" -> problems.toJSArray,
+            "threads"  -> rows.map { (info, ss) =>
+              js.Dynamic.literal(
+                "id"             -> info.id,
+                "title"          -> info.title,
+                "project"        -> projects.getOrElse(info.projectId, info.projectId),
+                "parentThreadId" -> info.parentThreadId.orNull,
+                "brief"          -> ss.flatMap(_._2).lastOption.map(_.brief).orNull,
+                "sessions"       -> ss.map((session, summary) => js.Dynamic.literal(
+                  "start"   -> session.start.toDouble,
+                  "end"     -> session.end.toDouble,
+                  "summary" -> summary.map(_.summary).orNull
+                )).toJSArray
+              )
+            }.toJSArray
+          )))
+        else
+          val body = rows.map { (info, ss) =>
+            s"## ${info.title} (${info.id}, ${projects.getOrElse(info.projectId, info.projectId)})\n\n" +
+              ss.map((session, summary) =>
+                s"### ${writer.span(session)}\n\n${summary.fold("(not written yet; run with --write)")(_.summary)}"
+              ).mkString("\n\n") +
+              ss.flatMap(_._2).lastOption.fold("")(last => s"\n\n### Brief\n\n${last.brief}")
+          }.mkString("\n\n")
+          val head = if args.write then s"Written ${report.written}, already up to date ${report.upToDate}.\n" else ""
+          ok(head + problems.map("Failed: " + _ + "\n").mkString + "\n" + body)
+
+  def statusCommand(): Future[js.Dynamic] =
+    currentSettings.map { s =>
+      val (entries, summaries, bootstraps) = store.counts()
+      ok(
+        s"""Model: ${s.model.model} via ${s.model.claudePath}${s.model.effort.fold("")(e => s", effort $e")}
+           |Threads summarized at once: ${s.parallelWorkers}
+           |Stored: $entries entries, $summaries session summaries, $bootstraps bootstrapped briefs""".stripMargin
+      )
+    }
+
+  bb.cli.register(
+    js.Dynamic.literal(
+      "name"    -> "thread-summaries",
+      "summary" -> "Summaries of what happened in each thread, session by session, with each thread's brief",
+      "commands" -> js.Array(
+        js.Dynamic.literal("name" -> "sessions", "summary" -> "The sessions starting in a range", "usage" -> Args.Usage),
+        js.Dynamic.literal("name" -> "threads", "summary" -> "Threads with activity in the sessions starting in a range", "usage" -> Args.Usage),
+        js.Dynamic.literal("name" -> "get", "summary" -> "Session summaries and briefs; --write writes the missing and stale ones first", "usage" -> Args.Usage),
+        js.Dynamic.literal("name" -> "status", "summary" -> "The model in use and what is stored", "usage" -> Args.Usage)
+      ),
+      "run" -> js.Any.fromFunction2 { (argv: js.Array[String], _: js.Dynamic) =>
+        val result = argv.toList match
+          case "status" :: _       => statusCommand()
+          case command :: rest     =>
+            Args.parse(rest) match
+              case Left(message) => Future.successful(fail(message))
+              case Right(args)   =>
+                command match
+                  case "sessions" => sessionsCommand(args)
+                  case "threads"  => threadsCommand(args)
+                  case "get"      => getCommand(args)
+                  case other      => Future.successful(fail(s"unknown command '$other'\nusage:\n${Args.Usage}"))
+          case Nil                 => Future.successful(fail(s"usage:\n${Args.Usage}"))
+        result.recover { case e => fail(Option(e.getMessage).getOrElse(e.toString)) }.toJSPromise
+      }
+    )
+  )
