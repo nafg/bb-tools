@@ -53,9 +53,10 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
     else
       Prompts.parts(transcript(rest)).foldLeft(Future.successful(base.map(_._2))) { (prior, chunk) =>
         prior.flatMap { brief =>
-          model.ask(Prompts.System, Prompts.bootstrap(thread, brief, chunk)).map(answer =>
-            Some(Prompts.parseBrief(answer).fold(problem => throw new RuntimeException(problem), identity))
-          )
+          model.ask(Prompts.System, Prompts.bootstrap(thread, brief, chunk)).map { answer =>
+            store.recordRun(thread.id, "bootstrap", model.model, answer.usage)
+            Some(Prompts.parseBrief(answer.text).fold(problem => throw new RuntimeException(problem), identity))
+          }
         }
       }.map { brief =>
         brief.foreach(b => store.putBootstrap(StoredBootstrap(thread.id, before, rest.last.seq, b)))
@@ -92,7 +93,8 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
     parts.zipWithIndex.foldLeft(Future.successful((briefIn, Vector.empty[String]))) { case (prior, (part, i)) =>
       prior.flatMap { (brief, notes) =>
         model.ask(Prompts.System, Prompts.session(thread, brief, span(session), part, i + 1, parts.size)).map { answer =>
-          val out = Prompts.parseSession(answer).fold(problem => throw new RuntimeException(problem), identity)
+          store.recordRun(thread.id, "session", model.model, answer.usage)
+          val out = Prompts.parseSession(answer.text).fold(problem => throw new RuntimeException(problem), identity)
           (Some(out.brief), notes :+ out.summary)
         }
       }

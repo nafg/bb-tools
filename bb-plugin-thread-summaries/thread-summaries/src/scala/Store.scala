@@ -58,9 +58,47 @@ final class Store(storage: BbStorageArea):
         |  through_seq INTEGER NOT NULL,
         |  brief TEXT NOT NULL,
         |  PRIMARY KEY (thread_id, before)
+        |)""".stripMargin,
+      """CREATE TABLE runs (
+        |  at INTEGER NOT NULL,
+        |  thread_id TEXT NOT NULL,
+        |  kind TEXT NOT NULL,
+        |  model TEXT NOT NULL,
+        |  input_tokens INTEGER NOT NULL,
+        |  cache_read_tokens INTEGER NOT NULL,
+        |  cache_creation_tokens INTEGER NOT NULL,
+        |  output_tokens INTEGER NOT NULL,
+        |  cost_usd REAL NOT NULL,
+        |  week_utilization REAL
         |)""".stripMargin
     )
   )
+
+  /** One model call: `kind` is `session` or `bootstrap`. */
+  def recordRun(threadId: String, kind: String, model: String, usage: Usage): Unit =
+    val _ = db
+      .prepare(
+        "INSERT INTO runs (at, thread_id, kind, model, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, cost_usd, week_utilization) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .run(
+        js.Date.now(), threadId, kind, model, usage.inputTokens.toDouble, usage.cacheReadTokens.toDouble,
+        usage.cacheCreationTokens.toDouble, usage.outputTokens.toDouble, usage.costUsd,
+        usage.weekUtilization.fold[js.Any](null)(u => u)
+      )
+
+  /** Calls since `since`: how many, their tokens in and out (cache reads and writes counted in), their list cost, and
+    * the 7-day utilization reported by the first and the last of them.
+    */
+  def runTotals(since: Long): (Long, Long, Long, Double, Option[Double], Option[Double]) =
+    val r = db.prepare(
+      "SELECT COUNT(*) AS n, COALESCE(SUM(input_tokens + cache_read_tokens + cache_creation_tokens), 0) AS tin, " +
+        "COALESCE(SUM(output_tokens), 0) AS tout, COALESCE(SUM(cost_usd), 0) AS cost FROM runs WHERE at >= ?"
+    ).get(since.toDouble).toOption.get
+    def week(order: String) =
+      db.prepare(s"SELECT week_utilization AS u FROM runs WHERE at >= ? AND week_utilization IS NOT NULL ORDER BY at $order LIMIT 1")
+        .get(since.toDouble).toOption.map(_.u.asInstanceOf[Double])
+    (long(r.n), long(r.tin), long(r.tout), r.cost.asInstanceOf[Double], week("ASC"), week("DESC"))
 
   private def long(v: js.Dynamic): Long = v.asInstanceOf[Double].toLong
 

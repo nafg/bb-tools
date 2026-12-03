@@ -244,10 +244,17 @@ def plugin(bb: BbApi): Unit =
   def statusCommand(): Future[js.Dynamic] =
     currentSettings.map { s =>
       val (entries, summaries, bootstraps) = store.counts()
+      def usage(label: String, since: Long) =
+        val (n, tin, tout, cost, firstWeek, lastWeek) = store.runTotals(since)
+        val week = firstWeek.zip(lastWeek).fold("")((a, b) => f", 7-day utilization ${a * 100}%.0f%% → ${b * 100}%.0f%%")
+        f"$label: $n calls, $tin tokens in, $tout out, list cost $$$cost%.2f$week"
+      val now = js.Date.now().toLong
       ok(
         s"""Model: ${s.model.model} via ${s.model.claudePath}${s.model.effort.fold("")(e => s", effort $e")}
            |Threads summarized at once: ${s.parallelWorkers}
-           |Stored: $entries entries, $summaries session summaries, $bootstraps bootstrapped briefs""".stripMargin
+           |Stored: $entries entries, $summaries session summaries, $bootstraps bootstrapped briefs
+           |${usage("Last 24 hours", now - 24 * 3600_000L)}
+           |${usage("All time", 0L)}""".stripMargin
       )
     }
 
