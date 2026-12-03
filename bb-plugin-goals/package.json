@@ -16,16 +16,7 @@
     "name": "Goals",
     "description": "See your threads through the goals they serve: label each thread's goal and value, and view them as nested boxes sized by attention time.",
     "branding": {
-      "icon": "Target",
-      "experimental_icons": {
-        "briefcase": "./icons/briefcase.svg",
-        "handshake": "./icons/handshake.svg",
-        "rocket": "./icons/rocket.svg",
-        "heart-pulse": "./icons/heart-pulse.svg",
-        "wrench": "./icons/wrench.svg",
-        "gamepad-2": "./icons/gamepad-2.svg",
-        "gauge": "./icons/gauge.svg"
-      }
+      "icon": "Target"
     },
     "server": "./server.js",
     "app": "./app.tsx",
@@ -38,5 +29,8 @@
     "@types/react": "^19.0.0",
     "react": "^19.2.8",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "lucide-react": "^1.87.0"
   }
 }

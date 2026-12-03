@@ -19,6 +19,7 @@ import {
   type PluginThreadActionRegistration,
   type StandardSchemaV1,
 } from "@get-bb/plugin-sdk/app";
+import { Briefcase, Gamepad2, Gauge, Handshake, HeartPulse, Rocket, Wrench, type LucideIcon } from "lucide-react";
 import { layoutOverview, type LayoutCell } from "./app-core.cjs";
 
 // ---- the rpc contract as the server implements it (Plugin.scala) ----
@@ -104,10 +105,24 @@ interface GoalsRpc extends Readonly<Record<string, PluginRpcMethodContract>> {
 
 // ---- goals: fixed order, fixed hues (validated for light and dark surfaces) ----
 
+// The icons this plugin registers with bb, by the names its surfaces use. They are registered as components, not
+// declared as SVG files in the manifest, because bb draws a declared icon through a CSS mask and bb-sidebar removes
+// masks inside row-status glyphs, leaving a filled square (https://github.com/yusuf8834/bb-sidebar/issues/56).
+const ICONS = {
+  "goals/briefcase": Briefcase,
+  "goals/handshake": Handshake,
+  "goals/rocket": Rocket,
+  "goals/heart-pulse": HeartPulse,
+  "goals/wrench": Wrench,
+  "goals/gamepad-2": Gamepad2,
+  "goals/gauge": Gauge,
+} as const satisfies Record<string, LucideIcon>;
+type IconName = keyof typeof ICONS;
+
 interface GoalInfo {
   letter: GoalLetter;
   title: string;
-  icon: string;
+  icon: IconName;
   light: string;
   dark: string;
 }
@@ -1186,6 +1201,7 @@ function GoalsPage({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp((app) => {
+  for (const [name, component] of Object.entries(ICONS)) app.experimental_icons.register({ name, component });
   app.slots.experimental_threadAction(goalAction);
   app.slots.experimental_threadAction(valueAction);
   app.slots.experimental_appOverlay({ id: "label-sync", component: LabelSync });

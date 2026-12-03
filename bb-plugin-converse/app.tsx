@@ -15,6 +15,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { MicVAD, utils } from "@ricky0123/vad-web";
 import * as RadixSlider from "@radix-ui/react-slider";
+import { AudioLines } from "lucide-react";
 import {
   createController,
   type ConverseController,
@@ -1248,6 +1249,9 @@ function voiceLabel(voices: VoiceChoice[], id: string): string {
 }
 
 export default definePluginApp((app) => {
+  // A component, not an SVG declared in the manifest: bb draws a declared icon through a CSS mask, and bb-sidebar
+  // removes masks inside row-status glyphs, leaving a filled square (https://github.com/yusuf8834/bb-sidebar/issues/56).
+  app.experimental_icons.register({ name: "converse/audio-lines", component: AudioLines });
   app.slots.settingsSection({
     id: "tts-provider",
     title: "Text-to-speech providers",
