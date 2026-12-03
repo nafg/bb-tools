@@ -14,10 +14,7 @@
     "name": "Converse",
     "description": "Two-way voice conversations with agent threads: continuous listening, transcription into the thread, and spoken replies.",
     "branding": {
-      "icon": "Mic",
-      "experimental_icons": {
-        "audio-lines": "./icons/audio-lines.svg"
-      }
+      "icon": "Mic"
     },
     "server": "./server.js",
     "app": "./app.tsx"
@@ -47,6 +44,7 @@
   "dependencies": {
     "@radix-ui/react-slider": "^1.4.7",
     "@ricky0123/vad-web": "0.0.30",
+    "lucide-react": "^1.87.0",
     "onnxruntime-web": "1.27.0"
   }
 }
