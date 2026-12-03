@@ -2,9 +2,15 @@
 // The week review, the report, and the per-thread mapping panel are rendered
 // by the billing-app Bleep project; this file binds bb's hooks (rpc,
 // navigation) and registers the surfaces.
-import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  definePluginApp,
+  useBbNavigate,
+  useRealtime,
+  useRpc,
+  type PluginPendingInteractionProps,
+} from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
-import { AssignPanel, ReviewPage, SendThreadForm, type RpcCall } from "./app-core.cjs";
+import { AssignPanel, ReviewPage, SendThreadForm, type RealtimeEvent, type RpcCall } from "./app-core.cjs";
 
 const PANEL_PATH = "billing";
 
@@ -12,8 +18,6 @@ function useBillingRpc(): RpcCall {
   const rpc = useRpc();
   return (method, input) => rpc.call(method as never, input as never);
 }
-
-type RealtimeEvent = { seq: number; payload: unknown };
 
 /** The latest message the backend published on the billing channel; the Scala core decodes it. */
 function useBillingEvent(): RealtimeEvent | null {
@@ -38,15 +42,7 @@ function PageSlot({ subPath }: { subPath: string }) {
 }
 
 // An agent's send opens this in the thread composer; the backend waits for the answer.
-function SendThreadSlot({
-  interaction,
-  submit,
-  cancel,
-}: {
-  interaction: { payload: unknown };
-  submit: (value: unknown) => void;
-  cancel: () => void;
-}) {
+function SendThreadSlot({ interaction, submit, cancel }: PluginPendingInteractionProps) {
   return <SendThreadForm plan={interaction.payload} submit={submit} cancel={cancel} />;
 }
 
