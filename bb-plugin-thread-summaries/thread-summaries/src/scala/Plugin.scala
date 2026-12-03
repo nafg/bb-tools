@@ -111,14 +111,14 @@ def plugin(bb: BbApi): Unit =
       .map(_.toVector.map(p => str(p.id) -> str(p.name)).toMap)
       .recover { case _ => Map.empty }
 
-  /** bb's own workers (recap, the billing summarizer, this plugin's runs if it ever spawns any) are hidden threads. */
+  /** The user's threads chosen by `args`, leaving out bb's own workers. */
   def candidates(args: Args): Future[Vector[ThreadInfo]] =
     reader.threads().map { all =>
-      val visible = all.filterNot(_.hidden)
-      val chosen  =
-        if args.threads.nonEmpty then visible.filter(t => args.threads.contains(t.id))
-        else if args.projects.nonEmpty then visible.filter(t => args.projects.contains(t.projectId))
-        else visible
+      val users  = all.filter(_.isUsers)
+      val chosen =
+        if args.threads.nonEmpty then users.filter(t => args.threads.contains(t.id))
+        else if args.projects.nonEmpty then users.filter(t => args.projects.contains(t.projectId))
+        else users
       // A thread with nothing since `from` has no entries a session in the range could own.
       chosen.filter(_.updatedAt >= args.from)
     }
@@ -132,7 +132,7 @@ def plugin(bb: BbApi): Unit =
       info.id,
       info.title,
       projects.getOrElse(info.projectId, info.projectId),
-      info.parentThreadId.map(p => ParentContext(p, byId.get(p).fold(p)(_.title), store.latestBrief(p)))
+      info.contextThreadId.map(p => ParentContext(p, byId.get(p).fold(p)(_.title), store.latestBrief(p)))
     )
 
   /** The thread's sessions starting in the range that own any of its entries. */
@@ -173,6 +173,7 @@ def plugin(bb: BbApi): Unit =
           "projectId"      -> t.projectId,
           "project"        -> projects.getOrElse(t.projectId, t.projectId),
           "parentThreadId" -> t.parentThreadId.orNull,
+          "startedFrom"    -> t.startedFrom.orNull,
           "archived"       -> t.archivedAt.isDefined,
           "firstActivity"  -> f.toDouble,
           "lastActivity"   -> l.toDouble
@@ -180,7 +181,7 @@ def plugin(bb: BbApi): Unit =
       else
         ok(rows.map((t, f, l) =>
           s"${t.id}  ${Times.at(f)} – ${Times.at(l)}  [${projects.getOrElse(t.projectId, t.projectId)}] ${t.title}" +
-            t.parentThreadId.fold("")(p => s"  (child of $p)") + t.archivedAt.fold("")(_ => "  (archived)")
+            t.parentThreadId.fold("")(p => s"  (child of $p)") + t.startedFrom.fold("")(p => s"  (hidden, for $p)") + t.archivedAt.fold("")(_ => "  (archived)")
         ).mkString("\n"))
 
   def getCommand(args: Args): Future[js.Dynamic] =
@@ -199,7 +200,7 @@ def plugin(bb: BbApi): Unit =
           else
             val limit = Limiter(s.parallelWorkers)
             // Parents first, so a subthread's run sees its parent's newest brief.
-            val (parents, children) = infos.partition(_.parentThreadId.forall(p => !infos.exists(_.id == p)))
+            val (parents, children) = infos.partition(_.contextThreadId.forall(p => !infos.exists(_.id == p)))
             def run(group: Vector[ThreadInfo]) =
               Future.traverse(group)(info => limit(writer.write(s.model, context(info, byId, projects), sessions, args.to)))
                 .map(_.foldLeft(WriteReport.Empty)(_ + _))

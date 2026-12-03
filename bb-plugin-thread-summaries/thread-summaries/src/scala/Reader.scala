@@ -7,25 +7,38 @@ import threadsummariescore.*
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 
-/** A thread as the plugin describes it. */
+/** A thread as the plugin describes it.
+  *
+  * @param startedFrom
+  *   for a hidden thread, the thread it does work for: a workflow worker's owner, or the thread a side chat was
+  *   opened from. A hidden thread without one is bb's own worker (recap, billing, an automation).
+  */
 final case class ThreadInfo(
   id: String,
   title: String,
   projectId: String,
   parentThreadId: Option[String],
   hidden: Boolean,
+  startedFrom: Option[String],
   archivedAt: Option[Long],
   createdAt: Long,
-  updatedAt: Long)
+  updatedAt: Long):
+  /** Whether it holds work the user set going, as opposed to bb's own workers. */
+  def isUsers: Boolean = !hidden || startedFrom.nonEmpty
+
+  /** The thread whose brief is context for this one's. */
+  def contextThreadId: Option[String] = parentThreadId.orElse(startedFrom)
 
 object ThreadInfo:
   def of(row: js.Dynamic): ThreadInfo =
+    def id(value: js.Dynamic) = Option(str(value)).filter(_.nonEmpty)
     ThreadInfo(
       str(row.id),
       Seq(str(row.title), str(row.titleFallback)).find(_.nonEmpty).getOrElse(str(row.id)),
       str(row.projectId),
-      Option(str(row.parentThreadId)).filter(_.nonEmpty),
+      id(row.parentThreadId),
       str(row.visibility) == "hidden",
+      id(row.lifecycleOwnerThreadId).orElse(id(row.sourceThreadId)),
       number(row.archivedAt).map(_.toLong),
       number(row.createdAt).map(_.toLong).getOrElse(0L),
       number(row.updatedAt).map(_.toLong).getOrElse(0L)
@@ -82,13 +95,13 @@ final class Reader(bb: BbApi, store: Store)(using ExecutionContext):
     val text = data.input.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold("")(
       _.iterator.filter(b => str(b.`type`) == "text").map(b => str(b.text)).mkString
     ).trim
-    val startsThread = isDefined(data.target) && str(data.target.kind) == "thread-start"
+    val spawned = isDefined(data.target) && str(data.target.kind) == "thread-start" && str(data.source) == "spawn"
     val from =
       Option(str(data.senderThreadId)).filter(_.nonEmpty).map(Sender.Thread(_))
         .orElse(Option.when(str(data.initiator) == "system")(Sender.Bb(Option(str(data.systemMessageKind)).filter(_.nonEmpty).getOrElse("system"))))
         .orElse(Option.when(text.startsWith("[bb "))(Sender.Bb(text.drop(4).takeWhile(c => c != ' ' && c != ']'))))
-        // The first message of a thread another thread spawned is stamped as the user's; it is the parent's.
-        .orElse(Option.when(startsThread)(info.parentThreadId.map(Sender.Thread(_))).flatten)
+        // The first message of a spawned thread is stamped as the user's; it is the parent's, or the workflow owner's.
+        .orElse(Option.when(spawned)(info.contextThreadId.map(Sender.Thread(_))).flatten)
         .getOrElse(Sender.User)
     Option.when(text.nonEmpty)(Activity.Message(seq, at, from, text))
 
