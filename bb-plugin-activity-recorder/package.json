@@ -20,7 +20,7 @@
     "app": "./app.tsx"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
+    "@get-bb/plugin-sdk": "0.6.216",
     "@types/react": "^19.2.18",
     "react": "^19.2.8",
     "typescript": "^7.0.2"

@@ -98,7 +98,7 @@ const emailHeaderAction: PluginThreadActionRegistration<ReadonlyMap<string, Emai
   group: experimental_THREAD_ACTION_GROUPS.open,
   placement: "header",
   useData: useEmailBadges,
-  item: ({ thread, data, experimental_panel }) => {
+  item: ({ thread, data, panel }) => {
     const badge = data.get(thread.id);
     if (badge === undefined || (badge.pendingDrafts === 0 && badge.emailThreads === 0)) return null;
     const drafts = badge.pendingDrafts;
@@ -106,7 +106,7 @@ const emailHeaderAction: PluginThreadActionRegistration<ReadonlyMap<string, Emai
       label: drafts > 0 ? `Email: ${drafts} draft${drafts === 1 ? "" : "s"} to review` : "Email",
       icon: "Mail",
       run: () => {
-        experimental_panel.openTab({ tab: emailTab, title: "Email" });
+        panel.openTab({ tab: emailTab, title: "Email" });
       },
     };
   },
