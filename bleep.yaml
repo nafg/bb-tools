@@ -114,6 +114,27 @@ projects:
     dependencies:
     - com.github.japgolly.scalajs-react::core:4.0.0
     folder: ./bb-plugin-billing/billing-app
+  thread-summaries-core:
+    dependsOn: activity-core
+    cross:
+      jvm3:
+        extends:
+        - template-common
+        - template-jvm
+      js3:
+        extends:
+        - template-common
+        - template-js
+    folder: ./bb-plugin-thread-summaries/thread-summaries-core
+  thread-summaries-core-test:
+    dependsOn: thread-summaries-core
+    extends:
+    - template-common
+    - template-jvm
+    isTestProject: true
+    dependencies:
+    - org.scalameta::munit:1.1.1
+    folder: ./bb-plugin-thread-summaries/thread-summaries-core-test
   converse:
     dependsOn:
     - bb-plugin-facades
