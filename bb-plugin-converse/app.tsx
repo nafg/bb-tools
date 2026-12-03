@@ -1390,9 +1390,9 @@ export default definePluginApp((app) => {
     id: "recording",
     title: "Recording and transcription details",
     icon: "AudioLines",
-    run: async ({ threadId, message, experimental_panel }) => {
+    run: async ({ threadId, message, panel }) => {
       const result = (await rpcCall("utteranceForMessage", { threadId, text: message.text })) as { utterance: RecentUtterance | null };
-      experimental_panel.openTab({ tab: utteranceTab, title: "Voice recording", params: result.utterance ? { id: result.utterance.id } : {} });
+      panel.openTab({ tab: utteranceTab, title: "Voice recording", params: result.utterance ? { id: result.utterance.id } : {} });
     },
   });
   app.slots.messageAction({
