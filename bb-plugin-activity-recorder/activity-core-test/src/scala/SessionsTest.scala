@@ -59,6 +59,11 @@ class SessionsTest extends munit.FunSuite:
     val ws = Seq(w("a", 0, 10), w("a", 500, 510))
     assertEquals(Sessions.of(ws, Seq(span("x", 5, 400, Starter.Threads(Set("stranger"))))).length, 2)
 
+  test("a turn a thread of a finished session started does not open a new session"):
+    // The parent's session ended at minute 10; the child's turn at minute 500 is long after the gap.
+    val s = Sessions.of(Seq(w("parent", 0, 10)), Seq(span("child", 500, 510, Starter.Threads(Set("parent")))))
+    assertEquals(s, Vector(Session(min(0), min(10), Set("parent"))))
+
   test("an unqualified span cannot start a session of its own"):
     assertEquals(Sessions.of(Nil, Seq(span("x", 0, 50, Starter.Threads(Set("stranger"))))), Vector.empty)
 

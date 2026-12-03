@@ -33,13 +33,14 @@ object Sessions:
     items.sortBy((start, end, rank, _) => (start, rank, end)).foldLeft(Vector.empty[Session]) { (acc, item) =>
       val (start, end, _, content) = item
       val threadId                 = content.fold(_.threadId, _.threadId)
-      val qualifies                = content.fold(_ => true, span => span.startedBy.isUser || acc.lastOption.exists(s => span.startedBy.threadIds.exists(s.threadIds)))
-      if !qualifies then acc
+      val open                     = acc.lastOption.filter(s => start - s.end < gapMs)
+      // Only the user starts a session; a turn another thread started can only keep an open one going.
+      val joins = content.fold(_ => true, span => span.startedBy.isUser || open.exists(s => span.startedBy.threadIds.exists(s.threadIds)))
+      if !joins then acc
       else
-        acc.lastOption match
-          case Some(s) if start - s.end < gapMs =>
-            acc.init :+ Session(s.start, math.max(s.end, end), s.threadIds + threadId)
-          case _                                => acc :+ Session(start, end, Set(threadId))
+        open match
+          case Some(s) => acc.init :+ Session(s.start, math.max(s.end, end), s.threadIds + threadId)
+          case None    => acc :+ Session(start, end, Set(threadId))
     }
 
   /** The session a stretch falls in, by where it starts. */
