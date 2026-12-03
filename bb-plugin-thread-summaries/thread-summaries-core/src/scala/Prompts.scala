@@ -105,13 +105,14 @@ object Prompts:
     if b < 0 then Left(s"the answer lacks $BriefMarker")
     else Some(answer.substring(b + BriefMarker.length).trim).filter(_.nonEmpty).toRight("the answer's brief is empty")
 
-  /** Transcript blocks, already rendered with their times, cut into parts of at most `maxChars` each, in order. A
-    * block longer than that is cut short, so no part is ever over.
+  /** Transcript blocks, each keyed and already rendered with its time, cut into parts of at most `maxChars` each, in
+    * order. Each part comes with the key of its last block. A block longer than `maxChars` is cut short, so no part
+    * is ever over.
     */
-  def parts(blocks: Seq[String], maxChars: Int = PartChars): Vector[String] =
-    blocks.foldLeft(Vector.empty[String]) { (acc, raw) =>
+  def parts[K](blocks: Seq[(K, String)], maxChars: Int = PartChars): Vector[(K, String)] =
+    blocks.foldLeft(Vector.empty[(K, String)]) { case (acc, (key, raw)) =>
       val block = if raw.length > maxChars then raw.take(maxChars - 20) + " …[cut]" else raw
       acc.lastOption match
-        case Some(last) if last.length + 1 + block.length <= maxChars => acc.init :+ (last + "\n" + block)
-        case _                                                        => acc :+ block
+        case Some((_, last)) if last.length + 1 + block.length <= maxChars => acc.init :+ (key -> (last + "\n" + block))
+        case _                                                             => acc :+ (key -> block)
     }

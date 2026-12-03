@@ -10,7 +10,7 @@ class PromptsTest extends munit.FunSuite:
     assert(Prompts.parseSession("===BRIEF===\nb\n===SUMMARY===\ns").isLeft)
     assert(Prompts.parseBrief("no marker").isLeft)
 
-  test("parts keep blocks whole and in order, and never pass the limit"):
-    val parts = Prompts.parts(Vector("aaaa", "bbbb", "cccc", "d" * 30), maxChars = 10)
-    assertEquals(parts.take(2), Vector("aaaa\nbbbb", "cccc"))
-    assert(parts.forall(_.length <= 10))
+  test("parts keep blocks whole and in order, carry their last block's key, and never pass the limit"):
+    val parts = Prompts.parts(Vector(1 -> "aaaa", 2 -> "bbbb", 3 -> "cccc", 4 -> "d" * 30), maxChars = 10)
+    assertEquals(parts.take(2), Vector(2 -> "aaaa\nbbbb", 3 -> "cccc"))
+    assert(parts.forall(_._2.length <= 10))

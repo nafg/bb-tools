@@ -38,30 +38,33 @@ object WriteReport:
 final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
   def span(session: Session): String = s"${Times.at(session.start)} to ${Times.at(session.end)}"
 
-  private def transcript(entries: Seq[StoredEntry]): Vector[String] =
-    entries.toVector.map(e => s"[${Times.at(e.at)}] ${e.text}")
+  /** The parsed answer, or a failure that quotes the answer's start, so a bad answer can be seen in the report. */
+  private def orFail[A](answer: String, parsed: Either[String, A]): A =
+    parsed.fold(problem => throw new RuntimeException(s"$problem; it began: ${answer.take(300)}"), identity)
+
+  /** Each entry's seq with its rendered text. */
+  private def transcript(entries: Seq[StoredEntry]): Vector[(Long, String)] =
+    entries.toVector.map(e => e.seq -> s"[${Times.at(e.at)}] ${e.text}")
 
   /** The thread's brief as of `before`: its latest summary or bootstrap before then, brought up to date with any
-    * entries since that are not in it, in chunks.
+    * entries since that are not in it, in chunks. Each chunk's brief is stored, so a failed chunk is retried from
+    * the one before it.
     */
   def briefBefore(model: Model, thread: ThreadContext, before: Long): Future[Option[String]] =
     val fromSummary   = store.latestSummaryBefore(thread.id, before).map(s => (s.throughSeq, s.brief))
     val fromBootstrap = store.bootstrap(thread.id, before).map(b => (b.throughSeq, b.brief))
     val base          = (fromSummary.toSeq ++ fromBootstrap).maxByOption(_._1)
     val rest          = store.entriesBefore(thread.id, base.fold(-1L)(_._1), before)
-    if rest.isEmpty then Future.successful(base.map(_._2))
-    else
-      Prompts.parts(transcript(rest)).foldLeft(Future.successful(base.map(_._2))) { (prior, chunk) =>
-        prior.flatMap { brief =>
-          model.ask(Prompts.System, Prompts.bootstrap(thread, brief, chunk)).map { answer =>
-            store.recordRun(thread.id, "bootstrap", model.model, answer.usage)
-            Some(Prompts.parseBrief(answer.text).fold(problem => throw new RuntimeException(problem), identity))
-          }
+    Prompts.parts(transcript(rest)).foldLeft(Future.successful(base.map(_._2))) { case (prior, (throughSeq, chunk)) =>
+      prior.flatMap { brief =>
+        model.ask(Prompts.System, Prompts.bootstrap(thread, brief, chunk)).map { answer =>
+          store.recordRun(thread.id, "bootstrap", model.model, answer.usage)
+          val next = orFail(answer.text, Prompts.parseBrief(answer.text))
+          store.putBootstrap(StoredBootstrap(thread.id, before, throughSeq, next))
+          Some(next)
         }
-      }.map { brief =>
-        brief.foreach(b => store.putBootstrap(StoredBootstrap(thread.id, before, rest.last.seq, b)))
-        brief
       }
+    }
 
   /** Writes the missing and stale summaries of the thread's sessions among `sessions` starting before `to`. `sessions`
     * are every session from the range's start on, oldest first.
@@ -89,12 +92,12 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
     * parts' notes are joined.
     */
   private def writeSession(model: Model, thread: ThreadContext, session: Session, entries: Vector[StoredEntry], briefIn: Option[String]): Future[StoredSummary] =
-    val parts = Prompts.parts(transcript(entries))
+    val parts = Prompts.parts(transcript(entries)).map(_._2)
     parts.zipWithIndex.foldLeft(Future.successful((briefIn, Vector.empty[String]))) { case (prior, (part, i)) =>
       prior.flatMap { (brief, notes) =>
         model.ask(Prompts.System, Prompts.session(thread, brief, span(session), part, i + 1, parts.size)).map { answer =>
           store.recordRun(thread.id, "session", model.model, answer.usage)
-          val out = Prompts.parseSession(answer.text).fold(problem => throw new RuntimeException(problem), identity)
+          val out = orFail(answer.text, Prompts.parseSession(answer.text))
           (Some(out.brief), notes :+ out.summary)
         }
       }
