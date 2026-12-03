@@ -14,7 +14,7 @@
     "name": "WBS",
     "description": "Viewer for *.wbs.yaml work-breakdown estimates: a tree table with totals, plus `bb wbs html` to print the same HTML.",
     "branding": {
-      "icon": "ListTree"
+      "icon": "./icons/list-tree.svg"
     },
     "server": "./server.js",
     "app": "./app.tsx",

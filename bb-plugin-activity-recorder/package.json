@@ -14,7 +14,7 @@
     "name": "Activity recorder",
     "description": "Records when you give each thread attention (speech, replies read aloud, typed messages, a focused pane) and serves per-thread activity intervals over RPC for other plugins.",
     "branding": {
-      "icon": "Timer"
+      "icon": "./icons/timer.svg"
     },
     "server": "./server.js",
     "app": "./app.tsx"

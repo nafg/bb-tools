@@ -115,12 +115,12 @@ interface GoalInfo {
 // validator in both modes. In light mode aqua, yellow, and magenta fall under 3:1 contrast, which the visible text labels and the table cover.
 // Rerun the validator before changing any hue.
 const GOALS: readonly GoalInfo[] = [
-  { letter: "B", title: "Billable client work", icon: "Briefcase", light: "#2a78d6", dark: "#3987e5" },
-  { letter: "C", title: "Client work, not billable", icon: "Handshake", light: "#eb6834", dark: "#d95926" },
-  { letter: "P", title: "Product or future income", icon: "Rocket", light: "#1baf7a", dark: "#199e70" },
-  { letter: "S", title: "Sanity", icon: "HeartPulse", light: "#eda100", dark: "#c98500" },
-  { letter: "M", title: "Maintainer obligations", icon: "Wrench", light: "#e87ba4", dark: "#d55181" },
-  { letter: "F", title: "Fun", icon: "Gamepad2", light: "#6250d6", dark: "#9085e9" },
+  { letter: "B", title: "Billable client work", icon: "goals/briefcase", light: "#2a78d6", dark: "#3987e5" },
+  { letter: "C", title: "Client work, not billable", icon: "goals/handshake", light: "#eb6834", dark: "#d95926" },
+  { letter: "P", title: "Product or future income", icon: "goals/rocket", light: "#1baf7a", dark: "#199e70" },
+  { letter: "S", title: "Sanity", icon: "goals/heart-pulse", light: "#eda100", dark: "#c98500" },
+  { letter: "M", title: "Maintainer obligations", icon: "goals/wrench", light: "#e87ba4", dark: "#d55181" },
+  { letter: "F", title: "Fun", icon: "goals/gamepad-2", light: "#6250d6", dark: "#9085e9" },
 ];
 const goalInfo = (letter: GoalLetter | null | undefined): GoalInfo | null =>
   GOALS.find((g) => g.letter === letter) ?? null;
@@ -473,7 +473,7 @@ const goalAction: PluginThreadActionRegistration<ReadonlyMap<string, LabelRow>> 
 const valueAction: PluginThreadActionRegistration<ReadonlyMap<string, LabelRow>> = {
   id: "goal-value",
   title: "Goal value",
-  icon: "Gauge",
+  icon: "goals/gauge",
   group: experimental_THREAD_ACTION_GROUPS.organize,
   order: 91,
   useData: () => useLabelState().rows,
@@ -483,7 +483,7 @@ const valueAction: PluginThreadActionRegistration<ReadonlyMap<string, LabelRow>>
     return {
       label: "Goal value",
       detail: own === null ? "Unvalued" : `Value ${own}`,
-      icon: "Gauge",
+      icon: "goals/gauge",
       choices: {
         heading: "Value within the goal",
         items: [

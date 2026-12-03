@@ -11,7 +11,7 @@
   "bb": {
     "name": "GitLab (subscriptions source)",
     "description": "Lets threads subscribe to GitLab merge requests, branches and tags through the subscriptions plugin, read with the glab CLI.",
-    "branding": { "icon": "Gitlab" },
+    "branding": { "icon": "./icons/gitlab.svg" },
     "server": "./server.js"
   }
 }

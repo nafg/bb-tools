@@ -14,7 +14,10 @@
     "name": "Converse",
     "description": "Two-way voice conversations with agent threads: continuous listening, transcription into the thread, and spoken replies.",
     "branding": {
-      "icon": "Mic"
+      "icon": "Mic",
+      "experimental_icons": {
+        "audio-lines": "./icons/audio-lines.svg"
+      }
     },
     "server": "./server.js",
     "app": "./app.tsx"

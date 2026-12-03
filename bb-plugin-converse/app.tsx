@@ -1275,7 +1275,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadAction<ThreadVoices | undefined>({
     id: "thread-voice",
     title: "Voice",
-    icon: "AudioLines",
+    icon: "converse/audio-lines",
     group: experimental_THREAD_ACTION_GROUPS.settings,
     useData: useThreadVoices,
     item({ thread, data }) {
@@ -1284,7 +1284,7 @@ export default definePluginApp((app) => {
       const offered = data.voices.filter((voice) => voice.enabled || voice.id === current);
       return {
         label: "Voice",
-        icon: "AudioLines",
+        icon: "converse/audio-lines",
         detail: current ? voiceLabel(data.voices, current) : "Not assigned",
         choices: {
           heading: "Voice for this thread",
@@ -1327,7 +1327,7 @@ export default definePluginApp((app) => {
           if (snap.listeningThread)
             desired.set(snap.listeningThread, { icon: "Mic", label: "Voice conversation target" });
           if (snap.speakingThread)
-            desired.set(snap.speakingThread, { icon: "AudioLines", label: "Speaking reply aloud" });
+            desired.set(snap.speakingThread, { icon: "converse/audio-lines", label: "Speaking reply aloud" });
           for (const id of [...marked.keys()])
             if (!desired.has(id)) {
               experimental_setThreadRowStatus(id, null);
@@ -1389,7 +1389,7 @@ export default definePluginApp((app) => {
   app.slots.messageAction({
     id: "recording",
     title: "Recording and transcription details",
-    icon: "AudioLines",
+    icon: "converse/audio-lines",
     run: async ({ threadId, message, panel }) => {
       const result = (await rpcCall("utteranceForMessage", { threadId, text: message.text })) as { utterance: RecentUtterance | null };
       panel.openTab({ tab: utteranceTab, title: "Voice recording", params: result.utterance ? { id: result.utterance.id } : {} });

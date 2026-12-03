@@ -11,7 +11,7 @@
   "bb": {
     "name": "Maven Central (subscriptions source)",
     "description": "Lets threads subscribe to a Maven Central version becoming resolvable, or to an artifact's new versions, through the subscriptions plugin.",
-    "branding": { "icon": "Package" },
+    "branding": { "icon": "./icons/package.svg" },
     "server": "./server.js"
   }
 }

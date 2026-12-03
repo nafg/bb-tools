@@ -11,7 +11,7 @@
   "bb": {
     "name": "Subscriptions",
     "description": "Threads subscribe to GitHub pull requests and GitLab merge requests and get a message when one merges, closes or finishes CI.",
-    "branding": { "icon": "BellRing" },
+    "branding": { "icon": "./icons/bell-ring.svg" },
     "server": "./server.js",
     "skills": ["skills"]
   }

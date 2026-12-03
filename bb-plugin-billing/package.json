@@ -14,7 +14,10 @@
     "name": "Billing",
     "description": "Turns recorded thread attention into Zoho Books time entries: map threads to projects and tasks, review each week's time and overlaps, push to Zoho, and report per client.",
     "branding": {
-      "icon": "Receipt"
+      "icon": "./icons/receipt.svg",
+      "experimental_icons": {
+        "receipt": "./icons/receipt.svg"
+      }
     },
     "server": "./server.js",
     "app": "./app.tsx",
