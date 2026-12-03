@@ -55,7 +55,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "billing",
     title: "Billing",
-    icon: "Receipt",
+    icon: "billing/receipt",
     path: PANEL_PATH,
     component: PageSlot,
   });
@@ -68,7 +68,7 @@ export default definePluginApp((app) => {
     context: { kind: "thread" },
     availability: "action",
     title: "Billing",
-    icon: "Receipt",
+    icon: "billing/receipt",
     component: ThreadPanelSlot,
   });
 });
