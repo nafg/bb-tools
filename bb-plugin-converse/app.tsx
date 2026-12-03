@@ -1251,7 +1251,8 @@ function voiceLabel(voices: VoiceChoice[], id: string): string {
 export default definePluginApp((app) => {
   // A component, not an SVG declared in the manifest: bb draws a declared icon through a CSS mask, and bb-sidebar
   // removes masks inside row-status glyphs, leaving a filled square (https://github.com/yusuf8834/bb-sidebar/issues/56).
-  app.experimental_icons.register({ name: "converse/audio-lines", component: AudioLines });
+  // bb takes only a plain function component; lucide-react's icons are forwardRef objects.
+  app.experimental_icons.register({ name: "converse/audio-lines", component: ({ className }) => <AudioLines className={className} /> });
   app.slots.settingsSection({
     id: "tts-provider",
     title: "Text-to-speech providers",

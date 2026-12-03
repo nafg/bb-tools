@@ -1201,7 +1201,9 @@ function GoalsPage({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp((app) => {
-  for (const [name, component] of Object.entries(ICONS)) app.experimental_icons.register({ name, component });
+  // bb takes only a plain function component; lucide-react's icons are forwardRef objects.
+  for (const [name, Glyph] of Object.entries(ICONS))
+    app.experimental_icons.register({ name, component: ({ className }) => <Glyph className={className} /> });
   app.slots.experimental_threadAction(goalAction);
   app.slots.experimental_threadAction(valueAction);
   app.slots.experimental_appOverlay({ id: "label-sync", component: LabelSync });
