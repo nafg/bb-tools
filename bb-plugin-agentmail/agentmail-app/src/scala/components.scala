@@ -424,20 +424,139 @@ object EmailPanel:
     )
     .build
 
-object AgentmailDirective:
+/** `::agentmail{}`: opens the Email panel of the thread the message is in. */
+object EmailActivityCard:
   val Component = ScalaFnComponent[DirectiveProps] { props =>
-    val draft = props.draft.getOrElse("")
-    val label =
-      if draft.nonEmpty then "Email draft awaiting your review" else "Email activity in this thread"
     <.button(
       ^.`type`    := "button",
       ^.className := "my-1 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent",
-      ^.onClick --> Callback(props.openEmailPanel()),
+      ^.onClick --> Callback(props.openEmailPanel(props.threadId, null)),
       mailIcon("h-4 w-4 text-muted-foreground"),
-      <.span(label),
-      <.span(^.className := "font-mono text-xs text-muted-foreground", draft).when(draft.nonEmpty),
+      <.span("Email activity in this thread"),
       <.span(^.className := "text-xs text-muted-foreground", "Open Email panel →")
     )
+  }
+
+/** `::agentmail{draft="…"}`: the draft's recipients, subject and opening text,
+  * and what became of it. Clicking a pending or sent draft opens the Email
+  * panel of the thread that owns it, beside the thread the card is in, so a
+  * draft a subthread filed can be reviewed and sent from its parent.
+  */
+object DraftDirectiveCard:
+  final case class State(card: Option[DraftCardResult], error: Option[String])
+
+  private val cardClass = "my-1 block w-full space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-left text-sm"
+  private val mutedLine = "block truncate text-xs text-muted-foreground"
+
+  private def recipients(to: js.Array[String]): String =
+    to.toList match
+      case Nil           => ""
+      case first :: Nil  => first
+      case first :: more => s"$first +${more.size}"
+
+  private def formatTime(unixSeconds: Double): String =
+    new js.Date(unixSeconds * 1000).toLocaleString()
+
+  final class Backend($ : BackendScope[DirectiveProps, State]):
+    def load: Callback =
+      $.props.flatMap { props =>
+        Callback.future(
+          props
+            .call("draftCard", js.Dynamic.literal("draftId" -> props.draft.getOrElse("")))
+            .toFuture
+            .map(result => $.setState(State(Some(result.asInstanceOf[DraftCardResult]), None)))
+            .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
+        )
+      }
+
+    private def heading(text: String, owner: Option[VdomNode]): VdomElement =
+      <.span(
+        ^.className := "flex items-center gap-2",
+        mailIcon("h-4 w-4 shrink-0 text-muted-foreground"),
+        <.span(^.className := "font-medium", text),
+        owner.map(o => <.span(^.className := "ml-auto min-w-0 truncate text-xs text-muted-foreground", o))
+      )
+
+    private def summaryLines(summary: DraftCardSummary, action: String): TagMod =
+      val addressed = Seq(
+        Option(recipients(summary.to)).filter(_.nonEmpty).map("To: " + _),
+        Option(summary.subject).filter(_.nonEmpty).map("Subject: " + _)
+      ).flatten.mkString(" · ")
+      TagMod(
+        <.span(^.className := mutedLine, addressed).when(addressed.nonEmpty),
+        <.span(^.className := mutedLine, summary.preview).when(summary.preview.nonEmpty),
+        <.span(
+          ^.className := "flex items-center justify-between gap-2 text-xs text-muted-foreground",
+          <.span(
+            if summary.attachmentCount == 1 then "📎 1 attachment"
+            else if summary.attachmentCount > 1 then s"📎 ${summary.attachmentCount} attachments"
+            else ""
+          ),
+          <.span(action)
+        )
+      )
+
+    def render(props: DirectiveProps, s: State): VdomElement =
+      (s.error, s.card) match
+        case (Some(message), _) =>
+          <.div(
+            ^.className := cardClass,
+            heading("Email draft", None),
+            <.span(^.className := "block text-xs text-destructive", s"Couldn't load this draft: $message")
+          )
+        case (None, None) =>
+          <.div(^.className := cardClass, heading("Email draft", None), <.span(^.className := mutedLine, "Loading…"))
+        case (None, Some(card)) =>
+          val ownerThreadId = card.ownerThreadId.getOrElse("")
+          val ownerTitle    = card.ownerTitle.toOption.flatMap(Option(_))
+          val owner: Option[VdomNode] =
+            Option.when(ownerThreadId.nonEmpty && ownerThreadId != props.threadId)(
+              s"from ${ownerTitle.getOrElse("another thread")}"
+            )
+          def openable(content: TagMod*): VdomElement =
+            <.button(
+              ^.`type`    := "button",
+              ^.className := (cardClass + " hover:bg-accent"),
+              ^.onClick --> Callback(props.openEmailPanel(ownerThreadId, ownerTitle.orNull)),
+              TagMod(content*)
+            )
+          val settled = card.settledAt.toOption.map(formatTime)
+          card.status match
+            case "pending" =>
+              val summary = card.summary.get
+              openable(
+                heading(if summary.isReply then "Reply draft to review" else "Email draft to review", owner),
+                summaryLines(summary, "Review →")
+              )
+            case "sent" =>
+              openable(
+                heading(settled.fold("Email sent")(t => s"Email sent $t"), owner),
+                summaryLines(card.summary.get, "View email →")
+              )
+            case "discarded" =>
+              <.div(^.className := cardClass, heading(settled.fold("Email draft discarded")(t => s"Email draft discarded $t"), owner))
+            case _ =>
+              <.div(
+                ^.className := cardClass,
+                heading("Email draft", None),
+                <.span(^.className := mutedLine, "No longer awaiting review")
+              )
+
+  val Component = ScalaComponent
+    .builder[DirectiveProps]("DraftDirectiveCard")
+    .initialState(State(card = None, error = None))
+    .backend(new Backend(_))
+    .render($ => $.backend.render($.props, $.state))
+    .componentDidMount(_.backend.load)
+    .componentDidUpdate(x =>
+      if x.prevProps.signal != x.currentProps.signal then x.backend.load else Callback.empty
+    )
+    .build
+
+object AgentmailDirective:
+  val Component = ScalaFnComponent[DirectiveProps] { props =>
+    if props.draft.exists(_.nonEmpty) then DraftDirectiveCard.Component(props)
+    else EmailActivityCard.Component(props)
   }
 
 /** Raw function components consumed by app.tsx: React calls each with the

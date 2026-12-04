@@ -10,6 +10,7 @@ import {
   experimental_useAppPanel,
   useRealtime,
   useRpc,
+  type PluginMessageDirectiveProps,
   type PluginThreadActionDataInput,
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
@@ -20,36 +21,60 @@ function useAgentmailRpc(): RpcCall {
   return (method, input) => rpc.call(method as never, input as never);
 }
 
-/** Increments when a realtime change lands for this thread; the Scala
+/** Increments when a realtime change lands that `matches`; the Scala
  * components refetch when the value moves. */
-function useChangeSignal(threadId: string): number {
+function useChangeSignal(matches: (change: { threadId?: string; draftId?: string }) => boolean): number {
   const [signal, setSignal] = useState(0);
   useRealtime("agentmail", (payload) => {
-    const p = payload as { threadId?: string };
-    if (p.threadId === threadId) setSignal((s) => s + 1);
+    if (matches(payload as { threadId?: string; draftId?: string })) setSignal((s) => s + 1);
   });
   return signal;
 }
 
 const emailTab = { id: "email", context: { kind: "thread" }, availability: "action" } as const;
 
-function useOpenEmailPanel(): () => void {
+/** The Email tab's params when it shows another thread's email than the
+ * thread whose side panel it is in, as a draft card in a parent thread opens it. */
+type EmailTabParams = { threadId: string };
+
+function emailThreadOf(params: unknown): string | undefined {
+  const threadId = (params as Partial<EmailTabParams> | null)?.threadId;
+  return typeof threadId === "string" ? threadId : undefined;
+}
+
+/** Opens the Email tab for `threadId` in the side panel of `currentThreadId`. */
+function useOpenEmailPanel(currentThreadId: string): (threadId: string, threadTitle: string | null) => void {
   const panel = experimental_useAppPanel();
-  return () => {
-    panel.openTab({ tab: emailTab, title: "Email" });
+  return (threadId, threadTitle) => {
+    if (threadId === currentThreadId) panel.openTab({ tab: emailTab, title: "Email" });
+    else {
+      const params: EmailTabParams = { threadId };
+      panel.openTab({ tab: emailTab, title: `Email: ${threadTitle ?? "another thread"}`, params });
+    }
   };
 }
 
-function PanelSlot({ threadId }: { threadId: string; params: unknown }) {
+function PanelSlot({ threadId, params }: { threadId: string; params: unknown }) {
+  const shownThreadId = emailThreadOf(params) ?? threadId;
   const call = useAgentmailRpc();
-  const signal = useChangeSignal(threadId);
-  return <EmailPanel threadId={threadId} call={call} signal={signal} />;
+  const signal = useChangeSignal((change) => change.threadId === shownThreadId);
+  return <EmailPanel threadId={shownThreadId} call={call} signal={signal} />;
 }
 
-function DirectiveSlot({ attributes }: { attributes: Readonly<Record<string, string>> }) {
-  const openEmailPanel = useOpenEmailPanel();
+function DirectiveSlot({ attributes, message }: PluginMessageDirectiveProps) {
   const draft = typeof attributes.draft === "string" ? attributes.draft : undefined;
-  return <AgentmailDirective draft={draft} openEmailPanel={openEmailPanel} />;
+  const call = useAgentmailRpc();
+  const signal = useChangeSignal((change) => draft !== undefined && change.draftId === draft);
+  const openEmailPanel = useOpenEmailPanel(message.threadId);
+  return (
+    <AgentmailDirective
+      draft={draft}
+      threadId={message.threadId}
+      call={call}
+      signal={signal}
+      openEmailPanel={openEmailPanel}
+    />
+  );
 }
 
 /** The backend's `emailBadge` result for one bb thread. */
