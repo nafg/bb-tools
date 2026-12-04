@@ -49,7 +49,8 @@ function useOpenEmailPanel(currentThreadId: string): (threadId: string, threadTi
     if (threadId === currentThreadId) panel.openTab({ tab: emailTab, title: "Email" });
     else {
       const params: EmailTabParams = { threadId };
-      panel.openTab({ tab: emailTab, title: `Email: ${threadTitle ?? "another thread"}`, params });
+      // The tab's mail icon says it is email; the title says whose.
+      panel.openTab({ tab: emailTab, title: threadTitle ?? "Another thread's email", params });
     }
   };
 }
