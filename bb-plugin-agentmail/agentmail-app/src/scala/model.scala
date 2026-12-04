@@ -77,7 +77,7 @@ trait DirectiveProps extends js.Object:
   val threadId: String
   val call: RpcCall
   val signal: Int
-  /** Opens the Email panel of the given bb thread, titled with its title, beside this thread. */
+  /** Opens the Email panel of the given bb thread, titled with the thread's title, beside this thread. */
   val openEmailPanel: js.Function2[String, String | Null, Unit]
 
 def errorMessage(e: Throwable): String =
