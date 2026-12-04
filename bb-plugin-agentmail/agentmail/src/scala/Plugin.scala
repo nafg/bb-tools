@@ -66,10 +66,17 @@ private def readAttachments(bb: BbApi, hostId: js.UndefOr[String], paths: List[S
 
 /** All open panels and header icons listen on this channel; any change to a
   * thread's email state (draft filed/updated/sent/discarded, mail delivered)
-  * publishes { type: "changed", threadId } so they refetch.
+  * publishes { type: "changed", threadId } so they refetch. A change to one
+  * draft also names it as `draftId`, for the draft cards in chat.
   */
 private def publishChanged(bb: BbApi, bbThreadId: String): Unit =
   bb.realtime.publish("agentmail", js.Dynamic.literal("type" -> "changed", "threadId" -> bbThreadId))
+
+private def publishDraftChanged(bb: BbApi, bbThreadId: String, draftId: String): Unit =
+  bb.realtime.publish(
+    "agentmail",
+    js.Dynamic.literal("type" -> "changed", "threadId" -> bbThreadId, "draftId" -> draftId)
+  )
 
 @JSExportTopLevel("default")
 def plugin(bb: BbApi): js.Promise[Unit] =
@@ -101,7 +108,12 @@ def plugin(bb: BbApi): js.Promise[Unit] =
       """CREATE TABLE IF NOT EXISTS client_projects (
         |  client TEXT PRIMARY KEY,
         |  project_id TEXT NOT NULL
-        |)""".stripMargin
+        |)""".stripMargin,
+      // NULL while the draft awaits review; 'sent' or 'discarded' once the user settled it.
+      "ALTER TABLE drafts ADD COLUMN outcome TEXT",
+      "ALTER TABLE drafts ADD COLUMN settled_at INTEGER",
+      // A sent draft's Rpc.cardSummary as JSON: AgentMail no longer has the draft.
+      "ALTER TABLE drafts ADD COLUMN sent_summary TEXT"
     )
   )
 
@@ -287,19 +299,45 @@ private def resolveProject(projects: List[js.Dynamic], idOrName: String): Either
         case several =>
           Left(s"several projects are named $idOrName; give one of their ids: ${several.map(p => str(p.id)).mkString(", ")}")
 
+/** The drafts filed from bb threads. A draft is pending until the user sends
+  * or discards it; its row then stays, with its `outcome`.
+  */
 private object Drafts:
-  def lookup(db: SqliteDb, draftId: String): Option[js.Dynamic] =
+  /** The draft whatever its outcome. */
+  def find(db: SqliteDb, draftId: String): Option[js.Dynamic] =
     db.prepare("SELECT * FROM drafts WHERE draft_id = ?").get(draftId).toOption
 
-  def rowsFor(db: SqliteDb, bbThreadId: String): List[js.Dynamic] =
-    db.prepare("SELECT * FROM drafts WHERE bb_thread_id = ? ORDER BY created_at").all(bbThreadId).toList
+  /** The pending draft, or why there is none. */
+  def pending(db: SqliteDb, draftId: String): Either[String, js.Dynamic] =
+    find(db, draftId) match
+      case None => Left(s"unknown draft: $draftId")
+      case Some(row) =>
+        str(row.outcome) match
+          case ""      => Right(row)
+          case outcome => Left(s"draft $draftId was already $outcome")
 
-  def all(db: SqliteDb): List[js.Dynamic] =
-    db.prepare("SELECT * FROM drafts ORDER BY created_at").all().toList
+  def pendingFor(db: SqliteDb, bbThreadId: String): List[js.Dynamic] =
+    db.prepare("SELECT * FROM drafts WHERE bb_thread_id = ? AND outcome IS NULL ORDER BY created_at")
+      .all(bbThreadId)
+      .toList
+
+  def allPending(db: SqliteDb): List[js.Dynamic] =
+    db.prepare("SELECT * FROM drafts WHERE outcome IS NULL ORDER BY created_at").all().toList
 
   def record(db: SqliteDb, draftId: String, bbThreadId: String): Unit =
     val _ = db.prepare("INSERT OR IGNORE INTO drafts (draft_id, bb_thread_id) VALUES (?, ?)").run(draftId, bbThreadId)
 
+  def markSent(db: SqliteDb, draftId: String, summary: js.Any): Unit =
+    val _ = db
+      .prepare("UPDATE drafts SET outcome = 'sent', settled_at = unixepoch(), sent_summary = ? WHERE draft_id = ?")
+      .run(js.JSON.stringify(summary), draftId)
+
+  def markDiscarded(db: SqliteDb, draftId: String): Unit =
+    val _ = db
+      .prepare("UPDATE drafts SET outcome = 'discarded', settled_at = unixepoch() WHERE draft_id = ?")
+      .run(draftId)
+
+  /** Forgets a draft deleted outside bb, whose outcome is unknown. */
   def remove(db: SqliteDb, draftId: String): Unit =
     val _ = db.prepare("DELETE FROM drafts WHERE draft_id = ?").run(draftId)
 
@@ -318,7 +356,7 @@ private object Outbound:
 
   private def filedReport(draftId: String, inThread: Boolean): String =
     if inThread then
-      s"""Filed email draft $draftId for the user's review. NOT SENT — only the user can send it, from this thread's Email panel; never tell the user it was sent.
+      s"""Filed email draft $draftId for the user's review. NOT SENT — only the user can send it, from the Email panel; never tell the user it was sent.
          |To revise it, call agentmail_update_draft with draft $draftId.
          |To give the user a one-click way to open the review, include this directive on its own line in your reply: ::agentmail{draft="$draftId"}
          |You will receive a message in this thread if the user sends the draft.""".stripMargin
@@ -407,9 +445,9 @@ private object Outbound:
       attach: List[String],
       ctx: js.Dynamic
   )(using ExecutionContext): Future[Either[String, String]] =
-    Drafts.lookup(db, draftId) match
-      case None => Future.successful(Left(s"unknown draft: $draftId (see `bb agentmail drafts`)"))
-      case Some(row) =>
+    Drafts.pending(db, draftId) match
+      case Left(reason) => Future.successful(Left(s"$reason (see `bb agentmail drafts`)"))
+      case Right(row) =>
         for
           client      <- clientFromSettings(settings)
           hostId      <- invokingHostId(bb, ctx)
@@ -426,7 +464,7 @@ private object Outbound:
           _ = if attachments.nonEmpty then payload.updateDynamic("add_attachments")(attachments)
           _ <- client.updateDraft(draftId, payload)
         yield
-          publishChanged(bb, str(row.bb_thread_id))
+          publishDraftChanged(bb, str(row.bb_thread_id), draftId)
           Right(s"Draft $draftId updated. Still pending the user's review — NOT SENT.")
 
 object Cli:
@@ -626,8 +664,8 @@ object Cli:
     val all        = flags.get("all").exists(_.lastOption.exists(_ != "false"))
     val bbThread   = ctx.threadId.asInstanceOf[js.UndefOr[String]]
     val rows =
-      if all || bbThread.isEmpty then Drafts.all(db)
-      else Drafts.rowsFor(db, bbThread.get)
+      if all || bbThread.isEmpty then Drafts.allPending(db)
+      else Drafts.pendingFor(db, bbThread.get)
     if rows.isEmpty then ok("No pending drafts.")
     else
       val lines = rows.map(row => s"${str(row.draft_id)}  bbThread=${str(row.bb_thread_id)}")
@@ -1076,11 +1114,26 @@ object Rpc:
       "attachments" -> attachments
     )
 
+  private val PreviewLength = 200
+
+  /** What a draft card shows of an AgentMail draft: the start of its text with
+    * whitespace collapsed, not the whole body.
+    */
+  def cardSummary(d: js.Dynamic): js.Dynamic =
+    js.Dynamic.literal(
+      "to"              -> strArray(d.to).toJSArray,
+      "subject"         -> str(d.subject),
+      "preview"         -> str(d.text).split("\\s+").filter(_.nonEmpty).mkString(" ").take(PreviewLength),
+      "isReply"         -> str(d.in_reply_to).nonEmpty,
+      "attachmentCount" -> d.attachments.asInstanceOf[js.UndefOr[js.Array[js.Any]]].fold(0)(_.length)
+    )
+
   def register(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb): Unit =
     bb.rpc.register(
       js.Dynamic.literal(
         "emailBadge"     -> method(strings("threadId")),
         "emailState"     -> method(strings("threadId")),
+        "draftCard"      -> method(strings("draftId")),
         "threadMessages" -> method(strings("emailThreadId")),
         "saveDraft"      -> method(strings("draftId")),
         "sendDraft"      -> method(strings("draftId")),
@@ -1090,7 +1143,7 @@ object Rpc:
         "emailBadge" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           val tid = str(input.threadId)
           js.Dynamic.literal(
-            "pendingDrafts" -> Drafts.rowsFor(db, tid).size,
+            "pendingDrafts" -> Drafts.pendingFor(db, tid).size,
             "emailThreads"  -> db
               .prepare("SELECT COUNT(*) AS n FROM email_threads WHERE bb_thread_id = ?")
               .get(tid)
@@ -1099,6 +1152,9 @@ object Rpc:
         },
         "emailState" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           emailState(bb, settings, db, str(input.threadId)).toJSPromise
+        },
+        "draftCard" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
+          draftCard(bb, settings, db, str(input.draftId)).toJSPromise
         },
         "threadMessages" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           threadMessages(settings, str(input.emailThreadId)).toJSPromise
@@ -1122,7 +1178,7 @@ object Rpc:
       bbThreadId: String
   ): Future[js.Dynamic] =
     clientFromSettings(settings).flatMap { client =>
-      val rows = Drafts.rowsFor(db, bbThreadId)
+      val rows = Drafts.pendingFor(db, bbThreadId)
       rows
         .foldLeft(Future.successful(js.Array[js.Any]())) { (acc, row) =>
           acc.flatMap { collected =>
@@ -1155,6 +1211,45 @@ object Rpc:
           js.Dynamic.literal("drafts" -> drafts, "threads" -> threads)
         }
     }
+
+  /** What a `::agentmail{draft}` card in chat shows: `status` "unknown" for a
+    * draft bb has no record of; otherwise the owning bb thread (`ownerThreadId`,
+    * `ownerTitle`, null when untitled or unreadable) and `status` "pending"
+    * (with the draft's current `summary`), "sent" (with the `summary` as sent
+    * and `settledAt`, unix seconds) or "discarded" (with `settledAt`).
+    */
+  private def draftCard(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, draftId: String): Future[js.Dynamic] =
+    Drafts.find(db, draftId) match
+      case None => Future.successful(js.Dynamic.literal("status" -> "unknown"))
+      case Some(row) =>
+        val owner = str(row.bb_thread_id)
+        val ownerTitle = bb.sdk.threads
+          .get(js.Dynamic.literal("threadId" -> owner))
+          .toFuture
+          .map(thread => thread.title.asInstanceOf[js.UndefOr[String | Null]].getOrElse(null))
+          .recover { case e =>
+            bb.log.warn(s"draft card: cannot read thread $owner: ${e.getMessage}")
+            null
+          }
+        def card(status: String, title: String | Null): js.Dynamic =
+          js.Dynamic.literal("status" -> status, "ownerThreadId" -> owner, "ownerTitle" -> title.asInstanceOf[js.Any])
+        str(row.outcome) match
+          case "" =>
+            for
+              title  <- ownerTitle
+              client <- clientFromSettings(settings)
+              d      <- client.getDraft(draftId)
+            yield
+              val result = card("pending", title)
+              result.updateDynamic("summary")(cardSummary(d))
+              result
+          case outcome =>
+            ownerTitle.map { title =>
+              val result = card(outcome, title)
+              result.updateDynamic("settledAt")(row.settled_at)
+              if outcome == "sent" then result.updateDynamic("summary")(js.JSON.parse(str(row.sent_summary)))
+              result
+            }
 
   private def threadMessages(settings: BbSettingsHandle, emailThreadId: String): Future[js.Dynamic] =
     settings.get().toFuture.flatMap { s =>
@@ -1202,9 +1297,9 @@ object Rpc:
       input: js.Dynamic
   ): Future[js.Dynamic] =
     val draftId = str(input.draftId)
-    Drafts.lookup(db, draftId) match
-      case None => rejected(s"unknown draft: $draftId")
-      case Some(row) =>
+    Drafts.pending(db, draftId) match
+      case Left(reason) => rejected(reason)
+      case Right(row) =>
         clientFromSettings(settings).flatMap { client =>
           val payload = js.Dynamic.literal()
           input.to.asInstanceOf[js.UndefOr[js.Array[String]]].foreach(v => payload.updateDynamic("to")(v))
@@ -1219,7 +1314,7 @@ object Rpc:
           if text.isDefined then text.foreach(updateText)
           else input.body.asInstanceOf[js.UndefOr[String]].foreach(updateText)
           client.updateDraft(draftId, payload).map { d =>
-            publishChanged(bb, str(row.bb_thread_id))
+            publishDraftChanged(bb, str(row.bb_thread_id), draftId)
             draftSummary(d)
           }
         }
@@ -1230,9 +1325,9 @@ object Rpc:
       db: SqliteDb,
       draftId: String
   ): Future[js.Dynamic] =
-    Drafts.lookup(db, draftId) match
-      case None => rejected(s"unknown draft: $draftId")
-      case Some(row) =>
+    Drafts.pending(db, draftId) match
+      case Left(reason) => rejected(reason)
+      case Right(row) =>
         val bbThreadId = str(row.bb_thread_id)
         clientFromSettings(settings).flatMap { client =>
           for
@@ -1245,8 +1340,8 @@ object Rpc:
             val subject        = str(draft.subject)
             val correspondents = (to ++ strArray(draft.cc)).flatMap(EmailAddress.bare).distinct
             Mapping.record(db, emailThreadId, bbThreadId, messageId, subject, to.headOption.getOrElse(""), correspondents)
-            Drafts.remove(db, draftId)
-            publishChanged(bb, bbThreadId)
+            Drafts.markSent(db, draftId, cardSummary(draft))
+            publishDraftChanged(bb, bbThreadId, draftId)
             val notice =
               s"""The user reviewed and sent email draft $draftId from the Email panel.
                  |To: ${to.mkString(", ")}
@@ -1264,13 +1359,13 @@ object Rpc:
       db: SqliteDb,
       draftId: String
   ): Future[js.Dynamic] =
-    Drafts.lookup(db, draftId) match
-      case None => rejected(s"unknown draft: $draftId")
-      case Some(row) =>
+    Drafts.pending(db, draftId) match
+      case Left(reason) => rejected(reason)
+      case Right(row) =>
         clientFromSettings(settings).flatMap { client =>
           client.deleteDraft(draftId).map { _ =>
-            Drafts.remove(db, draftId)
-            publishChanged(bb, str(row.bb_thread_id))
+            Drafts.markDiscarded(db, draftId)
+            publishDraftChanged(bb, str(row.bb_thread_id), draftId)
             js.Dynamic.literal("ok" -> true)
           }
         }

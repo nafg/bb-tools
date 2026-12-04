@@ -13,7 +13,13 @@ export interface PanelCoreProps {
 
 export interface DirectiveCoreProps {
   draft?: string;
-  openEmailPanel: () => void;
+  /** The thread whose message holds the directive. */
+  threadId: string;
+  call: RpcCall;
+  /** Increment to make the card refetch (realtime change to its draft). */
+  signal: number;
+  /** Opens the Email panel of `threadId`, titled with its title, beside the current thread. */
+  openEmailPanel: (threadId: string, threadTitle: string | null) => void;
 }
 
 export const EmailPanel: React.FC<PanelCoreProps>;

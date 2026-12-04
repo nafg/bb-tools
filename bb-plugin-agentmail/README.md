@@ -37,6 +37,12 @@ shell timeout, so it simply waits while the user reviews — up to bb's one-hour
 cap on plugin interactions — and reports the outcome (including the final
 edited text) inline in the agent's turn.
 
+An agent links a draft in chat with `::agentmail{draft="DRAFT_ID"}`. The card
+shows the draft's recipients, subject and opening text, or that it was sent or
+discarded, and opens the Email panel of the thread that filed it beside the
+current thread, so a parent thread relaying a subthread's draft can review and
+send it in place.
+
 ## Commands
 
 ```

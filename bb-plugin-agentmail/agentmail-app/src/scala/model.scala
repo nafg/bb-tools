@@ -54,9 +54,31 @@ trait PanelProps extends js.Object:
   val call: RpcCall
   val signal: Int
 
+/** The backend's `draftCard` result. */
+trait DraftCardResult extends js.Object:
+  val status: String // "pending" | "sent" | "discarded" | "unknown"
+  val ownerThreadId: js.UndefOr[String]
+  val ownerTitle: js.UndefOr[String | Null]
+  val summary: js.UndefOr[DraftCardSummary]
+  val settledAt: js.UndefOr[Double] // unix seconds
+
+trait DraftCardSummary extends js.Object:
+  val to: js.Array[String]
+  val subject: String
+  val preview: String
+  val isReply: Boolean
+  val attachmentCount: Int
+
+/** threadId is the thread whose message holds the directive. signal
+  * increments when a realtime change lands for the draft.
+  */
 trait DirectiveProps extends js.Object:
   val draft: js.UndefOr[String]
-  val openEmailPanel: js.Function0[Unit]
+  val threadId: String
+  val call: RpcCall
+  val signal: Int
+  /** Opens the Email panel of the given bb thread, titled with its title, beside this thread. */
+  val openEmailPanel: js.Function2[String, String | Null, Unit]
 
 def errorMessage(e: Throwable): String =
   e match
