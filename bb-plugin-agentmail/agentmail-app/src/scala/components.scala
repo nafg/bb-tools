@@ -71,7 +71,6 @@ object DraftCard:
       subject: String,
       plainText: String,
       busy: Boolean,
-      stale: Boolean,
       error: Option[String]
   ):
     def dirty: Boolean =
@@ -79,6 +78,13 @@ object DraftCard:
         cc != baseline.cc.mkString(", ") ||
         subject != baseline.subject ||
         plainText != baseline.text
+
+    /** Whether `draft` is a later version than the one these fields were last
+      * loaded from or saved as. False for the earlier version the panel still
+      * holds between a save and its refetch.
+      */
+    def supersededBy(draft: DraftSummary): Boolean =
+      js.Date.parse(draft.updatedAt) > js.Date.parse(baseline.updatedAt)
 
   private def stateFrom(draft: DraftSummary, busy: Boolean = false, error: Option[String] = None): State =
     State(
@@ -88,7 +94,6 @@ object DraftCard:
       subject = draft.subject,
       plainText = draft.text,
       busy = busy,
-      stale = false,
       error = error
     )
 
@@ -107,7 +112,7 @@ object DraftCard:
     private def runSave(): Unit =
       val props = $.props.runNow()
       val state = $.state.runNow()
-      if state.dirty && !state.stale then
+      if state.dirty && !state.supersededBy(props.draft) then
         val base    = state.baseline
         val changes = js.Dynamic.literal("draftId" -> props.draft.draftId)
         if state.to != base.to.mkString(", ") then changes.updateDynamic("to")(splitAddresses(state.to).toJSArray)
@@ -129,15 +134,11 @@ object DraftCard:
     def adopt(draft: DraftSummary): Callback =
       $.modState(_ => stateFrom(draft))
 
-    /** Props changed under us (agent revision, refetch): merge into a clean
-      * card, or flag stale rather than clobber mid-edit keystrokes.
+    /** Loads a later version of the draft (agent revision, refetch) unless
+      * that would clobber unsaved edits.
       */
     def reconcile(next: DraftSummary): Callback =
-      $.state.flatMap { s =>
-        if next.updatedAt == s.baseline.updatedAt then Callback.empty
-        else if s.dirty then $.modState(_.copy(stale = true))
-        else adopt(next)
-      }
+      $.state.flatMap(s => adopt(next).when_(!s.dirty && s.supersededBy(next)))
 
     private def act(run: => scala.concurrent.Future[Callback]): Callback =
       $.modState(_.copy(busy = true, error = None)) >>
@@ -170,6 +171,7 @@ object DraftCard:
 
     def render(props: Props, s: State): VdomElement =
       val draft   = props.draft
+      val stale   = s.dirty && s.supersededBy(draft)
       val canSend = s.plainText.trim.nonEmpty && (draft.isReply || splitAddresses(s.to).nonEmpty)
       <.div(
         ^.className := "space-y-3 rounded-lg border border-border bg-card p-4 text-sm",
@@ -190,7 +192,7 @@ object DraftCard:
             ^.onClick --> adopt(draft),
             "Load latest"
           )
-        ).when(s.stale),
+        ).when(stale),
         if draft.isReply then
           <.div(
             ^.className := "space-y-0.5 text-xs text-muted-foreground",
@@ -247,7 +249,7 @@ object DraftCard:
             ),
             <.button(
               ^.`type`   := "button",
-              ^.disabled := (s.busy || s.dirty || s.stale || !canSend),
+              ^.disabled := (s.busy || s.dirty || !canSend),
               (^.title := "Waiting for your edits to save").when(s.dirty),
               ^.className := "rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50",
               ^.onClick --> send,
