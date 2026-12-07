@@ -43,7 +43,7 @@ every thread of it there); else not client work.
 
 ## Reviewing and sending a thread
 
-- `bb billing models`: the models bb offers for the summaries, as
+- `bb billing models`: the models bb offers for the entry notes, as
   `provider/model` for the `summaryModel` plugin setting (empty uses bb's
   default model). The status line says which one is in use.
 
@@ -52,10 +52,11 @@ every thread of it there); else not client work.
   The draft is a set of stretches: every unbilled stretch unless `--keys`
   names the ones to send. It lists every stretch of work with its clock
   times, a line describing it and its key. Without `--summaries` the line is
-  the user's first message in the stretch; with it, a model first describes
-  every stretch of the draft that has no line yet, in one hidden thread (one
-  agent run; the lines are cached, so ask once per submission, after the user
-  has settled which stretches go); subthreads that bill to the same place are
+  the user's first message in the stretch; with it, the thread-summaries
+  plugin first describes every stretch of the draft that has no line yet, and
+  a model writes each day's notes from the lines (this can take minutes, and
+  longer for a thread with a long history; lines and notes are cached, so ask
+  once per submission, after the user has settled which stretches go); subthreads that bill to the same place are
   covered too; the shared stretches still to settle with their keys; the
   dated Zoho entries with their notes; and any time already in Zoho on those
   days that bb did not create (entered by hand; check for double billing).

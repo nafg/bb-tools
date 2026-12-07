@@ -113,7 +113,7 @@ object Cli:
     ("mapping", "Where a thread's time is billed and which rule decides it", "bb billing mapping [--thread <id>]"),
     (
       "models",
-      "The models bb offers for writing summaries, as provider/model for the summaryModel setting",
+      "The models bb offers for writing entry notes, as provider/model for the summaryModel setting",
       "bb billing models"
     ),
     (
@@ -237,16 +237,19 @@ object Cli:
           missing <- zoho.missingSettings()
           rec     <- service.recorderStatus()
           zone    <- zoho.timeZone()
+          lines   <- summaries.available()
           sel     <- summaries.selection().recover { case _ => None }
         yield ok(Vector(
           if missing.isEmpty then "Zoho Books: connected"
           else s"Zoho Books: not connected (${missing.mkString(", ")} missing in the plugin settings)",
           if rec.available then "Activity recorder: reachable"
           else s"Activity recorder: unavailable (${rec.error.getOrElse("unknown error")})",
+          if lines then "Lines: written by the thread-summaries plugin when asked (plan --summaries)"
+          else "Lines: the thread-summaries plugin is unavailable; a line is your first message in the stretch",
           sel match
             case Some(m) =>
-              s"Summaries: written by ${m.providerId}/${m.model}${m.reasoningLevel.fold("")(" at " + _)} in a hidden thread when asked (plan --summaries)"
-            case None    => "Summaries: no model available; lines are your first message in each stretch"
+              s"Entry notes: written from the lines by ${m.providerId}/${m.model}${m.reasoningLevel.fold("")(" at " + _)} in a hidden thread"
+            case None    => "Entry notes: no model available; they are the lines joined"
           ,
           s"Days run midnight to midnight in ${zone._1}" + (if zone._2 == ZoneSource.Server then
                                                               " (the server's zone until Zoho is connected)"

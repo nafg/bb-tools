@@ -122,8 +122,12 @@ object Prompts:
        |Write it as the work itself, with no actor: never mention the developer, the agent, threads, tools, reviews, who
        |asked or agreed to what, or internal steps such as rebasing, branches, worktrees, rebuilding or retrying. Leave
        |out open questions and next steps. Do not claim more than the notes say: work that was only planned or
-       |investigated is not done. Do not give two stretches the same work. A stretch the notes say nothing about is
-       |described from what the thread is for and the stretches around it.
+       |investigated is not done.
+       |
+       |A result is claimed once, in the stretch it belongs to. A stretch in which the user wrote nothing, or that the
+       |notes say nothing about, was still spent on this work: name in a few words the piece of work nearest to it in
+       |time, as work that went on (for example "Continued work on the missing search results"). Never write that
+       |nothing was done or changed.
        |
        |Answer with one line of text per stretch, every stretch in order, in exactly this format:
        |${stretches.indices.map(i => s"${lineMarker(i + 1)} <the line>").mkString("\n")}

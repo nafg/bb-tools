@@ -97,7 +97,7 @@ object Text:
       else "",
       if blockers.nonEmpty then s"Blocked: ${blockers.mkString("; ")}" else "Ready to send.",
       if !p.summariesAvailable then
-        "No model is available to write summaries: lines are your first message in each stretch."
+        "The thread-summaries plugin is unavailable: a stretch without a line shows your first message in it."
       else "",
       "",
       s"## Windows (${p.lines.size}; ${hm(p.plan.totalMs)} to bill)",

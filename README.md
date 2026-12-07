@@ -25,6 +25,9 @@ Tools around [bb](https://github.com/get-bb/bb).
   through `gh` and `glab`; their shared code is in `bb-plugin-subscriptions-forge-shared/`.
 - `bb-plugin-subscriptions-maven-central/` — subscription source for Maven Central versions.
 - `bb-plugin-subscriptions-local-git/` — subscription source for local git branches.
+- `bb-plugin-thread-summaries/` — bb plugin (written in Scala.js) that writes
+  what happened in each thread, session by session, with a short brief per
+  thread that carries its context, and the lines billing puts on stretches.
 - `bb-plugin-wbs/` — bb plugin (written in Scala.js) that renders `*.wbs.yaml`
   work-breakdown estimates as a tree table with totals, in the file panel and
   via `bb wbs html`.

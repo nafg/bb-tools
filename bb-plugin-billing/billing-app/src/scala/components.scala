@@ -476,11 +476,11 @@ object ToBillView:
           "Summaries",
           if o.summariesAvailable then
             <.span(
-              "\"Write summaries\" on the Sessions tab has a model describe each stretch of work in a hidden thread; the entry notes join those lines. The summaryModel setting picks the model (bb billing models lists them); empty uses bb's default."
+              "\"Write summaries\" on the Sessions tab has the thread-summaries plugin describe each stretch of work, then a model writes each day's entry notes from those lines. The summaryModel setting picks the model for the notes (bb billing models lists them)."
             )
           else
             <.span(
-              "bb offers no model right now: each stretch shows your first message in it, and the entry notes join those lines. Edit them before sending."
+              "The thread-summaries plugin is unavailable: each stretch without a line shows your first message in it, and the entry notes join those. Edit them before sending."
             )
           ,
           o.summariesAvailable

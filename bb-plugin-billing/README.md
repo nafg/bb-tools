@@ -115,11 +115,14 @@ bill first, as a box per thread down a shared time axis:
   generated notes" goes back), then "Send to Zoho" or "Settle without
   billing".
 - **Lines and notes.** Until "Write summaries" is pressed a stretch shows your
-  first message in it. The button has a model write, in one hidden thread on
-  the model named by the `summaryModel` setting (`bb billing models` lists
-  them; empty means the first Haiku bb offers), a few sentences per stretch
-  without a line and one paragraph per day from that day's sentences; the
-  paragraph is the entry's notes, cached for that exact set of lines. The run
+  first message in it. The button has the thread-summaries plugin
+  (`bb-plugin-thread-summaries`, which must be installed) write a line per
+  stretch without one, from its summary of what happened in the thread, agent
+  work the stretch set going included. Then a model writes, in one hidden
+  thread on the model named by the `summaryModel` setting (`bb billing models`
+  lists them; empty means the first Haiku bb offers), one paragraph per day
+  from that day's lines; the paragraph is the entry's notes, cached for that
+  exact set of lines. The run
   can take minutes, so the request only starts it; the plugin publishes a
   `BillingEvent` on the "billing" realtime channel when it ends, and the
   screen reloads or says why it failed. Long stretches are cut at your own

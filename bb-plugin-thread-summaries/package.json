@@ -14,7 +14,7 @@
     "name": "Thread summaries",
     "description": "Summaries of what happened in each thread, session by session, written by the claude CLI from the thread's events, with a short brief per thread that carries its context from session to session.",
     "branding": {
-      "icon": "ScrollText"
+      "icon": "./icons/scroll-text.svg"
     },
     "server": "./server.js"
   }
