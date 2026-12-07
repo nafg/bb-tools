@@ -54,7 +54,7 @@ object Prompts:
   def session(thread: ThreadContext, brief: Option[String], span: String, transcript: String, part: Int, parts: Int): String =
     s"""${header(thread, brief)}
        |
-       |Below is everything that happened in this thread during one working session ($span).$partNote(part, parts)
+       |Below is everything that happened in this thread during one working session ($span).${partNote(part, parts)}
        |
        |Write two things.
        |

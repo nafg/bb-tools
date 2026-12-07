@@ -14,3 +14,9 @@ class PromptsTest extends munit.FunSuite:
     val parts = Prompts.parts(Vector(1 -> "aaaa", 2 -> "bbbb", 3 -> "cccc", 4 -> "d" * 30), maxChars = 10)
     assertEquals(parts.take(2), Vector(2 -> "aaaa\nbbbb", 3 -> "cccc"))
     assert(parts.forall(_._2.length <= 10))
+
+  test("a session read in parts says which part this is, and a whole one says nothing about parts"):
+    def prompt(part: Int, parts: Int) =
+      Prompts.session(ThreadContext("thr_1", "Title", "project", None), None, "Mon to Tue", "transcript", part, parts)
+    assert(prompt(2, 3).contains("(Mon to Tue).\n(This is part 2 of 3 of this session"), prompt(2, 3))
+    assert(prompt(1, 1).contains("(Mon to Tue).\n\nWrite two things."), prompt(1, 1))
