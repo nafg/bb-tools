@@ -2,6 +2,7 @@ package threadsummaries
 
 import activitycore.{ActivityJson, AgentSpan, Interval, Session, Sessions, Window}
 import bbplugin.BbApi
+import threadsummariescore.ThreadSessions
 
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
@@ -32,13 +33,17 @@ final class Recorder(bb: BbApi)(using ExecutionContext):
   def intervals(from: Long, to: Long): Future[Vector[Interval]] =
     call("intervals", from, to).map(r => orFail("intervals")(ActivityJson.intervals(r)).filter(i => i.end > i.start))
 
-  /** The sessions starting in `[from, to)`, oldest first, with every later session up to now after them, since a
-    * session's entries run to the next one's start.
-    */
-  def sessions(from: Long, to: Long): Future[Vector[Session]] =
+  /** Every session starting at or after `from`, up to now, oldest first. */
+  def sessionsFrom(from: Long): Future[Vector[Session]] = sessionsAround(from).map(_.filter(_.start >= from))
+
+  /** The session that owns `at` and every later one, oldest first. */
+  def sessionsFromOwnerOf(at: Long): Future[Vector[Session]] =
+    sessionsAround(at).map(all => ThreadSessions.owner(all, at).fold(all)(first => all.filter(_.start >= first.start)))
+
+  private def sessionsAround(from: Long): Future[Vector[Session]] =
     val now   = js.Date.now().toLong
     val start = from - LookbackMs
     intervals(start, now).zip(call("agentSpans", start, now).map(r => orFail("agentSpans")(ActivityJson.agentSpans(r)))).map {
       (intervals, spans) =>
-        Sessions.of(intervals.map(i => Window(i.threadId, "", i.start, i.end)), spans).filter(_.start >= from)
+        Sessions.of(intervals.map(i => Window(i.threadId, "", i.start, i.end)), spans)
     }

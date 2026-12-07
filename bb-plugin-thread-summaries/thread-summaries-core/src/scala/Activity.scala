@@ -38,11 +38,17 @@ object Activity:
 
   private def oneLine(text: String): String = text.replace("\n", " ⏎ ")
 
+  private val UserLabel = "USER"
+
+  /** What the user wrote, when `rendered` is a message of theirs as [[render]] writes it. */
+  def userText(rendered: String): Option[String] =
+    Option.when(rendered.startsWith(s"$UserLabel:\n"))(rendered.drop(UserLabel.length + 2))
+
   /** The entry as one block of transcript text, without its time. */
   def render(activity: Activity): String = activity match
     case Message(_, _, from, text) =>
       val who = from match
-        case Sender.User       => "USER"
+        case Sender.User       => UserLabel
         case Sender.Thread(id) => s"MESSAGE FROM THREAD $id"
         case Sender.Bb(label)  => s"BB ($label)"
       s"$who:\n${clip(text, 5000)}"

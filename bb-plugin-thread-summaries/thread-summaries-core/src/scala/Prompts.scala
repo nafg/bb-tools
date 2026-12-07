@@ -6,6 +6,9 @@ final case class ThreadContext(id: String, title: String, project: String, paren
 /** A subthread's parent: what it is called and, when it has one, its brief. */
 final case class ParentContext(id: String, title: String, brief: Option[String])
 
+/** A stretch of the user's attention to write a line for: when it was, and what the user wrote during it. */
+final case class StretchToDescribe(span: String, userMessages: Vector[String])
+
 /** What one run of a session (or one part of it) returns. */
 final case class SessionOutput(summary: String, brief: String)
 
@@ -88,6 +91,63 @@ object Prompts:
        |
        |THE HISTORY:
        |$transcript""".stripMargin
+
+  /** The prompt for the lines of a session's stretches. They are written from the session's `summary`, not from its
+    * transcript, so that they cannot say anything the summary does not; None when nothing happened in the thread
+    * during the session and the user only looked at it.
+    */
+  def stretchLines(thread: ThreadContext, brief: Option[String], summary: Option[String], stretches: Vector[StretchToDescribe]): String =
+    val items = stretches.zipWithIndex.map { (s, i) =>
+      val wrote =
+        if s.userMessages.isEmpty then "  (the user wrote nothing here: they were reading, or talking to another thread)"
+        else s.userMessages.map(m => s"  - The user wrote: ${m.replaceAll("\\s+", " ").take(UserMessageChars)}").mkString("\n")
+      s"Stretch ${i + 1}, ${s.span}:\n$wrote"
+    }
+    s"""${header(thread, brief)}
+       |
+       |Below are working notes on one working session in this thread, with the time of each step, and then the
+       |stretches of that session during which the user, a developer, gave the thread their attention.
+       |
+       |For each stretch, write the line of a client's invoice for it: what that attention produced. Work that agents
+       |did after a stretch counts toward the stretch whose request set it going. One or two sentences, at most 300
+       |characters, in plain past tense.
+       |
+       |The client pays for the work but does not read the code. Say what the work means for them or their users (a bug
+       |fixed, a feature added or changed, a risk removed, a problem found, a decision made) in words they would use.
+       |Never use names from the code (classes, functions, files, settings, libraries, tests) or counts of code changes;
+       |a merge request or task number may be named. Work the client would not notice, such as restructuring code or
+       |tests, gets one plain phrase saying what it was for (for example "simplified the server's startup code so later
+       |changes are safer"), not a phrase per change.
+       |
+       |Write it as the work itself, with no actor: never mention the developer, the agent, threads, tools, reviews, who
+       |asked or agreed to what, or internal steps such as rebasing, branches, worktrees, rebuilding or retrying. Leave
+       |out open questions and next steps. Do not claim more than the notes say: work that was only planned or
+       |investigated is not done. Do not give two stretches the same work. A stretch the notes say nothing about is
+       |described from what the thread is for and the stretches around it.
+       |
+       |Answer with one line of text per stretch, every stretch in order, in exactly this format:
+       |${stretches.indices.map(i => s"${lineMarker(i + 1)} <the line>").mkString("\n")}
+       |
+       |THE SESSION'S NOTES:
+       |${summary.getOrElse("(nothing happened in this thread during the session; the user only looked at it)")}
+       |
+       |THE STRETCHES:
+       |${items.mkString("\n\n")}""".stripMargin
+
+  /** How much of one of the user's messages the prompt for stretch lines quotes. */
+  private val UserMessageChars = 600
+
+  private def lineMarker(number: Int): String = s"===LINE $number==="
+
+  /** The answer's lines, one for each of the `count` stretches. */
+  def parseStretchLines(answer: String, count: Int): Either[String, Vector[String]] =
+    val starts = (1 to count).toVector.map(n => answer.indexOf(lineMarker(n)))
+    if starts.contains(-1) || starts != starts.sorted then Left(s"the answer lacks a line for each of the $count stretches, in order")
+    else
+      val lines = starts.zip(starts.drop(1) :+ answer.length).zipWithIndex.map { case ((start, end), i) =>
+        answer.substring(start + lineMarker(i + 1).length, end).replaceAll("\\s+", " ").trim
+      }
+      Either.cond(lines.forall(_.nonEmpty), lines, "one of the answer's lines is empty")
 
   /** The run's answer, or a description of what is wrong with it. */
   def parseSession(answer: String): Either[String, SessionOutput] =

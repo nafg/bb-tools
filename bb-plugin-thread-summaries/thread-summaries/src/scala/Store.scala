@@ -24,6 +24,11 @@ final case class StoredSummary(
 /** A thread's brief brought up to `before` from its history, for its first summarized session. */
 final case class StoredBootstrap(threadId: String, before: Long, throughSeq: Long, brief: String)
 
+/** The invoice line of one stretch, written from its session's summary as of `throughSeq` (-1 when the session had
+  * none).
+  */
+final case class StoredLine(windowKey: String, throughSeq: Long, line: String)
+
 final class Store(storage: BbStorageArea):
   private val db = storage.database()
   storage.migrate(
@@ -70,11 +75,18 @@ final class Store(storage: BbStorageArea):
         |  output_tokens INTEGER NOT NULL,
         |  cost_usd REAL NOT NULL,
         |  week_utilization REAL
+        |)""".stripMargin,
+      """CREATE TABLE stretch_line (
+        |  window_key TEXT PRIMARY KEY,
+        |  through_seq INTEGER NOT NULL,
+        |  line TEXT NOT NULL,
+        |  model TEXT NOT NULL,
+        |  written_at INTEGER NOT NULL
         |)""".stripMargin
     )
   )
 
-  /** One model call: `kind` is `session` or `bootstrap`. */
+  /** One model call: `kind` is `session`, `bootstrap` or `lines`. */
   def recordRun(threadId: String, kind: String, model: String, usage: Usage): Unit =
     val _ = db
       .prepare(
@@ -176,6 +188,16 @@ final class Store(storage: BbStorageArea):
       .prepare("INSERT OR REPLACE INTO thread_bootstrap (thread_id, before, through_seq, brief) VALUES (?, ?, ?, ?)")
       .run(b.threadId, b.before.toDouble, b.throughSeq.toDouble, b.brief)
 
-  def counts(): (Long, Long, Long) =
+  def line(windowKey: String): Option[StoredLine] =
+    db.prepare("SELECT window_key, through_seq, line FROM stretch_line WHERE window_key = ?").get(windowKey).toOption
+      .map(r => StoredLine(str(r.window_key), long(r.through_seq), str(r.line)))
+
+  def putLine(l: StoredLine, model: String): Unit =
+    val _ = db
+      .prepare("INSERT OR REPLACE INTO stretch_line (window_key, through_seq, line, model, written_at) VALUES (?, ?, ?, ?, ?)")
+      .run(l.windowKey, l.throughSeq.toDouble, l.line, model, js.Date.now())
+
+  /** How many entries, session summaries, bootstrapped briefs and stretch lines are stored. */
+  def counts(): (Long, Long, Long, Long) =
     def count(table: String) = long(db.prepare(s"SELECT COUNT(*) AS n FROM $table").get().toOption.get.n)
-    (count("entries"), count("session_summary"), count("thread_bootstrap"))
+    (count("entries"), count("session_summary"), count("thread_bootstrap"), count("stretch_line"))

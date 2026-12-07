@@ -20,3 +20,15 @@ class PromptsTest extends munit.FunSuite:
       Prompts.session(ThreadContext("thr_1", "Title", "project", None), None, "Mon to Tue", "transcript", part, parts)
     assert(prompt(2, 3).contains("(Mon to Tue).\n(This is part 2 of 3 of this session"), prompt(2, 3))
     assert(prompt(1, 1).contains("(Mon to Tue).\n\nWrite two things."), prompt(1, 1))
+
+  test("stretch lines are read one per stretch, and an answer missing one is refused"):
+    val answer = "===LINE 1=== Fixed the\nsearch page.\n===LINE 2=== Planned the next release."
+    assertEquals(Prompts.parseStretchLines(answer, 2), Right(Vector("Fixed the search page.", "Planned the next release.")))
+    assert(Prompts.parseStretchLines(answer, 3).isLeft)
+    assert(Prompts.parseStretchLines("===LINE 1===\n===LINE 2=== b", 2).isLeft)
+
+  test("a stretch key is the window key billing uses"):
+    val window = activitycore.Window("thr_1", "2026-10-19", 1000L, 2000L)
+    assertEquals(StretchKey.parse(window.key), Right(StretchKey("thr_1", 1000L, 2000L)))
+    assertEquals(StretchKey.parse(window.key).map(_.text), Right(window.key))
+    assert(StretchKey.parse("thr_1|2000|1000").isLeft)

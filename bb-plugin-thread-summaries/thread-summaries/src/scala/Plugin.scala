@@ -92,17 +92,15 @@ def plugin(bb: BbApi): Unit =
     )
   )
 
-  final case class Settings(model: Model, parallelWorkers: Int)
-  def currentSettings: Future[Settings] =
+  /** The model the settings name; brings the writer's limit up to date with them too. */
+  def currentModel(): Future[Model] =
     settings.get().toFuture.map { s =>
-      Settings(
-        Model(
-          Option(str(s.claudePath).trim).filter(_.nonEmpty).getOrElse("claude"),
-          Option(str(s.model).trim).filter(_.nonEmpty).getOrElse("claude-haiku-5-5"),
-          Option(str(s.effort).trim).filter(_.nonEmpty),
-          timeoutMs = 15 * 60_000L
-        ),
-        str(s.parallelWorkers).toIntOption.filter(_ > 0).getOrElse(3)
+      writer.limit.limit = str(s.parallelWorkers).toIntOption.filter(_ > 0).getOrElse(3)
+      Model(
+        Option(str(s.claudePath).trim).filter(_.nonEmpty).getOrElse("claude"),
+        Option(str(s.model).trim).filter(_.nonEmpty).getOrElse("claude-haiku-5-5"),
+        Option(str(s.effort).trim).filter(_.nonEmpty),
+        timeoutMs = 15 * 60_000L
       )
     }
 
@@ -135,6 +133,38 @@ def plugin(bb: BbApi): Unit =
       info.contextThreadId.map(p => ParentContext(p, byId.get(p).fold(p)(_.title), store.latestBrief(p)))
     )
 
+  /** Runs `write` for each thread, parents first, so a subthread's run sees its parent's newest brief. */
+  def parentsFirst(infos: Vector[ThreadInfo])(write: ThreadInfo => Future[WriteReport]): Future[WriteReport] =
+    val (parents, children) = infos.partition(_.contextThreadId.forall(p => !infos.exists(_.id == p)))
+    def all(group: Vector[ThreadInfo]) = Future.traverse(group)(write).map(_.foldLeft(WriteReport.Empty)(_ + _))
+    all(parents).flatMap(a => all(children).map(a + _))
+
+  /** Writes the missing and stale summaries of the threads' sessions starting in the range. The threads' events are
+    * read already.
+    */
+  def writeSummaries(infos: Vector[ThreadInfo], sessions: Vector[Session], to: Long): Future[WriteReport] =
+    for
+      model    <- currentModel()
+      projects <- projectNames()
+      byId     <- reader.threads().map(_.map(t => t.id -> t).toMap)
+      report   <- parentsFirst(infos)(info => writer.write(model, context(info, byId, projects), sessions, to))
+    yield report
+
+  /** Writes the missing and stale lines of the stretches, and the summaries they are written from. */
+  def writeLines(stretches: Vector[StretchKey]): Future[WriteReport] =
+    if stretches.isEmpty then Future.successful(WriteReport.Empty)
+    else
+      val byThread = stretches.groupBy(_.threadId)
+      for
+        model    <- currentModel()
+        projects <- projectNames()
+        byId     <- reader.threads().map(_.map(t => t.id -> t).toMap)
+        sessions <- recorder.sessionsFromOwnerOf(stretches.map(_.start).min)
+        infos     = byThread.keys.toVector.flatMap(byId.get)
+        _        <- readAll(infos)
+        report   <- parentsFirst(infos)(info => writer.writeLines(model, context(info, byId, projects), sessions, byThread(info.id)))
+      yield report + WriteReport(0, 0, byThread.keys.toVector.filterNot(byId.contains).map(_ -> "bb no longer has this thread"))
+
   /** The thread's sessions starting in the range that own any of its entries. */
   def ownedSessions(info: ThreadInfo, sessions: Vector[Session], to: Long): Vector[Session] =
     sessions.filter(s => s.start < to && store.entries(info.id, s.start, ThreadSessions.ownedUntil(sessions, s)).nonEmpty)
@@ -144,7 +174,7 @@ def plugin(bb: BbApi): Unit =
   def pretty(value: js.Any): String    = js.JSON.stringify(value, null: js.Array[js.Any], 2)
 
   def sessionsCommand(args: Args): Future[js.Dynamic] =
-    recorder.sessions(args.from, args.to).map { all =>
+    recorder.sessionsFrom(args.from).map { all =>
       val inRange = all.filter(_.start < args.to)
       if args.json then
         ok(pretty(inRange.map(s => js.Dynamic.literal(
@@ -156,7 +186,7 @@ def plugin(bb: BbApi): Unit =
 
   def threadsCommand(args: Args): Future[js.Dynamic] =
     for
-      sessions <- recorder.sessions(args.from, args.to)
+      sessions <- recorder.sessionsFrom(args.from)
       infos    <- candidates(args)
       _        <- readAll(infos)
       projects <- projectNames()
@@ -188,23 +218,11 @@ def plugin(bb: BbApi): Unit =
     if args.threads.isEmpty && args.projects.isEmpty then Future.successful(fail("get needs --thread or --project"))
     else
       for
-        s        <- currentSettings
-        sessions <- recorder.sessions(args.from, args.to)
+        sessions <- recorder.sessionsFrom(args.from)
         infos    <- candidates(args)
         _        <- readAll(infos)
         projects <- projectNames()
-        all      <- reader.threads()
-        byId      = all.map(t => t.id -> t).toMap
-        report   <-
-          if !args.write then Future.successful(WriteReport.Empty)
-          else
-            val limit = Limiter(s.parallelWorkers)
-            // Parents first, so a subthread's run sees its parent's newest brief.
-            val (parents, children) = infos.partition(_.contextThreadId.forall(p => !infos.exists(_.id == p)))
-            def run(group: Vector[ThreadInfo]) =
-              Future.traverse(group)(info => limit(writer.write(s.model, context(info, byId, projects), sessions, args.to)))
-                .map(_.foldLeft(WriteReport.Empty)(_ + _))
-            run(parents).flatMap(a => run(children).map(a + _))
+        report   <- if args.write then writeSummaries(infos, sessions, args.to) else Future.successful(WriteReport.Empty)
       yield
         val rows = infos.flatMap { info =>
           val owned = ownedSessions(info, sessions, args.to)
@@ -243,21 +261,30 @@ def plugin(bb: BbApi): Unit =
           ok(head + problems.map("Failed: " + _ + "\n").mkString + "\n" + body)
 
   def statusCommand(): Future[js.Dynamic] =
-    currentSettings.map { s =>
-      val (entries, summaries, bootstraps) = store.counts()
+    currentModel().map { model =>
+      val (entries, summaries, bootstraps, lines) = store.counts()
       def usage(label: String, since: Long) =
         val (n, tin, tout, cost, firstWeek, lastWeek) = store.runTotals(since)
         val week = firstWeek.zip(lastWeek).fold("")((a, b) => f", 7-day utilization ${a * 100}%.0f%% → ${b * 100}%.0f%%")
         f"$label: $n calls, $tin tokens in, $tout out, list cost $$$cost%.2f$week"
       val now = js.Date.now().toLong
       ok(
-        s"""Model: ${s.model.model} via ${s.model.claudePath}${s.model.effort.fold("")(e => s", effort $e")}
-           |Threads summarized at once: ${s.parallelWorkers}
-           |Stored: $entries entries, $summaries session summaries, $bootstraps bootstrapped briefs
+        s"""Model: ${model.model} via ${model.claudePath}${model.effort.fold("")(e => s", effort $e")}
+           |Threads summarized at once: ${writer.limit.limit}
+           |Stored: $entries entries, $summaries session summaries, $bootstraps bootstrapped briefs, $lines stretch lines
            |${usage("Last 24 hours", now - 24 * 3600_000L)}
            |${usage("All time", 0L)}""".stripMargin
       )
     }
+
+  Rpc.register(bb, store, writeLines, (threadIds, from, to) =>
+    for
+      sessions <- recorder.sessionsFrom(from)
+      infos    <- reader.threads().map(_.filter(t => threadIds.contains(t.id)))
+      _        <- readAll(infos)
+      report   <- writeSummaries(infos, sessions, to)
+    yield report
+  )
 
   bb.cli.register(
     js.Dynamic.literal(

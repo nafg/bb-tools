@@ -7,8 +7,10 @@ import threadsummariescore.*
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.scalajs.js
 
-/** Runs at most `limit` tasks at once; the rest wait their turn in order. */
-final class Limiter(limit: Int)(using ExecutionContext):
+/** Runs at most `limit` tasks at once; the rest wait their turn in order. A changed limit applies from the next task
+  * on.
+  */
+final class Limiter(var limit: Int)(using ExecutionContext):
   private var running = 0
   private val waiting = scala.collection.mutable.Queue.empty[() => Unit]
 
@@ -19,7 +21,7 @@ final class Limiter(limit: Int)(using ExecutionContext):
       result.completeWith(Future.delegate(task))
       result.future.onComplete { _ =>
         running -= 1
-        if waiting.nonEmpty then waiting.dequeue()()
+        while running < limit && waiting.nonEmpty do waiting.dequeue()()
       }
     if running < limit then start() else waiting.enqueue(() => start())
     result.future
@@ -37,6 +39,20 @@ object WriteReport:
   */
 final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
   def span(session: Session): String = s"${Times.at(session.start)} to ${Times.at(session.end)}"
+
+  /** Threads written at once, across every run. */
+  val limit = Limiter(1)
+
+  /** Each thread's latest work; new work on it starts after that ends, so two runs never write one thread at once. */
+  private val latest = scala.collection.mutable.Map.empty[String, Future[Unit]]
+
+  private def inTurn[A](threadId: String)(work: => Future[A]): Future[A] =
+    val result = latest.getOrElse(threadId, Future.unit).flatMap(_ => limit(work))
+    latest.update(threadId, result.map(_ => ()).recover { case _ => () })
+    result
+
+  private def reportingFailure(threadId: String)(work: Future[WriteReport]): Future[WriteReport] =
+    work.recover { case e => WriteReport(0, 0, Vector(threadId -> Option(e.getMessage).getOrElse(e.toString))) }
 
   /** The parsed answer, or a failure that quotes the answer's start, so a bad answer can be seen in the report. */
   private def orFail[A](answer: String, parsed: Either[String, A]): A =
@@ -69,7 +85,50 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
   /** Writes the missing and stale summaries of the thread's sessions among `sessions` starting before `to`. `sessions`
     * are every session from the range's start on, oldest first.
     */
-  def write(model: Model, thread: ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =
+  def write(model: Model, thread: => ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =
+    reportingFailure(thread.id)(inTurn(thread.id)(writeSummaries(model, thread, sessions, to)))
+
+  /** Writes the missing and stale lines of the thread's `stretches`, after the summaries of the sessions from the first
+    * of them to the last, which the lines are written from. A line is stale once its session's summary has read more
+    * than it had then. `sessions` are every session from the first stretch's on, oldest first.
+    */
+  def writeLines(model: Model, thread: => ThreadContext, sessions: Vector[Session], stretches: Vector[StretchKey]): Future[WriteReport] =
+    val bySession = stretches.groupBy(s => ThreadSessions.owner(sessions, s.start)).toVector
+      .collect { case (Some(session), own) => session -> own.sortBy(_.start) }.sortBy(_._1.start)
+    val outside   = stretches.filter(s => ThreadSessions.owner(sessions, s.start).isEmpty)
+    reportingFailure(thread.id)(inTurn(thread.id) {
+      if outside.nonEmpty then
+        Future.failed(new RuntimeException(s"no recorded session holds ${outside.map(_.text).mkString(", ")}"))
+      else
+        val context = thread
+        writeSummaries(model, context, sessions.filter(_.start >= bySession.head._1.start), bySession.last._1.start + 1).flatMap { report =>
+          bySession.foldLeft(Future.successful(report)) { case (prior, (session, own)) =>
+            prior.flatMap(r => writeSessionLines(model, context, session, own).map(_ => r))
+          }
+        }
+    })
+
+  private def writeSessionLines(model: Model, thread: ThreadContext, session: Session, stretches: Vector[StretchKey]): Future[Unit] =
+    val summary    = store.summary(thread.id, session.start)
+    val throughSeq = summary.fold(-1L)(_.throughSeq)
+    val pending    = stretches.filterNot(s => store.line(s.text).exists(_.throughSeq >= throughSeq))
+    if pending.isEmpty then Future.unit
+    else
+      val described = pending.map(s =>
+        StretchToDescribe(
+          s"${Times.at(s.start)} to ${Times.at(s.end)}",
+          store.entries(thread.id, s.start, Some(s.end)).flatMap(e => Activity.userText(e.text))
+        )
+      )
+      for
+        brief  <- summary.fold(briefBefore(model, thread, session.start))(s => Future.successful(Some(s.brief)))
+        answer <- model.ask(Prompts.System, Prompts.stretchLines(thread, brief, summary.map(_.summary), described))
+      yield
+        store.recordRun(thread.id, "lines", model.model, answer.usage)
+        orFail(answer.text, Prompts.parseStretchLines(answer.text, pending.size)).zip(pending)
+          .foreach((line, s) => store.putLine(StoredLine(s.text, throughSeq, line), model.model))
+
+  private def writeSummaries(model: Model, thread: ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =
     val owned = sessions.filter(_.start < to).flatMap { s =>
       val entries = store.entries(thread.id, s.start, ThreadSessions.ownedUntil(sessions, s))
       Option.when(entries.nonEmpty)(s -> entries)
@@ -86,7 +145,7 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
                   writeSession(model, thread, session, entries, brief).map(s => (Some(s.brief), report + WriteReport(1, 0, Vector.empty)))
             }
           }.map(_._2)
-        }.recover { case e => WriteReport(0, 0, Vector(thread.id -> Option(e.getMessage).getOrElse(e.toString))) }
+        }
 
   /** One session, read in parts when it is too long for one prompt: each part's brief goes into the next, and the
     * parts' notes are joined.

@@ -1,6 +1,11 @@
 package threadsummariescore
 
 class ActivityTest extends munit.FunSuite:
+  test("only the user's own messages are read back as theirs"):
+    def rendered(from: Sender) = Activity.render(Activity.Message(1, 0, from, "Fix it"))
+    assertEquals(Activity.userText(rendered(Sender.User)), Some("Fix it"))
+    assertEquals(Activity.userText(rendered(Sender.Thread("thr_2"))), None)
+
   test("who wrote a message is named"):
     assert(Activity.render(Activity.Message(1, 0, Sender.User, "fix it")).startsWith("USER:\nfix it"))
     assert(Activity.render(Activity.Message(1, 0, Sender.Thread("thr_a"), "x")).startsWith("MESSAGE FROM THREAD thr_a"))
