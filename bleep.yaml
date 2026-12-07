@@ -81,6 +81,7 @@ projects:
     - activity-core
     - bb-plugin-facades
     - billing-core
+    - thread-summaries-core
     extends:
     - template-common
     - template-js

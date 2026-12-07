@@ -643,27 +643,27 @@ final class Service(
       traces <- timerTraces(ctx, cal, all, others, days, msgs).map(t => (knownTraces ++ t).withDefaultValue(Vector.empty))
       // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
       sigs   <- recorder.signals(s.start, s.end).map(_.getOrElse(Vector.empty))
-    yield
-      val led       = ledgerOf()
+      led     = ledgerOf()
       // Long windows are cut at the user's message times exactly as the thread ledgers cut them, so a stretch here
       // has the key the same stretch has there.
-      val inSession = inSplit.flatMap(w =>
-        Windows.subdivide(
-          w,
-          msgs.getOrElse(w.threadId, Vector.empty).filter(_.speaker == Speaker.User).map(_.at),
-          WindowMaxMs
-        )
-      )
-      val stretches = Ledger.of(inSession, led.covering, led.struck, led.givenAway, traces)
+      inSession = inSplit.flatMap(w =>
+                    Windows.subdivide(
+                      w,
+                      msgs.getOrElse(w.threadId, Vector.empty).filter(_.speaker == Speaker.User).map(_.at),
+                      WindowMaxMs
+                    )
+                  )
+      stretches = Ledger.of(inSession, led.covering, led.struck, led.givenAway, traces)
+      described <- summaries.lines(stretches.map(_.window))
+    yield
       val titles    = ctx.summaries.map((t, sm) => t -> sm.title)
-      val cached    = summaries.cached(stretches.map(_.window))
       val lines     = stretches.map { st =>
         val w      = st.window
         val inside = msgs.getOrElse(w.threadId, Vector.empty).filter(m => m.at >= w.start && m.at < w.end)
         LedgerLine(
           st,
-          cached.getOrElse(w.key, summaries.fallbackWindow(titles.getOrElse(w.threadId, w.threadId), inside)),
-          cached.contains(w.key),
+          described.getOrElse(w.key, summaries.fallbackWindow(titles.getOrElse(w.threadId, w.threadId), inside)),
+          described.contains(w.key),
           inside
         )
       }
@@ -864,18 +864,18 @@ final class Service(
                                                   ctx.resolution.resolved.get(t).orElse(othersCtx.resolution.resolved.get(t))
                                                     .map(_.billability).getOrElse(Billability.NotBillable)
                            titles            = (ctx.summaries ++ otherSummaries).map((t, s) => t -> s.title)
-                           cached            = summaries.cached(stretches.map(_.window))
+                           described         <- summaries.lines(stretches.map(_.window))
                            lines             = stretches.map { st =>
                                                  val w      = st.window
                                                  val inside = messages.getOrElse(w.threadId, Vector.empty)
                                                    .filter(m => m.at >= w.start && m.at < w.end)
                                                  LedgerLine(
                                                    st,
-                                                   cached.getOrElse(
+                                                   described.getOrElse(
                                                      w.key,
                                                      summaries.fallbackWindow(titles.getOrElse(w.threadId, w.threadId), inside)
                                                    ),
-                                                   cached.contains(w.key),
+                                                   described.contains(w.key),
                                                    inside
                                                  )
                                                }
@@ -927,29 +927,29 @@ final class Service(
     l.stretches.filter(ln => ln.stretch.state.draftable && keys(ln.key))
 
   /** The stretches of a draft as the summarizer sees them, and the days it would write notes for. */
-  private def toDescribe(l: LedgerResult, keys: Set[String]): (Vector[Stretch], Vector[summaries.DayToNote]) =
+  private def toDescribe(l: LedgerResult, keys: Set[String]): (Vector[Window], Vector[summaries.DayToNote]) =
     val chosen = draftLines(l, keys)
     val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.billability)
-    val stretches =
-      chosen.map(ln => Stretch(ln.stretch.window, l.titles.getOrElse(ln.stretch.window.threadId, ""), ln.messages))
+    val stretches = chosen.map(_.stretch.window)
     (
       stretches,
-      p.totalsByDay.keys.toVector.sorted.map(day => summaries.DayToNote(day, stretches.filter(_.window.day == day)))
+      p.totalsByDay.keys.toVector.sorted.map(day => summaries.DayToNote(day, stretches.filter(_.day == day)))
     )
 
-  /** One model run that writes the missing lines of the draft `select` picks on the ledger and the notes of its days.
-    */
+  /** Writes the missing lines of the draft `pick` names on the ledger, and the notes of its days. */
   def summarize(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, Unit]] =
     ledger(root, subthreads).flatMap {
       case Left(e)  => Future.successful(Left(e))
       case Right(l) =>
         val (stretches, days) = toDescribe(l, pick.keysOn(l.stretches.map(_.stretch)))
         summaries.describe(l.projectId, stretches, days, Text.stamp(l.calendar))
-          .map { _ =>
-            changes(Change.Summarized(stretches.map(_.window.threadId).toSet + root))
-            Right(())
-          }
+          .map(Right(_))
           .recover { case e => Left(errorMessage(e)) }
+          .map { result =>
+            // A failed run may have written some of the lines.
+            changes(Change.Summarized(stretches.map(_.threadId).toSet + root))
+            result
+          }
     }
 
   private var summarizing = Set.empty[String]
@@ -977,12 +977,18 @@ final class Service(
     val root   = l.root.threadId
     val chosen = draftLines(l, keys)
     val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.billability)
-    val cached  = summaries.cached(chosen.map(_.stretch.window))
-    val line    = (ln: LedgerLine) =>
-      WindowLine(ln.stretch.window, cached.getOrElse(ln.key, ln.summary), cached.contains(ln.key), ln.messages)
-    val lineVec = chosen.map(line)
     for
       increment <- incrementMinutes()
+      // Read again: the ledger may have been kept from before a line was written.
+      described <- summaries.lines(l.stretches.map(_.stretch.window))
+      line       = (ln: LedgerLine) =>
+                     WindowLine(
+                       ln.stretch.window,
+                       described.getOrElse(ln.key, ln.summary),
+                       described.contains(ln.key),
+                       ln.messages
+                     )
+      lineVec    = chosen.map(line)
       overrides = store.notesOverrides(root)
       rootTitle = l.titles.getOrElse(root, root)
       sent      = l.target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))

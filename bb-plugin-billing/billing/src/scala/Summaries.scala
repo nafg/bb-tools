@@ -167,24 +167,19 @@ final case class ModelSelection(providerId: String, model: String, reasoningLeve
 /** One model bb's composer offers, as `bb billing models` lists it. */
 final case class ModelChoice(providerId: String, model: String, displayName: String, isDefault: Boolean)
 
-/** A stretch of work to describe: a window with its thread's title and the conversation during it. */
-final case class Stretch(window: Window, threadTitle: String, messages: Vector[Message])
-
-/** One-line descriptions of windows, written by a model the way bb's own thread-namer and recap plugins get theirs: the
+/** One-line descriptions of windows, and the notes of each day's entry.
+  *
+  * The lines come from the thread-summaries plugin, which reads each thread once and keeps its context; see
+  * [[ThreadSummaries]]. A stretch it has not described keeps the line billing wrote itself, when it did that. A window
+  * with no line shows the user's first message in it.
+  *
+  * The notes are written from the day's lines the way bb's own thread-namer and recap plugins get their text: the
   * prompt runs in a throwaway hidden thread on a provider and model the user picks (the `summaryModel` setting, else
-  * bb's default model), the answer is read from the thread's output, and the thread is stopped and deleted. One run
-  * describes every stretch of a submission at once; the lines are cached per window key, so a stretch is described once
-  * however often the submission is replanned. A window with no line yet shows the user's first message in it.
+  * bb's default model), the answer is read from the thread's output, and the thread is stopped and deleted.
   */
-final class Summaries(bb: BbApi, settings: BbSettingsHandle, store: Store)(using ExecutionContext):
+final class Summaries(bb: BbApi, settings: BbSettingsHandle, store: Store, threadSummaries: ThreadSummaries)(using ExecutionContext):
   /** How long one run may take before it is given up. */
   private val TimeoutMs = 5 * 60_000.0
-
-  /** How much of one turn the prompt quotes, per speaker, and how much of one stretch in all. */
-  private val UserChars    = 1500
-  private val AgentChars   = 800
-  private val WorkChars    = 200
-  private val StretchChars = 8000
 
   private val PermissionPreference = Vector("auto", "accept-edits", "full")
 
@@ -220,7 +215,8 @@ final class Summaries(bb: BbApi, settings: BbSettingsHandle, store: Store)(using
           )
     }
 
-  def available(): Future[Boolean] = selection().map(_.isDefined).recover { case _ => false }
+  /** Whether lines can be written now. */
+  def available(): Future[Boolean] = threadSummaries.lines(Vector.empty).map(_ => true).recover { case _ => false }
 
   /** What a window says when no model has described it yet: the user's first message in it, else the agent's first
     * reply, else the thread title.
@@ -238,11 +234,21 @@ final class Summaries(bb: BbApi, settings: BbSettingsHandle, store: Store)(using
       .replaceAll("\\s+", " ")
       .trim
 
-  /** The cached line of each window that has one. */
-  def cached(windows: Seq[Window]): Map[String, String] = store.windowSummaries(windows.map(_.key))
+  /** The line of each window that has one, by window key. Without the thread-summaries plugin, only the lines billing
+    * wrote itself.
+    */
+  def lines(windows: Seq[Window]): Future[Map[String, String]] =
+    val keys = windows.map(_.key).distinct.toVector
+    val own  = store.windowSummaries(keys)
+    if keys.isEmpty then Future.successful(Map.empty)
+    else
+      threadSummaries.lines(keys).map(own ++ _).recover { case e =>
+        bb.log.warn(s"the lines of stretches could not be read from the thread-summaries plugin: ${errorMessage(e)}")
+        own
+      }
 
   /** A day whose entry notes are wanted: its stretches in the order they happened. */
-  final case class DayToNote(day: String, stretches: Vector[Stretch])
+  final case class DayToNote(day: String, stretches: Vector[Window])
 
   /** The cache key of a day's notes: the day and the stretch lines it is made of, so new or struck stretches ask for
     * new notes while an unchanged day keeps its own.
@@ -250,132 +256,64 @@ final class Summaries(bb: BbApi, settings: BbSettingsHandle, store: Store)(using
   def dayKey(day: String, lines: Seq[(String, String)]): String =
     s"$day|" + lines.map((key, line) => s"$key=${line.hashCode}").mkString("|")
 
-  /** Describe, in one worker run, every stretch that has no cached line yet and every day that has no cached notes for
-    * its current lines. Lines are one sentence per stretch; notes are one paragraph per day, written from that day's
-    * lines (cached or just written), for the client, within Zoho's 500 characters. Both are cached. Fails when there is
-    * no model, the run times out, or the answer cannot be read; then stretches keep their fallback lines and days keep
-    * their joined lines.
+  /** Has the thread-summaries plugin describe every stretch that has no line of billing's own, then writes, in one
+    * worker run, the notes of every day that has none cached for its current lines: one paragraph per day, for the
+    * client, within Zoho's 500 characters. A day with a stretch that got no line is left without notes. Fails, after
+    * writing what it can, when a stretch could not be described, there is no model, the worker times out, or its
+    * answer cannot be read; then stretches keep their fallback lines and days keep their joined lines.
     */
-  def describe(
-    projectId: String,
-    stretches: Vector[Stretch],
-    days: Vector[DayToNote],
-    clock: Long => String): Future[Unit] =
-    val known       = cached(stretches.map(_.window))
-    val pending     = stretches.filterNot(s => known.contains(s.window.key))
-    // A day needs notes when, with every line in hand, its key has none cached; with lines still to write it needs
-    // them too, and the key is settled once the lines come back.
-    val daysPending = days.filter(d =>
-      d.stretches.exists(s => !known.contains(s.window.key)) ||
-        store.dayNotes(dayKey(d.day, d.stretches.map(s => s.window.key -> known(s.window.key)))).isEmpty
-    )
-    if pending.isEmpty && daysPending.isEmpty then Future.unit
+  def describe(projectId: String, stretches: Vector[Window], days: Vector[DayToNote], clock: Long => String): Future[Unit] =
+    val own = store.windowSummaries(stretches.map(_.key))
+    for
+      failures <- threadSummaries.write(stretches.map(_.key).filterNot(own.contains))
+      known    <- threadSummaries.lines(stretches.map(_.key)).map(own ++ _)
+      _        <- writeNotes(projectId, days.filter(_.stretches.forall(w => known.contains(w.key))), known, clock)
+      _        <- if failures.isEmpty then Future.unit else Future.failed(new RuntimeException(failures.mkString("; ")))
+    yield ()
+
+  private def writeNotes(projectId: String, days: Vector[DayToNote], lines: Map[String, String], clock: Long => String): Future[Unit] =
+    val pending = days.map(d => d -> dayKey(d.day, d.stretches.map(w => w.key -> lines(w.key))))
+      .filter((_, key) => store.dayNotes(key).isEmpty)
+    if pending.isEmpty then Future.unit
     else
       selection().flatMap {
-        case None      => Future.failed(new RuntimeException("bb offers no model to write summaries with."))
+        case None      => Future.failed(new RuntimeException("bb offers no model to write the notes with."))
         case Some(sel) =>
-          runWorker(projectId, sel, prompt(pending, daysPending, known, clock, _)).map { output =>
-            val (lines, notes) = parse(output, pending.size, daysPending.map(_.day))
-            if pending.nonEmpty && lines.isEmpty then
-              throw new RuntimeException(s"The model's answer had no summaries in it: ${output.take(200)}")
-            val written = lines.flatMap((index, line) => pending.lift(index - 1).map(s => s.window.key -> line)).toMap
-            written.foreach((key, line) => store.saveWindowSummary(key, line))
-            val all     = known ++ written
-            daysPending.foreach { d =>
-              val ls = d.stretches.flatMap(s => all.get(s.window.key).map(s.window.key -> _))
-              // Notes are kept only when every line of the day is known: the key must name the lines they came from.
-              if ls.size == d.stretches.size then
-                notes.get(d.day).foreach(n => store.saveDayNotes(dayKey(d.day, ls), n))
-            }
+          runWorker(projectId, sel, notesPrompt(pending.map(_._1), lines, clock, _)).map { output =>
+            val notes = parseNotes(output, pending.map(_._1.day))
+            if notes.isEmpty then throw new RuntimeException(s"The model's answer had no notes in it: ${output.take(200)}")
+            pending.foreach((d, key) => notes.get(d.day).foreach(store.saveDayNotes(key, _)))
           }
       }
 
   /** `readsProject`: the worker runs in a checkout of the client's project and may read it. */
-  private def prompt(
-    pending: Vector[Stretch],
-    days: Vector[DayToNote],
-    known: Map[String, String],
-    clock: Long => String,
-    readsProject: Boolean): String =
-    val index       = pending.zipWithIndex.map((s, i) => s.window.key -> (i + 1)).toMap
-    val items       = pending.zipWithIndex.map { (s, i) =>
-      val inside = s.messages.filter(m => m.at >= s.window.start && m.at < s.window.end)
-      val quoted = inside match
-        case Vector() => "(no turn in this stretch; the user was reading, or speaking to the agent in another thread)"
-        case ms       =>
-          val lines = ms.map(m =>
-            m.speaker match
-              case Speaker.User  => "  - User: " + plain(m.text).take(UserChars)
-              case Speaker.Agent => "  - Agent: " + plain(m.text).take(AgentChars)
-              case Speaker.Work  => "  - Agent " + m.text.take(WorkChars)
-          )
-          // A long stretch keeps its start and its end; the middle says so.
-          val whole = lines.mkString("\n")
-          if whole.length <= StretchChars then whole
-          else whole.take(StretchChars / 2) + "\n  […middle omitted…]\n" + whole.takeRight(StretchChars / 2)
-      s"${i + 1}. Thread \"${s.threadTitle}\", ${clock(s.window.start)} to ${clock(s.window.end)}:\n$quoted"
-    }
-    val dayItems    = days.map { d =>
-      val parts = d.stretches.map(s =>
-        known.get(s.window.key).map(line => s"  - ${clock(s.window.start)}: $line")
-          .getOrElse(s"  - ${clock(s.window.start)}: (stretch ${index(s.window.key)} above)")
-      )
-      s"Day ${d.day}:\n${parts.mkString("\n")}"
-    }
-    val stretchPart =
-      if pending.isEmpty then ""
-      else
-        s"""Below are ${pending.size} stretches of work a developer did with a coding agent, each with the thread it happened in and the conversation during it: what the developer asked (often dictated, so the transcription may be rough), what the agent answered, and the commands and tools the agent used.
-           |
-           |For each stretch, write the line of a client's invoice for it: one or two sentences, at most 300 characters, in plain past tense. The client pays for the work but does not read the code: say what the work means for them or their users (a bug fixed, a feature added or changed, a risk removed, a problem found, a decision made) in words they would use. Never use names from the code (classes, functions, files, settings, libraries, tests) or counts of code changes; a merge request or task number may be named. Work the client would not notice, such as restructuring code or tests, gets one plain phrase saying what it was for (for example "simplified the server's startup code so later changes are safer"), not a phrase per change. Write it as the work itself, with no actor: never mention the developer, the agent, threads, tools, reviews, who asked or agreed to what, or internal steps such as rebasing, branches, worktrees, rebuilding or retrying. Leave out open questions and next steps. When a stretch has no turn, describe it from the thread title and the stretches around it.
-           |
-           |${items.mkString("\n\n")}
-           |""".stripMargin
-    val dayPart     =
-      if days.isEmpty then ""
-      else
-        s"""Then, for each day below, write the notes of that day's time entry as the client will read them on the invoice: one paragraph of at most 450 characters, in plain past tense, that tells what was accomplished for the client that day from its stretch lines (a stretch referred to by number means the line you wrote for it above). Put first what the client or their users would notice; group the rest by what it was for, drop repetition, and fold work they would not notice into one plain phrase. The same rules as for the lines apply: no names from the code, no actor, no tools, no internal steps, no open questions.
-           |
-           |${dayItems.mkString("\n\n")}
-           |""".stripMargin
-    val access =
+  private def notesPrompt(days: Vector[DayToNote], lines: Map[String, String], clock: Long => String, readsProject: Boolean): String =
+    val dayItems = days.map(d => s"Day ${d.day}:\n" + d.stretches.map(w => s"  - ${clock(w.start)}: ${lines(w.key)}").mkString("\n"))
+    val access   =
       if readsProject then
-        "This is the client's project: when the conversation leaves unclear what a piece of work means for the client or their users, you may read its files (read, grep, glob) to find out, briefly. Do not change, create or delete any file, and do not run commands that change anything."
-      else "Write from the conversations below alone: do not use any tool."
-    s"""You are writing the lines of a client's invoice. $access
+        "This is the client's project: when the lines leave unclear what a piece of work means for the client or their users, you may read its files (read, grep, glob) to find out, briefly. Do not change, create or delete any file, and do not run commands that change anything."
+      else "Write from the lines below alone: do not use any tool."
+    s"""You are writing the notes of a client's invoice. $access
        |
-       |$stretchPart
-       |$dayPart
-       |Answer with nothing but one JSON object: {"lines": [{"i": 1, "line": "..."}, ...], "days": [{"day": "yyyy-MM-dd", "notes": "..."}, ...]}, with a line for every numbered stretch and notes for every day listed.""".stripMargin
+       |Below are days of work a developer did for the client, each with a line for every stretch of work that day. For each day, write the notes of that day's time entry as the client will read them on the invoice: one paragraph of at most 450 characters, in plain past tense, that tells what was accomplished for the client that day. Put first what the client or their users would notice; group the rest by what it was for, drop repetition, and fold work they would not notice into one plain phrase. The client pays for the work but does not read the code: never use names from the code (classes, functions, files, settings, libraries, tests) or counts of code changes; a merge request or task number may be named. Write it as the work itself, with no actor: never mention the developer, the agent, threads, tools, reviews, who asked or agreed to what, or internal steps such as rebasing, branches, worktrees, rebuilding or retrying. Leave out open questions and next steps.
+       |
+       |${dayItems.mkString("\n\n")}
+       |
+       |Answer with nothing but one JSON object: {"days": [{"day": "yyyy-MM-dd", "notes": "..."}, ...]}, with notes for every day listed.""".stripMargin
 
-  /** The `(i, line)` pairs and the `day -> notes` of the answer's JSON object; tolerates prose or a code fence around
-    * it, and the earlier bare-array answer.
-    */
-  private def parse(output: String, count: Int, days: Seq[String]): (Vector[(Int, String)], Map[String, String]) =
-    val start = output.indexWhere(c => c == '{' || c == '[')
-    val end   = math.max(output.lastIndexOf('}'), output.lastIndexOf(']'))
-    if start < 0 || end <= start then (Vector.empty, Map.empty)
+  /** The `day -> notes` of the answer's JSON object; tolerates prose or a code fence around it. */
+  private def parseNotes(output: String, days: Seq[String]): Map[String, String] =
+    val start = output.indexOf('{')
+    val end   = output.lastIndexOf('}')
+    if start < 0 || end <= start then Map.empty
     else
-      val parsed   = Try(js.JSON.parse(output.substring(start, end + 1))).toOption
-      val lineRows =
-        parsed.map(p =>
-          if js.Array.isArray(p) then p.asInstanceOf[js.Array[js.Dynamic]]
-          else
-            p.lines.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].getOrElse(js.Array[js.Dynamic]())
-        ).toVector.flatMap(_.toVector)
-      val lines    = lineRows.flatMap { o =>
-        val index = number(o.i).map(_.toInt)
-        val line  = str(o.line).replaceAll("\\s+", " ").trim
-        index.filter(i => i >= 1 && i <= count && line.nonEmpty).map(_ -> line.take(400))
-      }
-      val dayRows  = parsed.filterNot(js.Array.isArray(_))
-        .flatMap(p => p.days.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].toOption).toVector.flatMap(_.toVector)
-      val notes    = dayRows.flatMap { o =>
-        val day = str(o.day).trim
-        val n   = str(o.notes).replaceAll("\\s+", " ").trim
-        Option.when(days.contains(day) && n.nonEmpty)(day -> n.take(500))
-      }.toMap
-      (lines, notes)
+      Try(js.JSON.parse(output.substring(start, end + 1))).toOption
+        .flatMap(_.days.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].toOption).toVector.flatMap(_.toVector)
+        .flatMap { o =>
+          val day = str(o.day).trim
+          val n   = str(o.notes).replaceAll("\\s+", " ").trim
+          Option.when(days.contains(day) && n.nonEmpty)(day -> n.take(500))
+        }.toMap
 
   /** The least privileged permission mode `providerId` supports; the run needs no tools at all. */
   private def permissionMode(providerId: String): Future[Option[String]] =

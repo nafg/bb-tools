@@ -32,14 +32,14 @@ def plugin(bb: BbApi): Unit =
       ),
       "summaryModel"            -> js.Dynamic.literal(
         "type"  -> "string",
-        "label" -> "Summary model",
-        "description" -> "The model that describes each stretch of work, as provider/model from `bb billing models` (for example claude-code/haiku); empty uses bb's default model",
+        "label" -> "Notes model",
+        "description" -> "The model that writes the notes of each day's entry from its lines, as provider/model from `bb billing models` (for example claude-code/haiku); empty uses bb's default model",
         "default" -> ""
       ),
       "summaryReasoningLevel"   -> js.Dynamic.literal(
         "type"        -> "string",
-        "label"       -> "Summary reasoning level",
-        "description" -> "The reasoning level for the summary model (low is plenty); empty uses the model's default",
+        "label"       -> "Notes reasoning level",
+        "description" -> "The reasoning level for the notes model (low is plenty); empty uses the model's default",
         "default"     -> ""
       ),
       "billingIncrementMinutes" -> js.Dynamic.literal(
@@ -57,7 +57,7 @@ def plugin(bb: BbApi): Unit =
   val mappings        = Mappings(bb, changes)
   val zoho            = Zoho(bb, settings)
   val projectMappings = ProjectMappings(bb, changes)
-  val summaries       = Summaries(bb, settings, store)
+  val summaries       = Summaries(bb, settings, store, ThreadSummaries(bb))
   val service         =
     Service(bb, settings, store, recorder, mappings, projectMappings, zoho, summaries, Conversation(bb, store), changes)
 

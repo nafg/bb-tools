@@ -1,0 +1,45 @@
+package billing
+
+import bbplugin.BbApi
+import bbplugin.Dyn.str
+import threadsummariescore.ThreadSummariesRpc
+
+import scala.concurrent.{ExecutionContext, Future}
+import scala.scalajs.js
+import scala.scalajs.js.JSConverters.*
+
+/** The thread-summaries plugin, reached through bb's cross-plugin RPC. Every call fails when it cannot be reached. */
+final class ThreadSummaries(bb: BbApi)(using ExecutionContext):
+  private def call(method: String, input: js.Any): Future[js.Dynamic] =
+    bb.sdk.plugins
+      .callRpc(
+        js.Dynamic.literal(
+          "pluginId"     -> ThreadSummariesRpc.PluginId,
+          "method"       -> method,
+          "input"        -> input,
+          "outputSchema" -> js.Dynamic.literal("parse" -> js.Any.fromFunction1((v: js.Any) => v))
+        )
+      )
+      .toFuture
+
+  /** The line of each window that has one, by window key. */
+  def lines(windowKeys: Vector[String]): Future[Map[String, String]] =
+    call(ThreadSummariesRpc.StretchLines, js.Dynamic.literal("windowKeys" -> windowKeys.toJSArray))
+      .map(_.lines.asInstanceOf[js.Array[js.Dynamic]].iterator.map(l => str(l.windowKey) -> str(l.line)).toMap)
+
+  /** Writes the missing and stale lines of the windows, however long that takes; resolves to what went wrong, one
+    * message per thread.
+    */
+  def write(windowKeys: Vector[String]): Future[Vector[String]] =
+    def ended(runId: String): Future[Vector[String]] =
+      call(ThreadSummariesRpc.AwaitRun, js.Dynamic.literal("runId" -> runId)).flatMap { r =>
+        if r.done.asInstanceOf[Boolean] then
+          Future.successful(
+            r.failures.asInstanceOf[js.Array[js.Dynamic]].toVector.map(f => s"${str(f.threadId)}: ${str(f.error)}")
+          )
+        else ended(runId)
+      }
+    if windowKeys.isEmpty then Future.successful(Vector.empty)
+    else
+      call(ThreadSummariesRpc.Ensure, js.Dynamic.literal("windowKeys" -> windowKeys.toJSArray))
+        .flatMap(r => ended(str(r.runId)))
