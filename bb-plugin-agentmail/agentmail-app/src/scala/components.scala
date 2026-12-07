@@ -69,7 +69,8 @@ object DraftCard:
       to: String,
       cc: String,
       subject: String,
-      plainText: String,
+      body: String,
+      replacingCustomHtml: Boolean,
       busy: Boolean,
       error: Option[String]
   ):
@@ -77,7 +78,12 @@ object DraftCard:
       to != baseline.to.mkString(", ") ||
         cc != baseline.cc.mkString(", ") ||
         subject != baseline.subject ||
-        plainText != baseline.text
+        body != baseline.text
+
+    /** Saving an edit to the body replaces the draft's html, so html that the
+      * body can't reproduce is kept until the user chooses to replace it.
+      */
+    def bodyLocked: Boolean = baseline.hasCustomHtml && !replacingCustomHtml
 
     /** Whether `draft` is a later version than the one these fields were last
       * loaded from or saved as. False for the earlier version the panel still
@@ -92,7 +98,8 @@ object DraftCard:
       to = draft.to.mkString(", "),
       cc = draft.cc.mkString(", "),
       subject = draft.subject,
-      plainText = draft.text,
+      body = draft.text,
+      replacingCustomHtml = false,
       busy = busy,
       error = error
     )
@@ -118,7 +125,7 @@ object DraftCard:
         if state.to != base.to.mkString(", ") then changes.updateDynamic("to")(splitAddresses(state.to).toJSArray)
         if state.cc != base.cc.mkString(", ") then changes.updateDynamic("cc")(splitAddresses(state.cc).toJSArray)
         if state.subject != base.subject then changes.updateDynamic("subject")(state.subject)
-        if state.plainText != base.text then changes.updateDynamic("text")(state.plainText)
+        if state.body != base.text then changes.updateDynamic("text")(state.body)
         props.call("saveDraft", changes).toFuture.onComplete { result =>
           val update = result.fold(
             e => $.modState(_.copy(error = Some(errorMessage(e)))),
@@ -172,7 +179,7 @@ object DraftCard:
     def render(props: Props, s: State): VdomElement =
       val draft   = props.draft
       val stale   = s.dirty && s.supersededBy(draft)
-      val canSend = s.plainText.trim.nonEmpty && (draft.isReply || splitAddresses(s.to).nonEmpty)
+      val canSend = s.body.trim.nonEmpty && (draft.isReply || splitAddresses(s.to).nonEmpty)
       <.div(
         ^.className := "space-y-3 rounded-lg border border-border bg-card p-4 text-sm",
         <.div(
@@ -215,25 +222,36 @@ object DraftCard:
               )
             )
           ),
-        formattedEmailContent(draft.html, Some("Formatted preview"), "Formatted email preview")
-          .when(draft.html.nonEmpty),
-        field(if draft.html.nonEmpty then "Plain-text fallback" else "Body")(
+        field(if s.bodyLocked then "Plain-text version" else "Body (Markdown)")(
           <.textarea(
-            ^.className := (inputClass + " min-h-40 resize-y"),
+            ^.className := (inputClass + " min-h-40 resize-y read-only:opacity-60"),
             ^.rows      := 10,
-            ^.value     := s.plainText,
-            ^.onChange ==> setField((st, v) => st.copy(plainText = v))
+            ^.readOnly  := s.bodyLocked,
+            ^.value     := s.body,
+            ^.onChange ==> setField((st, v) => st.copy(body = v))
           )
         ),
+        <.div(
+          ^.className := "flex items-center justify-between gap-2 rounded-md border border-border bg-accent/50 px-3 py-2 text-xs",
+          <.span(
+            "This email's formatting was written separately from its text. If you edit the text, " +
+              "the formatting is replaced with what the text gives as Markdown."
+          ),
+          <.button(
+            ^.`type`    := "button",
+            ^.className := "shrink-0 rounded-md border border-border px-2 py-1 hover:bg-accent",
+            ^.onClick --> $.modState(_.copy(replacingCustomHtml = true)),
+            "Edit text"
+          )
+        ).when(s.bodyLocked),
+        // The saved reply's html, since the panel's draft lags behind it until the refetch.
+        formattedEmailContent(s.baseline.html, Some("Preview"), "Formatted email preview")
+          .when(s.baseline.html.nonEmpty),
         <.div(
           ^.className := "space-y-0.5 text-xs text-muted-foreground",
           <.div(^.className := "font-medium", "Attachments"),
           draft.attachments.map(name => <.div(^.key := name, ^.className := "font-mono", name): VdomNode).toVdomArray
         ).when(draft.attachments.nonEmpty),
-        <.div(
-          ^.className := "text-xs text-muted-foreground",
-          "Editing the plain-text fallback removes the formatted version from this draft."
-        ).when(draft.html.nonEmpty),
         s.error.map(message => <.div(^.className := "text-xs text-destructive", message)),
         <.div(
           ^.className := "flex items-center justify-between gap-2",

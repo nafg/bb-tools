@@ -18,6 +18,7 @@ Requires [bleep](https://bleep.build) (only for building; the built plugin is
 plain JavaScript).
 
 ```sh
+npm install            # markdown-it, which server.js imports
 npm run build          # bleep link + copy the linked JS to ./server.js
 bb plugin install .    # register this directory as a path plugin
 ```
@@ -30,12 +31,19 @@ After changing Scala sources: `npm run build && bb plugin reload agentmail`.
 
 ## Sending and review
 
-Outgoing email pauses for the user to review, edit, and approve in a form that
-replaces the thread's composer (configurable in settings). Agents send with the
-native `agentmail_send` / `agentmail_reply` tools: a native tool call has no
-shell timeout, so it simply waits while the user reviews — up to bb's one-hour
-cap on plugin interactions — and reports the outcome (including the final
-edited text) inline in the agent's turn.
+Agents can't send email. The `agentmail_send` and `agentmail_reply` tools file
+a draft, which the user reviews, edits and sends (or discards) in the thread's
+Email panel. The thread gets a message when the user sends it.
+
+A draft's body is Markdown. The email carries it twice: as written, for email
+clients that show plain text, and as HTML rendered from it. Line breaks are
+kept, and HTML in the body is escaped. The server renders the HTML on every
+save, so the panel's preview is the HTML that will be sent.
+
+A draft may also have HTML that doesn't come from its text, such as one written
+in the AgentMail console. The panel keeps that HTML, with the text read-only,
+until the user chooses to edit the text and replace it. A draft with no HTML
+goes out as plain text unless its body is edited.
 
 An agent links a draft in chat with `::agentmail{draft="DRAFT_ID"}`. The card
 shows the draft's recipients, subject and opening text, or that it was sent or
@@ -46,8 +54,8 @@ send it in place.
 ## Commands
 
 ```
-bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body TEXT [--html HTML] [--attach /abs/path]...
-bb agentmail reply --thread AGENTMAIL_THREAD_ID --body TEXT [--html HTML] [--attach /abs/path]...
+bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN [--attach /abs/path]...
+bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
 bb agentmail threads [--all]
 bb agentmail read --thread AGENTMAIL_THREAD_ID
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path

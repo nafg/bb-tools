@@ -348,9 +348,9 @@ private object Drafts:
   * agent.
   */
 private object Outbound:
-  private def draftBase(body: String, html: Option[String], attachments: js.Array[js.Any]): js.Dynamic =
-    val payload = js.Dynamic.literal("text" -> body)
-    html.foreach(h => payload.updateDynamic("html")(h))
+  private def draftBase(body: String, attachments: js.Array[js.Any]): js.Dynamic =
+    val payload = js.Dynamic.literal()
+    EmailBody.set(payload, body)
     if attachments.nonEmpty then payload.updateDynamic("attachments")(attachments)
     payload
 
@@ -371,7 +371,6 @@ private object Outbound:
       cc: List[String],
       subject: String,
       body: String,
-      html: Option[String],
       attach: List[String],
       ctx: js.Dynamic
   )(using ExecutionContext): Future[Either[String, String]] =
@@ -381,7 +380,7 @@ private object Outbound:
         client      <- clientFromSettings(settings)
         hostId      <- invokingHostId(bb, ctx)
         attachments <- readAttachments(bb, hostId, attach)
-        payload = draftBase(body, html, attachments)
+        payload = draftBase(body, attachments)
         _       = payload.updateDynamic("to")(to.toJSArray)
         _       = if cc.nonEmpty then payload.updateDynamic("cc")(cc.toJSArray)
         _       = if subject.nonEmpty then payload.updateDynamic("subject")(subject)
@@ -401,7 +400,6 @@ private object Outbound:
       db: SqliteDb,
       emailThreadId: String,
       body: String,
-      html: Option[String],
       attach: List[String],
       ctx: js.Dynamic
   )(using ExecutionContext): Future[Either[String, String]] =
@@ -416,7 +414,7 @@ private object Outbound:
             client      <- clientFromSettings(settings)
             hostId      <- invokingHostId(bb, ctx)
             attachments <- readAttachments(bb, hostId, attach)
-            payload = draftBase(body, html, attachments)
+            payload = draftBase(body, attachments)
             _       = payload.updateDynamic("in_reply_to")(lastMessageId)
             _       = payload.updateDynamic("reply_all")(true)
             draft <- client.createDraft(payload)
@@ -429,9 +427,7 @@ private object Outbound:
             }
             Right(filedReport(draftId, bbThread.isDefined))
 
-  /** Revises a pending draft in place. `body` invalidates a previously supplied
-    * HTML alternative unless a fresh `html` comes with it; `attach` adds files.
-    */
+  /** Revises a pending draft in place; `attach` adds files. */
   def update(
       bb: BbApi,
       settings: BbSettingsHandle,
@@ -441,7 +437,6 @@ private object Outbound:
       cc: List[String],
       subject: Option[String],
       body: Option[String],
-      html: Option[String],
       attach: List[String],
       ctx: js.Dynamic
   )(using ExecutionContext): Future[Either[String, String]] =
@@ -456,12 +451,8 @@ private object Outbound:
           _       = if to.nonEmpty then payload.updateDynamic("to")(to.toJSArray)
           _       = if cc.nonEmpty then payload.updateDynamic("cc")(cc.toJSArray)
           _       = subject.foreach(s => payload.updateDynamic("subject")(s))
-          _       = body.foreach(b => payload.updateDynamic("text")(b))
-          _       = html match
-            case Some(h)               => payload.updateDynamic("html")(h)
-            case None if body.nonEmpty => payload.updateDynamic("html")(null)
-            case None                  => ()
-          _ = if attachments.nonEmpty then payload.updateDynamic("add_attachments")(attachments)
+          _       = body.foreach(EmailBody.set(payload, _))
+          _       = if attachments.nonEmpty then payload.updateDynamic("add_attachments")(attachments)
           _ <- client.updateDraft(draftId, payload)
         yield
           publishDraftChanged(bb, str(row.bb_thread_id), draftId)
@@ -502,17 +493,17 @@ object Cli:
           js.Dynamic.literal(
             "name"    -> "send",
             "summary" -> "File a new-email draft for the user to review and send (nothing is sent directly)",
-            "usage"   -> "bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body TEXT [--html HTML] [--attach /abs/path]..."
+            "usage"   -> "bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN [--attach /abs/path]..."
           ),
           js.Dynamic.literal(
             "name"    -> "reply",
             "summary" -> "File a reply-all draft within an existing email thread",
-            "usage"   -> "bb agentmail reply --thread AGENTMAIL_THREAD_ID --body TEXT [--html HTML] [--attach /abs/path]..."
+            "usage"   -> "bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]..."
           ),
           js.Dynamic.literal(
             "name"    -> "update-draft",
             "summary" -> "Revise a pending draft in place",
-            "usage"   -> "bb agentmail update-draft --draft DRAFT_ID [--to ...] [--cc ...] [--subject S] [--body TEXT] [--html HTML] [--attach /abs/path]..."
+            "usage"   -> "bb agentmail update-draft --draft DRAFT_ID [--to ...] [--cc ...] [--subject S] [--body MARKDOWN] [--attach /abs/path]..."
           ),
           js.Dynamic.literal(
             "name"    -> "drafts",
@@ -601,7 +592,6 @@ object Cli:
           cc = flags.getOrElse("cc", Nil),
           subject = flags.getOrElse("subject", Nil).mkString(" "),
           body = flags.getOrElse("body", Nil).mkString("\n"),
-          html = flags.get("html").map(_.mkString("\n")),
           attach = flags.getOrElse("attach", Nil),
           ctx = ctx
         )
@@ -626,7 +616,6 @@ object Cli:
             db,
             threadId,
             body = flags.getOrElse("body", Nil).mkString("\n"),
-            html = flags.get("html").map(_.mkString("\n")),
             attach = flags.getOrElse("attach", Nil),
             ctx = ctx
           )
@@ -653,7 +642,6 @@ object Cli:
             cc = flags.getOrElse("cc", Nil),
             subject = flags.get("subject").map(_.mkString(" ")),
             body = flags.get("body").map(_.mkString("\n")),
-            html = flags.get("html").map(_.mkString("\n")),
             attach = flags.getOrElse("attach", Nil),
             ctx = ctx
           )
@@ -777,6 +765,10 @@ object Tools:
   private val AttachmentsDescription =
     "Absolute paths of files to attach, on the machine this thread's environment runs on"
 
+  private val BodyDescription =
+    "Markdown: recipients see it formatted (headings, bold, lists, links, tables), or as written if their " +
+      "email client shows plain text. Every line break is kept, so don't wrap lines. HTML is not supported."
+
   private def textError(message: String): js.Any =
     js.Dynamic.literal(
       "content" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> message)),
@@ -817,8 +809,7 @@ object Tools:
             "to"          -> stringArraySchema("Recipient email addresses"),
             "cc"          -> stringArraySchema("Cc email addresses"),
             "subject"     -> stringSchema("Subject line"),
-            "body"        -> stringSchema("Plain-text body"),
-            "html"        -> stringSchema("Optional HTML alternative body"),
+            "body"        -> stringSchema(BodyDescription),
             "attachments" -> stringArraySchema(AttachmentsDescription)
           ),
           "required"             -> js.Array("to", "body"),
@@ -848,8 +839,7 @@ object Tools:
           "type" -> "object",
           "properties" -> js.Dynamic.literal(
             "thread"      -> stringSchema("AgentMail thread id (from `bb agentmail threads` or a delivered reply)"),
-            "body"        -> stringSchema("Plain-text body"),
-            "html"        -> stringSchema("Optional HTML alternative body"),
+            "body"        -> stringSchema(BodyDescription),
             "attachments" -> stringArraySchema(AttachmentsDescription)
           ),
           "required"             -> js.Array("thread", "body"),
@@ -865,9 +855,8 @@ object Tools:
         "name" -> "agentmail_update_draft",
         "description" ->
           ("Revise a pending email draft in place (e.g. after the user asks for changes). Only the " +
-            "supplied fields change; a new body replaces any earlier HTML alternative unless fresh html " +
-            "is supplied too; attachments are added, not replaced. The draft stays pending until the " +
-            "user sends it from the Email panel."),
+            "supplied fields change; attachments are added, not replaced. The draft stays pending until " +
+            "the user sends it from the Email panel."),
         "presentation" -> js.Dynamic.literal(
           "label" -> js.Dynamic.literal(
             "pending"   -> "Updating email draft",
@@ -881,8 +870,7 @@ object Tools:
             "to"          -> stringArraySchema("Replacement recipient addresses"),
             "cc"          -> stringArraySchema("Replacement Cc addresses"),
             "subject"     -> stringSchema("Replacement subject line"),
-            "body"        -> stringSchema("Replacement plain-text body"),
-            "html"        -> stringSchema("Replacement HTML alternative body"),
+            "body"        -> stringSchema("Replacement body. " + BodyDescription),
             "attachments" -> stringArraySchema(AttachmentsDescription + " (added to the draft)")
           ),
           "required"             -> js.Array("draft"),
@@ -998,7 +986,6 @@ object Tools:
           cc = strArray(input.cc),
           subject = str(input.subject),
           body = body,
-          html = optionalStr(input.html),
           attach = strArray(input.attachments),
           ctx = toolCtx
         )
@@ -1024,7 +1011,6 @@ object Tools:
           db,
           emailThreadId,
           body = body,
-          html = optionalStr(input.html),
           attach = strArray(input.attachments),
           ctx = toolCtx
         )
@@ -1051,7 +1037,6 @@ object Tools:
           cc = strArray(input.cc),
           subject = optionalStr(input.subject),
           body = optionalStr(input.body),
-          html = optionalStr(input.html),
           attach = strArray(input.attachments),
           ctx = toolCtx
         )
@@ -1099,19 +1084,19 @@ object Rpc:
     val attachments = d.attachments
       .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
       .fold(js.Array[String]())(_.map(a => str(a.filename)))
+    val text = str(d.text)
+    val html = str(d.html)
     js.Dynamic.literal(
-      "draftId"     -> str(d.draft_id),
-      "to"          -> strArray(d.to).toJSArray,
-      "cc"          -> strArray(d.cc).toJSArray,
-      "subject"     -> str(d.subject),
-      "text"        -> str(d.text),
-      // Compatibility for an already-open panel from before the field was
-      // disambiguated as text/html. New panel code reads `text`.
-      "body"        -> str(d.text),
-      "html"        -> str(d.html),
-      "isReply"     -> str(d.in_reply_to).nonEmpty,
-      "updatedAt"   -> str(d.updated_at),
-      "attachments" -> attachments
+      "draftId"       -> str(d.draft_id),
+      "to"            -> strArray(d.to).toJSArray,
+      "cc"            -> strArray(d.cc).toJSArray,
+      "subject"       -> str(d.subject),
+      "text"          -> text,
+      "html"          -> html,
+      "hasCustomHtml" -> (html.nonEmpty && html != EmailBody.html(text)),
+      "isReply"       -> str(d.in_reply_to).nonEmpty,
+      "updatedAt"     -> str(d.updated_at),
+      "attachments"   -> attachments
     )
 
   private val PreviewLength = 200
@@ -1305,14 +1290,7 @@ object Rpc:
           input.to.asInstanceOf[js.UndefOr[js.Array[String]]].foreach(v => payload.updateDynamic("to")(v))
           input.cc.asInstanceOf[js.UndefOr[js.Array[String]]].foreach(v => payload.updateDynamic("cc")(v))
           input.subject.asInstanceOf[js.UndefOr[String]].foreach(v => payload.updateDynamic("subject")(v))
-          def updateText(v: String): Unit =
-            payload.updateDynamic("text")(v)
-            // The panel edits plain text only, so an edited fallback invalidates
-            // a previously composed HTML alternative.
-            payload.updateDynamic("html")(null)
-          val text = input.text.asInstanceOf[js.UndefOr[String]]
-          if text.isDefined then text.foreach(updateText)
-          else input.body.asInstanceOf[js.UndefOr[String]].foreach(updateText)
+          input.text.asInstanceOf[js.UndefOr[String]].foreach(EmailBody.set(payload, _))
           client.updateDraft(draftId, payload).map { d =>
             publishDraftChanged(bb, str(row.bb_thread_id), draftId)
             draftSummary(d)
