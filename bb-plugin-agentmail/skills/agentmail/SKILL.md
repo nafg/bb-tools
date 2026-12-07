@@ -22,19 +22,23 @@ tell the user an email was sent unless you received the message in this thread
 saying the user sent it.
 
 - `agentmail_send` — file a new-email draft: `to` (required list) and `body`
-  (required plain text), plus optional `cc`, `subject`, `html`, and
-  `attachments` (absolute paths on the machine this thread's environment runs
-  on). Returns immediately with the draft id.
+  (required), plus optional `cc`, `subject`, and `attachments` (absolute paths
+  on the machine this thread's environment runs on). Returns immediately with
+  the draft id.
 - `agentmail_reply` — file a reply-all draft within an existing email thread:
-  `thread` (the AgentMail thread id) and `body`, plus optional `html` and
+  `thread` (the AgentMail thread id) and `body`, plus optional
   `attachments`. It replies to the thread's latest message and is addressed
   to that message's sender and all its To and Cc recipients, except this
   inbox; subject and threading follow that message too. To leave someone
   out, replace the draft's `to`/`cc` with `agentmail_update_draft`.
 - `agentmail_update_draft` — revise a pending draft when the user asks for
-  changes: `draft` (the id) plus any of `to`, `cc`, `subject`, `body`, `html`,
-  `attachments` (attachments are added, not replaced). A new `body` replaces
-  any earlier HTML alternative unless fresh `html` comes with it.
+  changes: `draft` (the id) plus any of `to`, `cc`, `subject`, `body`,
+  `attachments` (attachments are added, not replaced).
+
+`body` is Markdown. Recipients see it formatted (headings, bold, lists, links,
+tables), or as written if their email client shows plain text, so use only
+formatting that also reads well unformatted. Every line break is kept, so write
+each paragraph as one line. HTML is not supported; it shows up as typed.
 
 The user can also edit the draft directly in the panel (autosaved), so a
 draft's current content may differ from what you filed.
@@ -93,9 +97,9 @@ If this session predates that, the CLI equivalents behave identically but run
 under your shell tool:
 
 ```
-bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body TEXT [--html HTML] [--attach /abs/path]...
-bb agentmail reply --thread AGENTMAIL_THREAD_ID --body TEXT [--html HTML] [--attach /abs/path]...
-bb agentmail update-draft --draft DRAFT_ID [--subject S] [--body TEXT] ...
+bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN [--attach /abs/path]...
+bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
+bb agentmail update-draft --draft DRAFT_ID [--subject S] [--body MARKDOWN] ...
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 ```

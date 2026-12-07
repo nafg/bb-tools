@@ -15,8 +15,10 @@ trait DraftSummary extends js.Object:
   val to: js.Array[String]
   val cc: js.Array[String]
   val subject: String
-  val text: String
-  val html: String
+  val text: String // Markdown
+  val html: String // empty for a draft with no formatted version
+  /** The html was written separately, not rendered from `text`. */
+  val hasCustomHtml: Boolean
   val isReply: Boolean
   val updatedAt: String
   val attachments: js.Array[String]
