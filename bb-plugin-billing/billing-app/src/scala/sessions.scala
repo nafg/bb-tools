@@ -14,15 +14,22 @@ import scala.scalajs.js
   * stretch showing its state and what was said or done in it.
   */
 object SessionsView:
-  /** `at` opens the session holding that instant; none opens the oldest with time to bill. */
-  final case class Props(call: RpcCall, openThread: String => Callback, event: RealtimeEventJs | Null, at: Option[Long])
+  /** `at` opens the session holding that instant; none opens the oldest with time to bill. `goTo` changes the page's
+    * address, given as the page's sub-path.
+    */
+  final case class Props(
+    call: RpcCall,
+    openThread: String => Callback,
+    event: RealtimeEventJs | Null,
+    at: Option[Long],
+    goTo: String => Callback)
   /** `draft` is the set of ticked stretch keys; `plans` the server's pricing of the ticked stretches per billing root;
     * `shared` the session's shared stretches, decided or not, by billing root, read whatever is ticked (None until
     * read).
     */
   final case class State(
     screen: Option[SessionScreenJs],
-    loading: Boolean,
+    reading: Reading,
     error: Option[String],
     draft: Set[String],
     plans: Map[String, PlanJs],
@@ -48,8 +55,6 @@ object SessionsView:
     projects: Option[Vector[ProjectInfo]],
     /** The keys being left out or put back, until the screen that shows the change arrives. */
     leaving: Set[String],
-    /** A reload was asked for while one was under way: one more follows it, with whatever changed meanwhile. */
-    reloadAgain: Boolean,
     /** Columns folded or unfolded by hand, by the id of the column's first thread; true is folded. Any other column
       * is folded when it has nothing left to review.
       */
@@ -59,7 +64,32 @@ object SessionsView:
     /** The last send or settle made here, as the server recorded it, until dismissed. */
     sent: Option[SubmissionRecord],
     /** Entry notes being edited and not saved yet, by billing root and day. */
-    notes: Map[(String, String), String])
+    notes: Map[(String, String), String]):
+    def loading: Boolean = reading != Reading.Idle
+
+  /** Which session screen to read. */
+  enum Read:
+    /** The open session again, to show a change. */
+    case Again
+
+    /** The session holding `at`; none: the oldest with time to bill. */
+    case At(at: Option[Long])
+
+  /** Whether the session screen is being read. Only one read runs at a time, and the screen shows only the reply to
+    * the last read asked for.
+    */
+  enum Reading:
+    case Idle
+
+    /** A read is under way. `next` is the read asked for since it began: its reply is dropped and `next` runs. */
+    case Running(next: Option[Read])
+
+    /** This state once `read` is asked for while it runs. Opening a session wins over reading the open one again. */
+    def ask(read: Read): Reading =
+      this match
+        case Idle                                              => Running(None)
+        case Running(Some(_: Read.At)) if read == Read.Again => this
+        case Running(_)                                        => Running(Some(read))
 
   /** A decision panel asked for at a point of the window, for the shared stretches with these keys. */
   final case class Deciding(keys: Vector[String], x: Double, y: Double)
@@ -233,21 +263,36 @@ object SessionsView:
       case _                                                    => false
 
   final class Backend($ : BackendScope[Props, State]):
-    def load(at: Option[Long]): Callback =
-      $.props.flatMap { p =>
-        $.modState(_.copy(loading = true, error = None)) >>
+    /** Reads `read` now, or, while another read runs, once it ends and in place of its reply. */
+    def read(read: Read): Callback =
+      $.state.flatMap(s => $.modState(_.copy(reading = s.reading.ask(read))) >> start(read).when_(!s.loading))
+
+    private def start(read: Read): Callback =
+      $.props.zip($.state).flatMap { (p, s) =>
+        val at = read match
+          case Read.At(at) => at
+          case Read.Again  => s.screen.filter(_.current >= 0).map(sc => sc.sessions(sc.current).start.toLong)
+        $.modState(_.copy(error = None)) >>
           Callback.future(
             rpc(p.call, BillingRpc.SessionScreen(at))
-              .map(r => arrive(r) >> reloadIfAsked)
-              .recover { case e =>
-                $.modState(_.copy(loading = false, leaving = Set.empty, error = Some(errorMessage(e)))) >> reloadIfAsked
-              }
+              .map(Right(_))
+              .recover { case e => Left(errorMessage(e)) }
+              .map(ended)
           )
       }
 
-    /** The reload asked for while the last one was under way. */
-    private def reloadIfAsked: Callback =
-      $.state.flatMap(s => if s.reloadAgain then $.modState(_.copy(reloadAgain = false)) >> reloadCurrent else Callback.empty)
+    /** A read ended: its reply shows, unless another read was asked for meanwhile, which runs instead. */
+    private def ended(reply: Either[String, SessionScreenJs]): Callback =
+      $.state.flatMap(_.reading match
+        case Reading.Running(Some(next)) => $.modState(_.copy(reading = Reading.Running(None))) >> start(next)
+        case _                           =>
+          reply.fold(e => $.modState(_.copy(reading = Reading.Idle, leaving = Set.empty, error = Some(e))), arrive))
+
+    /** Opens the session holding `at` (none: the oldest with time to bill) by putting it in the page's address, so
+      * reloading the page opens the same session.
+      */
+    def open(at: Option[Long]): Callback =
+      $.props.flatMap(p => if p.at == at then read(Read.At(at)) else p.goTo(at.fold("sessions")(a => s"sessions/$a")))
 
     /** What the open session shows comes from: its threads, and the Zoho projects they bill to. */
     private def screenInputs(screen: SessionScreenJs): Inputs =
@@ -271,7 +316,7 @@ object SessionsView:
           st.copy(
             screen = Some(r),
             shared = if sameSession then st.shared else None,
-            loading = false,
+            reading = Reading.Idle,
             leaving = Set.empty,
             writing = writing,
             written = if writing.isEmpty then 0 else st.written,
@@ -506,12 +551,8 @@ object SessionsView:
         s.screen.filter(_.current >= 0).foreach(sc => savedDrafts(sc.sessions(sc.current).start) = s.draft)
       )
 
-    /** Reads the open session again; asked while a read is under way, once more after it, never two at once. */
-    def reloadCurrent: Callback =
-      $.state.flatMap(s =>
-        if s.loading then $.modState(_.copy(reloadAgain = true))
-        else load(s.screen.filter(_.current >= 0).map(sc => sc.sessions(sc.current).start.toLong))
-      )
+    /** Reads the open session again, to show a change. */
+    def reloadCurrent: Callback = read(Read.Again)
 
     /** Each stretch's decision, in the ledger of `root`. */
     private def decideEach(root: String, decisions: Vector[(BlockKey, Allocation)]): Callback =
@@ -1418,7 +1459,7 @@ object SessionsView:
           else
             val ref        = screen.sessions(screen.current)
             val th         = threadsOf(screen)
-            def go(i: Int) = load(Some(screen.sessions(i).start.toLong))
+            def go(i: Int) = open(Some(screen.sessions(i).start.toLong))
             <.div(
               ^.className := "space-y-3",
               <.div(
@@ -1430,7 +1471,7 @@ object SessionsView:
                     ^.`type`    := "button",
                     ^.className := buttonClass,
                     ^.disabled  := s.loading,
-                    ^.onClick --> load(None),
+                    ^.onClick --> open(None),
                     "Oldest with time to bill"
                   )
                 ),
@@ -1523,14 +1564,16 @@ object SessionsView:
 
   val Component = ScalaComponent
     .builder[Props]("SessionsView")
-    .initialState(State(None, loading = false, error = None, Set.empty, Map.empty, shared = None, busy = false, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, saving = None, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, reloadAgain = false, folding = Map.empty, deciding = None, sent = None, notes = Map.empty))
+    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, Map.empty, shared = None, busy = false, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, saving = None, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None, sent = None, notes = Map.empty))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(x => x.backend.load(x.props.at) >> x.backend.startClock)
+    .componentDidMount(x => x.backend.read(Read.At(x.props.at)) >> x.backend.startClock)
     .componentDidUpdate(x =>
-      x.backend.trackBusy >> (arrived(x.prevProps.event, x.currentProps.event) match
-        case Some(event) => x.backend.onEvent(event)
-        case None        => Callback.empty)
+      x.backend.trackBusy >>
+        x.backend.read(Read.At(x.currentProps.at)).when_(x.prevProps.at != x.currentProps.at) >>
+        (arrived(x.prevProps.event, x.currentProps.event) match
+          case Some(event) => x.backend.onEvent(event)
+          case None        => Callback.empty)
     )
     .componentWillUnmount(_.backend.stopClock)
     .build

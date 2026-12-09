@@ -960,7 +960,7 @@ object ReviewPage:
           case "sessions"    =>
             // `sessions/<epoch ms>` opens the session holding that instant.
             val at = sub.stripPrefix("sessions").stripPrefix("/").toLongOption
-            SessionsView.Component.withKey(sub)(SessionsView.Props(props.call, openThread, props.event, at))
+            SessionsView.Component(SessionsView.Props(props.call, openThread, props.event, at, goTo))
           case "projects"    => ProjectsView.Component(ProjectsView.Props(props.call))
           case "submissions" =>
             SubmissionsView.Component(SubmissionsView.Props(props.call, openThread, props.event))
