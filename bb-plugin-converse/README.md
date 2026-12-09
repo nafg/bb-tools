@@ -107,6 +107,18 @@ to the agent: that is the same voice. It also runs only on finished
 recordings, so the live transcript shown while speech is captured still
 includes other voices.
 
+## Recordings kept for diagnosis
+
+Every recording is kept for 7 days in the `utterances` table of the plugin's
+database (`~/.bb/plugins/converse/data.db`), with its transcript and what
+decided where it begins and ends: `speech_start_at`, when the detector first
+took a frame for speech; `speech_end_at`, the last frame it took for speech;
+and `judged_frames`, the detector's speech probability and loudness (RMS) for
+every 32 ms frame it judged, from the second of audio kept before speech
+began to the frame that ended the recording, each with when it was judged in
+milliseconds from `speech_start_at`. The audio begins 1 s before
+`speech_start_at`, so its frames can be judged again offline and compared.
+
 ## v1 behavior and limits
 
 - One voice session per bb server; starting a session elsewhere (another

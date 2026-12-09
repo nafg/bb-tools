@@ -284,7 +284,9 @@ private final case class ReceivedRecording(
     detector: Option[DetectorEvidence],
     notes: List[String],
     speechStartAt: Option[Double],
-    speechEndAt: Option[Double]
+    speechEndAt: Option[Double],
+    // As JSON; see the judged_frames column.
+    judgedFrames: Option[String]
 )
 
 /** The transcriber called the request itself malformed (400, 413, 415 or
@@ -462,7 +464,11 @@ def plugin(bb: BbApi): Unit =
       "ALTER TABLE utterances ADD COLUMN say_again INTEGER",
       "ALTER TABLE utterances ADD COLUMN speaker_check TEXT",
       "ALTER TABLE utterances ADD COLUMN speaker_detail TEXT",
-      "ALTER TABLE utterances ADD COLUMN speaker_windows TEXT"
+      "ALTER TABLE utterances ADD COLUMN speaker_windows TEXT",
+      // JSON: the browser detector's speechProbability, rms and judgedAtMs
+      // (relative to speech_start_at) for each frame it judged, from the
+      // recording's pre-roll to its end.
+      "ALTER TABLE utterances ADD COLUMN judged_frames TEXT"
     )
   )
   val awaitingReplies = AwaitingReplies(db)
@@ -484,7 +490,7 @@ def plugin(bb: BbApi): Unit =
       .prepare(
         "INSERT INTO utterances (id, at, session_id, thread_id, project_id, mime_type, audio, text, detector_frames, " +
           "detector_speech_frames, detector_peak_speech_probability, detector_peak_rms, notes, status, " +
-          "speech_start_at, speech_end_at) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)"
+          "speech_start_at, speech_end_at, judged_frames) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       )
       .run(
         r.id,
@@ -501,7 +507,8 @@ def plugin(bb: BbApi): Unit =
         js.JSON.stringify(r.notes.toJSArray),
         RecordingStatus.Received.code,
         r.speechStartAt.map(t => t: js.Any).orNull,
-        r.speechEndAt.map(t => t: js.Any).orNull
+        r.speechEndAt.map(t => t: js.Any).orNull,
+        r.judgedFrames.orNull
       )
     val _ = db
       .prepare(
@@ -2401,7 +2408,9 @@ def plugin(bb: BbApi): Unit =
                 },
                 notes = notesForThread,
                 speechStartAt = input.speechStartAt.asInstanceOf[js.UndefOr[Double]].toOption,
-                speechEndAt = input.speechEndAt.asInstanceOf[js.UndefOr[Double]].toOption
+                speechEndAt = input.speechEndAt.asInstanceOf[js.UndefOr[Double]].toOption,
+                judgedFrames =
+                  input.judgedFrames.asInstanceOf[js.UndefOr[js.Any]].toOption.filter(_ != null).map(js.JSON.stringify(_))
               )
             )
             recordSpeechSpan(recordingId)
