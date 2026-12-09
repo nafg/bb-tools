@@ -1363,7 +1363,11 @@ final class Service(
           // A failure after some entries reached Zoho: those are in Zoho and recorded here, so the submission stands with
           // its spans (sending again would bill them twice) and the error names the days that did not go.
           val sent = store.entriesOf(id)
-          if sent.isEmpty then Future.failed(e)
+          if sent.isEmpty then
+            // Nothing reached Zoho: the submission recorded before the first entry was asked for goes, or its stretches
+            // would count as billed with nothing billed for them.
+            store.deleteSubmission(id)
+            Future.failed(e)
           else
             val _       = finish(sent)
             val missing = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
@@ -1383,16 +1387,26 @@ final class Service(
       case None    => Future.successful(Left(s"no submission $submissionId"))
       case Some(s) =>
         val entries   = store.entriesOf(s.id)
+        // One at a time, each forgotten here once Zoho has deleted it: a failure part way leaves the submission with
+        // exactly the entries still in Zoho, and undoing it again deletes only those.
         val deletions =
-          if entries.isEmpty then Future.successful(0)
+          if entries.isEmpty then Future.unit
           else
             zoho.clientOrFail().flatMap(client =>
-              Future.traverse(entries)(e => client.deleteTimeEntry(e.timeEntryId)).map(_.size)
+              entries.foldLeft(Future.unit)((done, e) =>
+                done.flatMap(_ => client.deleteTimeEntry(e.timeEntryId).map(_ => store.deleteEntry(s.id, e.day)))
+              )
             )
-        deletions.map { n =>
+        deletions.map { _ =>
           store.deleteSubmission(s.id)
           changes(Change.Submitted(s.spans.map(_.threadId).toSet + s.rootThreadId))
-          Right(n)
+          Right(entries.size)
+        }.recover { case e =>
+          val left = store.entriesOf(s.id)
+          Left(
+            s"Deleted ${entries.size - left.size} of ${entries.size} Zoho entries, then failed: ${errorMessage(e)}. " +
+              s"Submission $submissionId still stands for ${left.map(_.day).mkString(", ")}; undo it again to delete those."
+          )
         }
 
   def submissions(threadId: Option[String]): Future[Vector[SubmissionRecord]] = records(store.submissionsOf(threadId))

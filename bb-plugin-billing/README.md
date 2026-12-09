@@ -76,7 +76,9 @@ and creates one Zoho time entry per calendar day the stretches fall on.
 "Settle without billing" records the draft as a submission without entries. Time billed under a subthread is never billed again under its
 parent, because each stretch belongs to one thread. Any submission can be
 undone, in any order: its Zoho entries are deleted and its stretches are
-unbilled again; nothing else changes.
+unbilled again; nothing else changes. An undo that fails part way keeps the
+submission with the entries still in Zoho; undoing it again deletes those.
+A send that fails before any entry reaches Zoho records nothing.
 
 Requests that change what is billed (sends, undos, shared-time decisions,
 left-out stretches, where a thread bills) run one at a time, whether they come

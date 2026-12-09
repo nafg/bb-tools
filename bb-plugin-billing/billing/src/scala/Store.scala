@@ -166,6 +166,9 @@ final class Store(db: SqliteDb):
       )
       .run(submissionId, e.day, e.timeEntryId, e.minutes.toDouble, e.notes)
 
+  def deleteEntry(submissionId: String, day: String): Unit =
+    val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ? AND day = ?").run(submissionId, day)
+
   def deleteSubmission(id: String): Unit =
     val _ = db.prepare("DELETE FROM submission_spans WHERE submission_id = ?").run(id)
     val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ?").run(id)
