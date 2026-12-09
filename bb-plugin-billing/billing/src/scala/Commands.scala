@@ -108,7 +108,7 @@ final class Commands(
         Future.successful(service.setNotes(threadId, day.iso, notes))
       case BillingRpc.Decide(threadId, subthreads, key, a)       =>
         service.decide(key, a, threadId, subthreads).flatMap(orFail)
-      case BillingRpc.Undecide(key)                              => Future.successful(service.undecide(key))
+      case BillingRpc.Undecide(key)                              => orFail(service.undecide(key))
       case BillingRpc.SettleAll(threadId, subthreads, within)    =>
         service.decideSoleBillable(threadId, subthreads, within).flatMap(orFail)
       case BillingRpc.Submit(threadId, subthreads, pick, billed) =>

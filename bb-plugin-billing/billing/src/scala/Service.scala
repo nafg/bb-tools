@@ -1187,18 +1187,32 @@ final class Service(
       l.blocks.map(_._1).find(_.key == key) match
         case None        => Left("that stretch is not part of this thread's ledger; reload")
         case Some(block) =>
-          Allocation.validate(allocation, block).map { valid =>
+          for
+            _     <- changeable(key)
+            valid <- Allocation.validate(allocation, block)
+          yield
             // Pieces decided before the stretch was cut whole are replaced by the decision on the whole.
             Decisions.piecesOf(key, store.decisions().keys).foreach(store.deleteDecision)
             store.saveDecision(key, valid)
             changes(Change.Decided(key))
-          }
     })
 
   /** Takes back the stretch's decision, made on it or on pieces of it (see [[Decisions.resolve]]). */
-  def undecide(key: BlockKey): Unit =
-    (key +: Decisions.piecesOf(key, store.decisions().keys)).foreach(store.deleteDecision)
-    changes(Change.Decided(key))
+  def undecide(key: BlockKey): Either[String, Unit] =
+    changeable(key).map { _ =>
+      (key +: Decisions.piecesOf(key, store.decisions().keys)).foreach(store.deleteDecision)
+      changes(Change.Decided(key))
+    }
+
+  /** Refuses to change the decision on a shared stretch that a submission covers time in (see [[Decisions.coveredIn]]). */
+  private def changeable(key: BlockKey): Either[String, Unit] =
+    val covered = Decisions.coveredIn(key, store.coverage())
+    Either.cond(
+      covered.isEmpty,
+      (),
+      s"time in that shared stretch was already sent or settled for ${covered.toVector.sorted.mkString(", ")}; " +
+        "undo that submission first to change who gets it"
+    )
 
   /** The shared stretches of the ledger reaching into `period`, decided or not. */
   private def sharedWithin(l: LedgerResult, period: Option[Period]): Vector[(OverlapBlock, Option[Allocation])] =
@@ -1236,6 +1250,7 @@ final class Service(
   def decideSoleBillable(root: String, subthreads: Boolean, within: Option[Period]): Future[Either[String, Int]] =
     ledger(root, subthreads).map(_.map { l =>
       val decisions = Submissions.soleBillableDecisions(undecidedWithin(l, within), l.billability)
+        .filter(d => changeable(d.key).isRight)
       decisions.foreach { d =>
         Decisions.piecesOf(d.key, store.decisions().keys).foreach(store.deleteDecision)
         store.saveDecision(d.key, d.allocation)

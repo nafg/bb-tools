@@ -94,6 +94,12 @@ object Decisions:
       }.map(b.key -> _)
     }.toMap
 
+  /** The threads of the shared stretch `key` whose time in it a submission covers. Its decision cannot change while
+    * any is: the submission was made under it, so changing it could bill the same minutes to another thread too.
+    */
+  def coveredIn(key: BlockKey, coverage: Coverage): Set[String] =
+    key.threadIds.filter(t => coverage.uncovered(t, key.start, key.end) != Vector((key.start, key.end)))
+
   /** The stored keys other than `key` that lie inside it, with its threads: what a decision on it replaces. */
   def piecesOf(key: BlockKey, stored: Iterable[BlockKey]): Vector[BlockKey] =
     stored.iterator.filter(k =>

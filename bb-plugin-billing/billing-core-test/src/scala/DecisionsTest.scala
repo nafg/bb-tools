@@ -27,6 +27,13 @@ class DecisionsTest extends munit.FunSuite:
     val other = Map(BlockKey(Day, at(0), at(10), Set("a", "c")) -> Allocation.WholeTo("a"))
     assertEquals(Decisions.resolve(Seq(block(0, 10)), other), Map.empty)
 
+  test("a shared stretch is held by the threads whose time in it a submission covers, and only those"):
+    val coverage = Coverage.of(Seq(Span("a", at(8), at(20)), Span("b", at(20), at(30))))
+    assertEquals(Decisions.coveredIn(key(0, 10), coverage), Set("a"))
+    assertEquals(Decisions.coveredIn(key(10, 20), coverage), Set("a"))
+    assertEquals(Decisions.coveredIn(key(20, 25), coverage), Set("b"))
+    assertEquals(Decisions.coveredIn(key(30, 40), coverage), Set.empty[String])
+
   test("the pieces of a key are the stored keys inside it with its threads"):
     val stored = Seq(key(0, 4), key(4, 10), key(10, 12), BlockKey(Day, at(0), at(4), Set("a")), key(0, 10))
     assertEquals(Decisions.piecesOf(key(0, 10), stored).toSet, Set(key(0, 4), key(4, 10)))
