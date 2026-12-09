@@ -24,6 +24,7 @@ private final case class PendingUpload(
     route: UtteranceRoute,
     blob: js.Dynamic,
     evidence: js.Dynamic,
+    judgedFrames: js.Dynamic,
     interrupted: Option[ReplyInterruption.SpeakingReply],
     // Wall-clock bounds of the speech itself: when capture began, and the
     // last frame the detector took for speech.
@@ -88,6 +89,10 @@ final class Controller(
   private var microphoneFramesLastSecond: Int    = 0
   private var microphonePeakLastSecond: Double   = 0.0
   private var currentSpeechProbability: Double = 0.0
+  // Sent with each recording, so how the detector judged it can be compared
+  // with the audio itself.
+  private val PreRollFrames = math.ceil(PreRollMs / 1000 / SpeechDetector.FrameSeconds).toInt
+  private var frameLog      = DetectorFrameLog(PreRollFrames)
 
   // Recording
   private var previewRecorder: MediaRecorder      = null
@@ -625,6 +630,7 @@ final class Controller(
         connectDelayToDestination = (delay, destination) => { val _ = delay.connect(destination) },
         streamFromDestination = _.stream
       )
+      frameLog = DetectorFrameLog(PreRollFrames)
       mimeType = List("audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus")
         .find(MediaRecorderStatic.isTypeSupported)
         .getOrElse("")
@@ -720,6 +726,7 @@ final class Controller(
 
   private def handleSpeechFrame(frame: SpeechDetectorFrame): Unit =
     currentSpeechProbability = frame.speechProbability
+    frameLog.record(JudgedFrame(frame.speechProbability, frame.rms, js.Date.now()))
     if captureActive && frame.speechProbability >= speechProbabilityThreshold then lastVoicedAt = js.Date.now()
     frameCount += 1
     framesThisSecond += 1
@@ -767,8 +774,9 @@ final class Controller(
           debug(s"utterance captured (${recording.size.asInstanceOf[Double]} bytes)")
           // Taken now: the next capture may begin before the recording is finished.
           val (speechStartAt, speechEndAt) = (captureStartedAt, lastVoicedAt)
+          val judgedFrames                 = judgedFramesToJs(frameLog.endCapture(), speechStartAt)
           finishUtteranceRecorder().foreach { compressed =>
-            enqueueUpload(compressed.getOrElse(recording), evidenceToJs(evidence), speechStartAt, speechEndAt)
+            enqueueUpload(compressed.getOrElse(recording), evidenceToJs(evidence), judgedFrames, speechStartAt, speechEndAt)
           }
 
   // -------------------------------------------------------------- recording
@@ -790,6 +798,7 @@ final class Controller(
           captureInterrupted = None
           captureStartedAt = js.Date.now()
           lastVoicedAt = captureStartedAt
+          frameLog.beginCapture()
           noteCapture(active = true)
           utteranceSeq += 1
           interimText = null
@@ -802,6 +811,7 @@ final class Controller(
   private def abandonCapture(): Unit =
     replyPause.foreach(pause => settleReplyPause(pause.captureEnded(tooLongToSend = false)))
     if captureActive then noteCapture(active = false)
+    frameLog.abandonCapture()
     update(_.captureAt(CaptureStage.Idle))
     stopPreviewRecorder()
     discardUtteranceRecorder()
@@ -835,6 +845,17 @@ final class Controller(
       "peakRms"                    -> evidence.peakRms,
       "peakSpeechProbability"      -> evidence.peakSpeechProbability,
       "positiveSpeechThreshold"    -> evidence.positiveSpeechThreshold
+    )
+
+  /** One array per measure, a frame per index; judgedAtMs is relative to the
+    * capture's start, so the pre-roll's frames are negative.
+    */
+  private def judgedFramesToJs(frames: Vector[JudgedFrame], captureStartedAt: Double): js.Dynamic =
+    def rounded(value: Double, scale: Double) = math.round(value * scale) / scale
+    js.Dynamic.literal(
+      "speechProbability" -> frames.map(f => rounded(f.speechProbability, 1000)).toJSArray,
+      "rms"               -> frames.map(f => rounded(f.rms, 10000)).toJSArray,
+      "judgedAtMs"        -> frames.map(f => rounded(f.judgedAt - captureStartedAt, 1)).toJSArray
     )
 
   private def reportDiscardedCapture(evidence: SpeechDetectorEvidence): Unit =
@@ -1020,7 +1041,13 @@ final class Controller(
     utteranceRecording = null
     if r != null && r.state != "inactive" then r.stop()
 
-  private def enqueueUpload(blob: js.Dynamic, evidence: js.Dynamic, speechStartAt: Double, speechEndAt: Double): Unit =
+  private def enqueueUpload(
+      blob: js.Dynamic,
+      evidence: js.Dynamic,
+      judgedFrames: js.Dynamic,
+      speechStartAt: Double,
+      speechEndAt: Double
+  ): Unit =
     val bytes = blob.size.asInstanceOf[Double]
     if sessionId != null && !UploadLimit.fits(bytes) then
       // The backend would refuse it, and retrying would resend it in full.
@@ -1033,7 +1060,7 @@ final class Controller(
       val route = if utteranceRoute != null then utteranceRoute else UtteranceRoute.ToThread(threadId)
       val recordingId = js.Dynamic.global.crypto.randomUUID().asInstanceOf[String]
       replyPause = replyPause.map(_.recordingQueued(recordingId))
-      update(_.recordingQueued(recordingId, PendingUpload(sessionId, route, blob, evidence, captureInterrupted, speechStartAt, speechEndAt)))
+      update(_.recordingQueued(recordingId, PendingUpload(sessionId, route, blob, evidence, judgedFrames, captureInterrupted, speechStartAt, speechEndAt)))
       uploadNext()
 
   private def uploadNext(): Unit =
@@ -1059,6 +1086,7 @@ final class Controller(
                       "mimeType"    -> upload.blob.`type`.asInstanceOf[String],
                       "audioBase64" -> b64,
                       "evidence"    -> upload.evidence,
+                      "judgedFrames" -> upload.judgedFrames,
                       "heardContext" -> js.Dynamic.literal(
                         "interrupted" -> upload.interrupted.fold(null: js.Any)(r =>
                           js.Dynamic.literal("threadId" -> r.threadId, "sentence" -> r.sentence, "atScreen" -> r.atScreen)
