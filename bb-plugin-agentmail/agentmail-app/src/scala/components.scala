@@ -61,10 +61,39 @@ private def formattedEmailContent(html: String, label: Option[String], accessibl
     )
   )
 
+/** A draft's body text box. It renders only when mounted, so to show other
+  * text or make it editable, remake it with a new key.
+  *
+  * Its text is set through the DOM's `value`, not React's `value` or
+  * `defaultValue` props. After every input event React writes the textarea's
+  * `defaultValue`, which replaces its text content: with those props, the
+  * draft's text, even unchanged; without them, "". In bb's side panel,
+  * replacing that text restyles the whole pane, on every keystroke.
+  */
+private object BodyEditor:
+  final case class Props(text: String, readOnly: Boolean, onChange: String => Callback)
+
+  private given Reusability[Props] = Reusability.always
+
+  val Component = ScalaFnComponent.withReuse[Props] { props =>
+    <.textarea(
+      ^.className := (inputClass + " min-h-40 resize-y read-only:opacity-60"),
+      ^.rows      := 10,
+      ^.readOnly  := props.readOnly,
+      ^.untypedRef {
+        case textarea: dom.html.TextArea => textarea.value = props.text
+        case _                           => ()
+      },
+      ^.onChange ==> ((e: ReactEventFromTextArea) => props.onChange(e.target.value))
+    )
+  }
+
 object DraftCard:
   final case class Props(draft: DraftSummary, call: RpcCall, onChanged: Callback)
 
   final case class State(
+      /** The `updatedAt` of the version the fields were last loaded from. Unlike `baseline`, saving doesn't change it. */
+      loadedVersion: String,
       baseline: DraftSummary,
       to: String,
       cc: String,
@@ -94,6 +123,7 @@ object DraftCard:
 
   private def stateFrom(draft: DraftSummary, busy: Boolean = false, error: Option[String] = None): State =
     State(
+      loadedVersion = draft.updatedAt,
       baseline = draft,
       to = draft.to.mkString(", "),
       cc = draft.cc.mkString(", "),
@@ -134,9 +164,12 @@ object DraftCard:
           update.runNow()
         }
 
+    private def edit(f: State => State): Callback =
+      $.modState(f) >> scheduleSave
+
     def setField(f: (State, String) => State)(e: ReactEventFromInput): Callback =
       val value = e.target.value
-      $.modState(s => f(s, value)) >> scheduleSave
+      edit(s => f(s, value))
 
     def adopt(draft: DraftSummary): Callback =
       $.modState(_ => stateFrom(draft))
@@ -223,12 +256,8 @@ object DraftCard:
             )
           ),
         field(if s.bodyLocked then "Plain-text version" else "Body (Markdown)")(
-          <.textarea(
-            ^.className := (inputClass + " min-h-40 resize-y read-only:opacity-60"),
-            ^.rows      := 10,
-            ^.readOnly  := s.bodyLocked,
-            ^.value     := s.body,
-            ^.onChange ==> setField((st, v) => st.copy(body = v))
+          BodyEditor.Component.withKey(s"${s.loadedVersion} locked=${s.bodyLocked}")(
+            BodyEditor.Props(s.body, s.bodyLocked, text => edit(_.copy(body = text)))
           )
         ),
         <.div(
