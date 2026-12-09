@@ -77,7 +77,15 @@ final class Commands(
       all    <- projectMappings.all()
     yield all.getOrElse(thread.projectId, Vector.empty)
 
+  /** The requests that change what is billed, run one at a time, so each sees every change made before it. Two sends of
+    * the same stretches cannot both reach Zoho: the second plans after the first is recorded and finds them billed.
+    */
+  private val billingChanges = Serial()
+
   def run[R](rpc: BillingRpc[R]): Future[Served[R]] =
+    if rpc.changesWhatIsBilled then billingChanges(serve(rpc)) else serve(rpc)
+
+  private def serve[R](rpc: BillingRpc[R]): Future[Served[R]] =
     rpc match
       case BillingRpc.Overview(since)                       =>
         for

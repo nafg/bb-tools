@@ -93,6 +93,18 @@ enum BillingRpc[Reply]:
   private def encodePeriod(p: Period): Wire =
     Wire.obj("start" -> Wire.Num(p.start.toDouble), "end" -> Wire.Num(p.end.toDouble))
 
+  /** Whether it changes which time is billed, to whom, or what has been sent. Summarize and SetNotes change only the
+    * words on an entry.
+    */
+  def changesWhatIsBilled: Boolean =
+    this match
+      case SetExcluded(_, _) | Decide(_, _, _, _) | Undecide(_) | SettleAll(_, _, _) | Submit(_, _, _, _) | Undo(_) |
+          Assign(_, _, _) | MarkUnbillable(_) | ClearMapping(_) | SetProjectMapping(_, _) |
+          SetProjectNotClientWork(_, _) => true
+      case Overview(_) | SessionScreen(_) | SessionShared(_, _) | Draft(_, _, _) | Summarize(_, _, _) |
+          SetNotes(_, _, _) | Audit(_) | Submissions | Catalog(_) | Mapping(_) | ProjectMappings |
+          Report(_, _, _) => false
+
   /** The method name on the wire. */
   def method: String =
     val name = productPrefix

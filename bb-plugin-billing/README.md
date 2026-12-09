@@ -78,6 +78,11 @@ parent, because each stretch belongs to one thread. Any submission can be
 undone, in any order: its Zoho entries are deleted and its stretches are
 unbilled again; nothing else changes.
 
+Requests that change what is billed (sends, undos, shared-time decisions,
+left-out stretches, where a thread bills) run one at a time, whether they come
+from the page, the CLI or an agent, so each works from every change made
+before it: two sends of the same stretches cannot both reach Zoho.
+
 The **To bill** tab is one list: every thread with recorded time as a tree by
 bb project, with its "Bill to" choice, its account (unbilled time, what
 submissions already cover, what is left out) and its standing (`Standing` in
