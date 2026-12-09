@@ -31,6 +31,10 @@ final class SpeechDetector private (vad: js.Dynamic):
 
   private[converseapp] def isDestroyed: Boolean = destroyed
 
+  // MicVAD keeps its Silero model as `model`; resetting the model's state
+  // leaves MicVAD's own speech tracking and pre-speech audio as they are.
+  private def resetModelState(): Unit = { val _ = vad.model.reset_state() }
+
 object SpeechDetector:
   private val SampleRate                 = 16000
   private val FrameSamples               = 512
@@ -42,6 +46,7 @@ object SpeechDetector:
   private val MinSpeechMs                = 256
   private val PreviewPauseMs             = 640
   private val TrailingContextMs          = 320
+  private val ModelStateResetMs          = 1000
   private val VadAssetPath               = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.30/dist/"
   private val OnnxWasmPath               = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/"
 
@@ -65,6 +70,10 @@ object SpeechDetector:
         previewPauseMilliseconds = PreviewPauseMs,
         trailingContextMilliseconds = TrailingContextMs
       )
+    )
+    val modelStateResets = ModelStateResets(
+      intervalFrames = math.ceil(ModelStateResetMs / 1000.0 / FrameSeconds).toInt,
+      positiveSpeechThreshold = positiveSpeechThreshold
     )
     var detector: SpeechDetector = null
     var latestSpeechProbability  = 0.0
@@ -101,9 +110,11 @@ object SpeechDetector:
           onFrame(SpeechDetectorFrame(latestRms, latestSpeechProbability))
           if state.processFrame(latestSpeechProbability, latestRms) then
             onEvent(SpeechDetectorEvent.PreviewPoint)
+          if modelStateResets.frameJudged(latestSpeechProbability) && detector != null then detector.resetModelState()
       },
       "onSpeechStart" -> js.Any.fromFunction0 { () =>
         if acceptingCallbacks then
+          modelStateResets.candidateOpened()
           state.beginCandidate()
           // MicVAD emits FrameProcessed before SpeechStart for the triggering
           // frame, so account for that frame after opening the candidate.
@@ -116,10 +127,13 @@ object SpeechDetector:
           onEvent(SpeechDetectorEvent.SpeechStart)
       },
       "onVADMisfire" -> js.Any.fromFunction0 { () =>
-        if acceptingCallbacks then onEvent(SpeechDetectorEvent.CandidateAbandoned(state.evidence))
+        if acceptingCallbacks then
+          modelStateResets.candidateClosed()
+          onEvent(SpeechDetectorEvent.CandidateAbandoned(state.evidence))
       },
       "onSpeechEnd" -> js.Any.fromFunction1 { (audio: Float32Array) =>
         if acceptingCallbacks then
+          modelStateResets.candidateClosed()
           val submittedEnd = state.submittedSampleEndExclusive(audio.length)
           val wav = encodeWav(audio.subarray(0, submittedEnd))
           val recording = js.Dynamic.newInstance(js.Dynamic.global.Blob)(

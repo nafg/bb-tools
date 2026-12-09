@@ -132,3 +132,7 @@ milliseconds from `speech_start_at`. The audio begins 1 s before
   being recorded, and the sidebar widget names that thread.
 - Replies are spoken only when the thread reaches idle (no incremental
   speech), matching how Converse's Claude/Pi adapters behave.
+- The speech model's state is reset after each utterance and then every
+  second until the next. Left running for a whole session, it came to score
+  speech lower than the same model starting fresh, low enough to end an
+  utterance in the middle of words.
