@@ -94,7 +94,9 @@ final case class PlanResult(
   later: Vector[WindowLine],
   /** Every submission that covers any of the covered threads, newest first, so the panel can say what was sent. */
   history: Vector[SubmissionRecord],
-  titles: Map[String, String])
+  titles: Map[String, String]):
+  /** What confirming this plan agrees to. */
+  def confirmed: Confirmed = Confirmed(target, entries.map(e => Confirmed.Entry(e.day, e.billedMinutes, e.notes)))
 
 /** One stretch of the ledger as the page shows it: its state, its line, and the conversation during it. */
 final case class LedgerLine(stretch: LedgerStretch, summary: String, fromModel: Boolean, messages: Vector[Message]):
@@ -1282,22 +1284,27 @@ final class Service(
       Option.when(p.entries.isEmpty)("no time to send: every window is left out or nothing was recorded")
     ).flatten
 
-  /** Sends the draft `pick` names (or records it as settled without billing). The submission records the spans of the
-    * stretches it covers.
+  /** Sends the draft `pick` names (or records it as settled without billing), if it is still what was `confirmed`. The
+    * submission records the spans of the stretches it covers.
     */
   def submit(
     root: String,
     subthreads: Boolean,
     pick: DraftPick,
-    billed: Boolean): Future[Either[String, SubmitOutcome]] = submitPlan(root, planOf(root, subthreads, pick), billed)
+    billed: Boolean,
+    confirmed: Confirmed): Future[Either[String, SubmitOutcome]] =
+    submitPlan(root, planOf(root, subthreads, pick), billed, confirmed)
 
   /** Sends a priced draft as previewed: cached lines or first messages, never a fresh model run. */
   private def submitPlan(
     root: String,
     planned: Future[Either[String, PlanResult]],
-    billed: Boolean): Future[Either[String, SubmitOutcome]] =
+    billed: Boolean,
+    confirmed: Confirmed): Future[Either[String, SubmitOutcome]] =
     planned.flatMap {
       case Left(error)                                => Future.successful(Left(error))
+      case Right(p) if p.confirmed != confirmed       =>
+        Future.successful(Left("What this would send changed after it was confirmed; nothing was sent. Look at it again."))
       case Right(p) if billed && blockers(p).nonEmpty => Future.successful(Left(blockers(p).mkString("; ")))
       case Right(p) if p.covered.isEmpty              => Future.successful(Left("nothing to cover"))
       case Right(p) if billed                         =>

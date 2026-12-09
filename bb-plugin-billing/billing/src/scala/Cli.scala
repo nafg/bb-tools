@@ -315,7 +315,10 @@ object Cli:
         }
       case Some("skip")                      =>
         orErr(rootArg) { root =>
-          commands.run(BillingRpc.Submit(root, subthreads, pickArg(flags), billed = false)).map(s =>
+          val pick = pickArg(flags)
+          commands.run(BillingRpc.Draft(root, subthreads, pick)).flatMap(plan =>
+            commands.run(BillingRpc.Submit(root, subthreads, pick, billed = false, plan.confirmed))
+          ).map(s =>
             ok(
               s"Marked settled without billing: ${s.spans.map(_.threadId).distinct.size} thread(s), submission ${s.id}."
             )

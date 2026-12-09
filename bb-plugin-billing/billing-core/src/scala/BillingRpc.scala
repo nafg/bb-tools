@@ -64,8 +64,8 @@ enum BillingRpc[Reply]:
     */
   case SettleAll(threadId: String, subthreads: Boolean, within: Option[Period]) extends BillingRpc[Reply.Decided]
 
-  /** Sends the draft to Zoho, or settles it without billing. */
-  case Submit(threadId: String, subthreads: Boolean, pick: DraftPick, billed: Boolean)
+  /** Sends the draft to Zoho, or settles it without billing: refused unless the draft is still what was `confirmed`. */
+  case Submit(threadId: String, subthreads: Boolean, pick: DraftPick, billed: Boolean, confirmed: Confirmed)
       extends BillingRpc[Reply.Submission]
 
   /** Deletes a submission's Zoho entries and returns its stretches to unbilled. */
@@ -98,7 +98,7 @@ enum BillingRpc[Reply]:
     */
   def changesWhatIsBilled: Boolean =
     this match
-      case SetExcluded(_, _) | Decide(_, _, _, _) | Undecide(_) | SettleAll(_, _, _) | Submit(_, _, _, _) | Undo(_) |
+      case SetExcluded(_, _) | Decide(_, _, _, _) | Undecide(_) | SettleAll(_, _, _) | Submit(_, _, _, _, _) | Undo(_) |
           Assign(_, _, _) | MarkUnbillable(_) | ClearMapping(_) | SetProjectMapping(_, _) |
           SetProjectNotClientWork(_, _) => true
       case Overview(_) | SessionScreen(_) | SessionShared(_, _) | Draft(_, _, _) | Summarize(_, _, _) |
@@ -138,12 +138,13 @@ enum BillingRpc[Reply]:
           "subthreads" -> Bool(subthreads),
           "within"     -> Wire.opt(within.map(encodePeriod))
         )
-      case Submit(threadId, subthreads, pick, billed)    =>
+      case Submit(threadId, subthreads, pick, billed, confirmed) =>
         Wire.obj(
           "threadId"   -> Str(threadId),
           "subthreads" -> Bool(subthreads),
           "pick"       -> pick.encode,
-          "billed"     -> Bool(billed)
+          "billed"     -> Bool(billed),
+          "confirmed"  -> confirmed.encode
         )
       case Undo(submissionId)                            => Wire.obj("submissionId" -> Str(submissionId))
       case Audit(submissionId)                           => Wire.obj("submissionId" -> Str(submissionId))
@@ -266,8 +267,11 @@ object BillingRpc:
       case "settleAll"         =>
         required("threadId").map(SettleAll(_, subthreads, input.field("within").flatMap(period)))
       case "submit"            =>
-        for threadId <- required("threadId"); p <- pick
-        yield Submit(threadId, subthreads, p, flag("billed", default = false))
+        for
+          threadId  <- required("threadId")
+          p         <- pick
+          confirmed <- input.field("confirmed").flatMap(Confirmed.decode).toRight("confirmed is required")
+        yield Submit(threadId, subthreads, p, flag("billed", default = false), confirmed)
       case "undo"              => required("submissionId").map(Undo.apply)
       case "audit"             => required("submissionId").map(Audit.apply)
       case "submissions"       => Right(Submissions)

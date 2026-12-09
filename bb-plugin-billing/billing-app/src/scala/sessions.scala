@@ -584,15 +584,16 @@ object SessionsView:
             val entries  = plan.entries.toVector.map(e =>
               s"${Words.dayLabel(e.day)}  ${e.logTime}  ${ZohoEntries.notes(e.notes)}"
             ).mkString("\n\n")
+            val sentMs   = plan.entries.toVector.map(_.billedMinutes).sum * 60_000
             val question =
               if billed then
-                s"Send ${hoursMinutes(plan.totalMs)} for \"$title\" to ${targetText(plan)} as these ${plan.entries.length} Zoho entries?\n\n$entries\n\nThe ${keys.length} ticked stretches count as billed from then on."
+                s"Send ${hoursMinutes(sentMs)} for \"$title\" to ${targetText(plan)} as these ${plan.entries.length} Zoho entries?\n\n$entries\n\nThe ${keys.length} ticked stretches count as billed from then on."
               else s"Mark the ${keys.length} ticked stretches of \"$title\" (${hoursMinutes(plan.totalMs)}) as settled without billing?"
             if !dom.window.confirm(question) then Callback.empty
             else
               $.modState(_.copy(busy = true)) >>
                 Callback.future(
-                  rpc(p.call, BillingRpc.Submit(root, subthreads = true, DraftPick.Keys(keys.toSet), billed))
+                  rpc(p.call, BillingRpc.Submit(root, subthreads = true, DraftPick.Keys(keys.toSet), billed, confirmedOf(plan)))
                     .map(r =>
                       $.modState(st => st.copy(busy = false, draft = st.draft -- keys, sent = recordOf(r))) >> reloadCurrent
                     )

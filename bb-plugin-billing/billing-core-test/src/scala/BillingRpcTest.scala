@@ -23,7 +23,17 @@ class BillingRpcTest extends FunSuite:
     BillingRpc.Undecide(key),
     BillingRpc.SettleAll("thr_1", subthreads = false, None),
     BillingRpc.SettleAll("thr_1", subthreads = true, Some(Period(1000L, 2000L))),
-    BillingRpc.Submit("thr_1", subthreads = true, DraftPick.Keys(Set("k1")), billed = true),
+    BillingRpc.Submit(
+      "thr_1",
+      subthreads = true,
+      DraftPick.Keys(Set("k1")),
+      billed = true,
+      Confirmed(
+        Some(ZohoTarget("p1", "Project", "t1", "Task", "c1", "Customer")),
+        Vector(Confirmed.Entry("2026-10-26", 33L, "notes"))
+      )
+    ),
+    BillingRpc.Submit("thr_1", subthreads = true, DraftPick.AllUnbilled, billed = false, Confirmed(None, Vector.empty)),
     BillingRpc.Undo("sub_1"),
     BillingRpc.Audit("sub_1"),
     BillingRpc.Submissions,

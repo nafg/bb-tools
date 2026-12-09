@@ -1,6 +1,6 @@
 package billingapp
 
-import billingcore.{SubmissionRecord, ThreadAccount, WireJs}
+import billingcore.{Confirmed, SubmissionRecord, ThreadAccount, WireJs}
 
 import scala.scalajs.js
 
@@ -134,6 +134,12 @@ trait PlanJs extends js.Object:
   val totalMs: Double
   val handEntered: js.Array[HandEnteredJs]
   val blockers: js.Array[String]
+
+/** What confirming the plan agrees to, read from the plan as the server sent it. */
+def confirmedOf(plan: PlanJs): Confirmed =
+  Confirmed.decode(WireJs.fromJs(plan)).getOrElse(
+    throw IllegalStateException("the plan from the server has no target and entries that Confirmed can read")
+  )
 
 trait StretchStateJs extends js.Object:
   /** "unbilled", "leftOut", "inZohoByHand", "sent", "settled", "givenAway". */

@@ -151,8 +151,13 @@ in the plugin's skill: `status`, `pending`, `threads`, `plan`, `exclude`,
 `undo`, `submissions`, `assign`, `unbillable`, `clear`, `mapping`,
 `projects`, `project-zoho`, and `report`. Sending from an agent goes through
 the `billing_send_thread` tool: it shows the plan in the thread's composer
-and writes to Zoho only when the user confirms there; if the plan changed
-between the review and the confirmation, nothing is sent.
+and writes to Zoho only when the user confirms there.
+
+Every send or settle, from the page, the CLI or an agent, carries what was
+confirmed: where the time goes and each day's billed minutes and notes. The
+server works the plan out again when it runs and does nothing if it differs.
+The page's confirmation states the minutes Zoho will receive, each day
+rounded up to the billing increment.
 
 ## Reports
 

@@ -8,16 +8,11 @@ import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 
 /** Sending a thread from an agent: the plan is shown to the user in the thread's composer and nothing is written to
-  * Zoho until they confirm it. The confirmation is checked against a fresh plan, so a change under the user's feet (a
-  * new decision, a changed choice, a window left out) refuses rather than sends something other than what was shown.
+  * Zoho until they confirm it. The send carries the plan as shown, so a change under the user's feet (a new decision,
+  * a changed choice, a window left out) refuses rather than sends something other than what was shown.
   */
 object SendConfirmation:
   val RendererId = "send-thread"
-
-  private def fingerprint(p: PlanResult): String =
-    (p.entries.map(e => s"${e.day}:${e.billedMinutes}:${e.notes}") :+ p.target.fold("")(t =>
-      s"${t.projectId}/${t.taskId}"
-    )).mkString("|")
 
   def run(
     bb: BbApi,
@@ -37,7 +32,6 @@ object SendConfirmation:
         case Right(p) if service.blockers(p).nonEmpty =>
           Future.successful(Left(s"Cannot send yet: ${service.blockers(p).mkString("; ")}"))
         case Right(p)                                 =>
-          val shown   = fingerprint(p)
           val request = js.Dynamic.literal(
             "threadId"     -> threadId,
             "rendererId"   -> RendererId,
@@ -56,20 +50,13 @@ object SendConfirmation:
             str(answer.outcome) match
               case "submitted"
                   if answer.value.asInstanceOf[js.Dynamic].confirm.asInstanceOf[js.UndefOr[Boolean]].getOrElse(false) =>
-                commands.run(BillingRpc.Draft(root, subthreads, pick)).flatMap { again =>
-                  if fingerprint(again) != shown then
-                    Future.successful(
-                      Left("The plan changed after the user reviewed it; nothing was sent. Run the plan again.")
-                    )
-                  else
-                    commands.run(BillingRpc.Submit(root, subthreads, pick, billed = true)).map(s =>
-                      Right(
-                        s"Sent ${p.root.title} to Zoho Books: " +
-                          s.entries.map(e => s"${e.day} ${ZohoEntries.logTime(e.minutes)} (entry ${e.timeEntryId})")
-                            .mkString(", ")
-                      )
-                    ).recover { case e => Left(errorMessage(e)) }
-                }
+                commands.run(BillingRpc.Submit(root, subthreads, pick, billed = true, p.confirmed)).map(s =>
+                  Right(
+                    s"Sent ${p.root.title} to Zoho Books: " +
+                      s.entries.map(e => s"${e.day} ${ZohoEntries.logTime(e.minutes)} (entry ${e.timeEntryId})")
+                        .mkString(", ")
+                  )
+                ).recover { case e => Left(errorMessage(e)) }
               case "submitted" => Future.successful(Left("The user declined to send. Nothing was sent."))
               case other       => Future.successful(Left(
                   s"The user did not confirm (${Option(str(answer.reason)).filter(_.nonEmpty).getOrElse(other)}). Nothing was sent."

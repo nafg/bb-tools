@@ -111,9 +111,9 @@ final class Commands(
       case BillingRpc.Undecide(key)                              => orFail(service.undecide(key))
       case BillingRpc.SettleAll(threadId, subthreads, within)    =>
         service.decideSoleBillable(threadId, subthreads, within).flatMap(orFail)
-      case BillingRpc.Submit(threadId, subthreads, pick, billed) =>
+      case BillingRpc.Submit(threadId, subthreads, pick, billed, confirmed) =>
         for
-          outcome <- service.submit(threadId, subthreads, pick, billed).flatMap(orFail)
+          outcome <- service.submit(threadId, subthreads, pick, billed, confirmed).flatMap(orFail)
           titles  <- Future.traverse((threadId +: outcome.submission.spans.map(_.threadId)).distinct)(t =>
                        service.threadTitle(t).map(t -> _)
                      )
