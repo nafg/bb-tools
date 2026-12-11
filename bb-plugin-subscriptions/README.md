@@ -85,4 +85,9 @@ subscription's stored state with GitHub and GitLab (worked out independently of 
 messages each thread received, flagging duplicates and missing "ended" messages. It needs network access and the
 `bb` CLI, so run it outside any sandbox.
 
-See `skills/subscriptions/SKILL.md` for the agent-facing usage.
+## Skills
+
+- `skills/subscriptions/`: the agent-facing usage.
+- `skills/forge-comments/`: keeps a thread from hearing about its own comments.
+- `skills/check-changes-against-skills/`: has what a thread changes checked against the user's skills as it works,
+  through a subscription to its turns that change files.
