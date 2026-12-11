@@ -19,6 +19,10 @@ with the converse sequences concerned.
 - `message`: you sent the thread a typed message. Messages sent by agents,
   by bb, by automations ("[bb ..." prefix) or by plugins (`originPluginId`,
   or a plan-progress reminder from before bb stamped it) are not recorded.
+  Neither is the request that starts a hidden thread, or a thread that an
+  agent spawned: one that started while its parent was running a command
+  containing `thread spawn`. An agent's spawn made any other way, such as
+  inside a script, can't be told from yours and is recorded.
 - `turn`: the thread's agent ran a turn. Recorded, but left out of intervals
   unless asked for: it is the agent's time, not yours.
 - `view`: the thread's pane was focused, the page visible and focused, and

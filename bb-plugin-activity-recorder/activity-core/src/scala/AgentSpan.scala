@@ -42,17 +42,22 @@ final case class TurnRequest(
   /** The plugin that sent the message, when one did. */
   originPluginId: Option[String] = None,
   /** Whether the thread is hidden: one of bb's own workers (recap, summaries) or a side chat. */
-  inHiddenThread: Boolean = false
+  inHiddenThread: Boolean = false,
+  /** Whether this request starts a thread that an agent in its parent spawned. A parent alone doesn't say so: the user
+    * spawns child threads too, and can give a thread a parent later.
+    */
+  spawnedByAgent: Boolean = false
 ):
   /** Whether the user wrote this message: not another thread, bb, an automation or a plugin. Automations arrive tagged
     * as the user, so their `[bb ` prefix is the only sign of them. A plugin's message carries `originPluginId`, except
     * plan-progress reminders sent before bb stamped it, which only their opening words give away. The request that
     * starts a hidden thread is stamped as the user's too; the user writes in a hidden side chat, but never starts one.
+    * So is the request that starts a thread an agent spawned.
     */
   def isUserMessage: Boolean =
     val t = text.trim
     initiator == "user" && senderThreadId.forall(_.isEmpty) && originPluginId.forall(_.isEmpty) &&
-      !(inHiddenThread && startsThread) && !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
+      !(inHiddenThread && startsThread) && !spawnedByAgent && !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
 
 object TurnRequest:
   /** How a plan-progress reminder begins. */

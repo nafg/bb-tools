@@ -43,6 +43,12 @@ class StarterTest extends munit.FunSuite:
   test("the request that starts one of bb's hidden workers is not the user's message"):
     assert(!ordinary.copy(startsThread = true, inHiddenThread = true).isUserMessage)
 
+  test("the request that starts a thread an agent spawned is not the user's message"):
+    assert(!ordinary.copy(startsThread = true, parentThreadId = Some("p"), spawnedByAgent = true).isUserMessage)
+
+  test("the request that starts a child thread the user spawned is the user's message"):
+    assert(ordinary.copy(startsThread = true, parentThreadId = Some("p")).isUserMessage)
+
   test("what the user writes in a hidden side chat is the user's message"):
     assert(ordinary.copy(inHiddenThread = true).isUserMessage)
 

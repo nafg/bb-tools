@@ -264,6 +264,9 @@ final class Store(storage: BbStorageArea):
 final class ThreadIngest(bb: BbApi, store: Store):
   private val Source = "bb"
 
+  /** The longest before a thread starts that the command spawning it is looked for. */
+  private val LongestSpawnMs = 300_000L
+
   /** What the recorder needs to know about a thread to tell who started its turns. */
   private final case class ThreadInfo(hidden: Boolean, parentThreadId: Option[String])
 
@@ -301,18 +304,57 @@ final class ThreadIngest(bb: BbApi, store: Store):
       "limit"    -> ThreadEvents.PageLimit.toString
     )
     store.cursor(ThreadEvents.cursor(threadId)).foreach(seq => request.updateDynamic("afterSeq")(seq))
-    info(threadId).zip(bb.sdk.threads.events.list(request).toFuture).flatMap { (info, rows) =>
-      rows.foreach(record(info, _))
-      rows.lastOption.foreach(row => store.setCursor(ThreadEvents.cursor(threadId), str(row.seq)))
-      if rows.length >= ThreadEvents.PageLimit then readPages(threadId) else Future.unit
+    for
+      (info, rows) <- info(threadId).zip(bb.sdk.threads.events.list(request).toFuture)
+      spawned      <- Future.traverse(rows.toVector)(spawnedByAgent(info, _))
+      _ = rows.iterator.zip(spawned).foreach(record(info, _, _))
+      _ = rows.lastOption.foreach(row => store.setCursor(ThreadEvents.cursor(threadId), str(row.seq)))
+      _ <- if rows.length >= ThreadEvents.PageLimit then readPages(threadId) else Future.unit
+    yield ()
+
+  /** Whether the event is the request that starts a thread an agent in the parent thread spawned: one that came while
+    * the parent was running a command that spawns threads. bb stamps it exactly like one the user spawned.
+    */
+  private def spawnedByAgent(info: ThreadInfo, row: js.Dynamic): Future[Boolean] =
+    (info.parentThreadId, number(row.createdAt).map(_.toLong)) match
+      case (Some(parent), Some(at)) if str(row.`type`) == "client/turn/requested" && startsThread(row.data) =>
+        commandEvents(parent, since = at - LongestSpawnMs)
+          .map(CommandEvent.spawnRunningAt(_, at))
+          .recover { case e =>
+            bb.log.warn(s"could not read who spawned thread ${str(row.threadId)}, taking it as the user: ${e.getMessage}")
+            false
+          }
+      case _ => Future.successful(false)
+
+  /** The starts and ends of the thread's commands back to at least `since`, read from the newest. */
+  private def commandEvents(threadId: String, since: Long, beforeSeq: Option[String] = None): Future[Vector[CommandEvent]] =
+    val request = js.Dynamic.literal(
+      "threadId" -> threadId,
+      "types"    -> js.Array("item/started", "item/completed"),
+      "order"    -> "desc",
+      "limit"    -> ThreadEvents.PageLimit.toString
+    )
+    beforeSeq.foreach(seq => request.updateDynamic("beforeSeq")(seq))
+    bb.sdk.threads.events.list(request).toFuture.flatMap { rows =>
+      val commands = rows.iterator.flatMap(commandEvent).toVector
+      rows.lastOption match
+        case Some(oldest) if rows.length >= ThreadEvents.PageLimit && number(oldest.createdAt).exists(_ >= since.toDouble) =>
+          commandEvents(threadId, since, Some(str(oldest.seq))).map(commands ++ _)
+        case _ => Future.successful(commands)
     }
 
-  private def record(info: ThreadInfo, row: js.Dynamic): Unit =
+  private def commandEvent(row: js.Dynamic): Option[CommandEvent] =
+    val item = row.data.item
+    number(row.createdAt)
+      .filter(_ => isDefined(item) && str(item.`type`) == "commandExecution")
+      .map(at => CommandEvent(str(item.id), str(item.command), at.toLong, completed = str(row.`type`) == "item/completed"))
+
+  private def record(info: ThreadInfo, row: js.Dynamic, spawnedByAgent: Boolean): Unit =
     val threadId = str(row.threadId)
     val at       = number(row.createdAt).map(_.toLong)
     (str(row.`type`), at) match
       case ("client/turn/requested", Some(at)) =>
-        val request = turnRequest(info, row.data)
+        val request = turnRequest(info, row.data, spawnedByAgent)
         // A message once taken for the user's and no longer is goes: the reader reads every thread again when the
         // rule changes.
         if request.isUserMessage then store.upsert(Signal(str(row.id), threadId, SignalKind.Message, at, at, Source))
@@ -333,7 +375,7 @@ final class ThreadIngest(bb: BbApi, store: Store):
       case _ => ()
 
   /** The turn request as the recorder reads it. */
-  private def turnRequest(info: ThreadInfo, data: js.Dynamic): TurnRequest =
+  private def turnRequest(info: ThreadInfo, data: js.Dynamic, spawnedByAgent: Boolean): TurnRequest =
     val subject = data.systemMessageSubject
     val subjectIds =
       if !isDefined(subject) || subject == null then Set.empty[String]
@@ -347,11 +389,15 @@ final class ThreadIngest(bb: BbApi, store: Store):
       systemMessageKind = str(data.systemMessageKind),
       subjectThreadIds = subjectIds,
       text = text(data),
-      startsThread = isDefined(data.target) && str(data.target.kind) == "thread-start",
+      startsThread = startsThread(data),
       parentThreadId = info.parentThreadId,
       originPluginId = Option(str(data.originPluginId)).filter(_.nonEmpty),
-      inHiddenThread = info.hidden
+      inHiddenThread = info.hidden,
+      spawnedByAgent = spawnedByAgent
     )
+
+  private def startsThread(data: js.Dynamic): Boolean =
+    isDefined(data.target) && str(data.target.kind) == "thread-start"
 
   private def text(data: js.Dynamic): String =
     data.input.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold("") { blocks =>
