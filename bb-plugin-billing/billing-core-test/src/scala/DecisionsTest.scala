@@ -27,12 +27,22 @@ class DecisionsTest extends munit.FunSuite:
     val other = Map(BlockKey(Day, at(0), at(10), Set("a", "c")) -> Allocation.WholeTo("a"))
     assertEquals(Decisions.resolve(Seq(block(0, 10)), other), Map.empty)
 
-  test("a shared stretch is held by the threads whose time in it a submission covers, and only those"):
-    val coverage = Coverage.of(Seq(Span("a", at(8), at(20)), Span("b", at(20), at(30))))
-    assertEquals(Decisions.coveredIn(key(0, 10), coverage), Set("a"))
-    assertEquals(Decisions.coveredIn(key(10, 20), coverage), Set("a"))
-    assertEquals(Decisions.coveredIn(key(20, 25), coverage), Set("b"))
-    assertEquals(Decisions.coveredIn(key(30, 40), coverage), Set.empty[String])
+  test("a shared stretch whose time was sent keeps its decision"):
+    val sent = Coverage.of(Seq(Span("a", at(8), at(20))))
+    val toA  = Some(Allocation.WholeTo("a"))
+    val toB  = Some(Allocation.WholeTo("b"))
+    assertEquals(Decisions.sentAgainst(key(0, 10), toA, toB, sent), Set("a"))
+    assertEquals(Decisions.sentAgainst(key(0, 10), toA, None, sent), Set("a"))
+    assertEquals(Decisions.sentAgainst(key(0, 10), toA, toA, sent), Set.empty[String])
+    assertEquals(Decisions.sentAgainst(key(20, 30), toA, toB, sent), Set.empty[String])
+
+  test("a shared stretch whose time was sent before anyone decided it goes to no other thread"):
+    val sent = Coverage.of(Seq(Span("a", at(0), at(10))))
+    def next(a: Allocation) = Decisions.sentAgainst(key(0, 10), None, Some(a), sent)
+    assertEquals(next(Allocation.WholeTo("a")), Set.empty[String])
+    assertEquals(next(Allocation.Nobody), Set.empty[String])
+    assertEquals(next(Allocation.WholeTo("b")), Set("a"))
+    assertEquals(next(Allocation.Portions(Map("a" -> 1L, "b" -> 1L))), Set("a"))
 
   test("the pieces of a key are the stored keys inside it with its threads"):
     val stored = Seq(key(0, 4), key(4, 10), key(10, 12), BlockKey(Day, at(0), at(4), Set("a")), key(0, 10))

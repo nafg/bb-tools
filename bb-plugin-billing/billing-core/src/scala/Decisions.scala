@@ -94,11 +94,20 @@ object Decisions:
       }.map(b.key -> _)
     }.toMap
 
-  /** The threads of the shared stretch `key` whose time in it a submission covers. Its decision cannot change while
-    * any is: the submission was made under it, so changing it could bill the same minutes to another thread too.
+  /** The threads whose time in the shared stretch `key` was `sent` to Zoho and so stops its decision going from `now` to
+    * `next` (each none when undecided), because the same minutes could then be billed to another thread too; none when
+    * it may change. A stretch decided before its time was sent keeps that decision. One that was not may still go to
+    * the threads it was sent for, or to nobody.
     */
-  def coveredIn(key: BlockKey, coverage: Coverage): Set[String] =
-    key.threadIds.filter(t => coverage.uncovered(t, key.start, key.end) != Vector((key.start, key.end)))
+  def sentAgainst(
+    key: BlockKey,
+    now: Option[Allocation],
+    next: Option[Allocation],
+    sent: Coverage): Set[String] =
+    val paid = key.threadIds.filter(t => sent.uncovered(t, key.start, key.end) != Vector((key.start, key.end)))
+    val goesOnlyToPaid =
+      now.isEmpty && next.forall(_.share(key.end - key.start).filter(_._2 > 0).keySet.subsetOf(paid))
+    if now == next || goesOnlyToPaid then Set.empty else paid
 
   /** The stored keys other than `key` that lie inside it, with its threads: what a decision on it replaces. */
   def piecesOf(key: BlockKey, stored: Iterable[BlockKey]): Vector[BlockKey] =

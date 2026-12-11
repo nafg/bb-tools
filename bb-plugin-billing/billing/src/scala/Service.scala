@@ -1193,8 +1193,8 @@ final class Service(
         case None        => Left("that stretch is not part of this thread's ledger; reload")
         case Some(block) =>
           for
-            _     <- changeable(key)
             valid <- Allocation.validate(allocation, block)
+            _     <- decidable()(key, Some(valid))
           yield
             // Pieces decided before the stretch was cut whole are replaced by the decision on the whole.
             Decisions.piecesOf(key, store.decisions().keys).foreach(store.deleteDecision)
@@ -1204,20 +1204,26 @@ final class Service(
 
   /** Takes back the stretch's decision, made on it or on pieces of it (see [[Decisions.resolve]]). */
   def undecide(key: BlockKey): Either[String, Unit] =
-    changeable(key).map { _ =>
+    decidable()(key, None).map { _ =>
       (key +: Decisions.piecesOf(key, store.decisions().keys)).foreach(store.deleteDecision)
       changes(Change.Decided(key))
     }
 
-  /** Refuses to change the decision on a shared stretch that a submission covers time in (see [[Decisions.coveredIn]]). */
-  private def changeable(key: BlockKey): Either[String, Unit] =
-    val covered = Decisions.coveredIn(key, store.coverage())
-    Either.cond(
-      covered.isEmpty,
-      (),
-      s"time in that shared stretch was already sent or settled for ${covered.toVector.sorted.mkString(", ")}; " +
-        "undo that submission first to change who gets it"
-    )
+  /** Whether a shared stretch may be decided so (none: left undecided), given what was sent (see
+    * [[Decisions.sentAgainst]]); else why not, for the user.
+    */
+  private def decidable(): (BlockKey, Option[Allocation]) => Either[String, Unit] =
+    val sent   = Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span))
+    val stored = store.decisions()
+    (key, next) =>
+      val now     = Decisions.resolve(Seq(OverlapBlock(key.day, key.start, key.end, key.threadIds)), stored).get(key)
+      val against = Decisions.sentAgainst(key, now, next, sent)
+      Either.cond(
+        against.isEmpty,
+        (),
+        s"time in that shared stretch was already sent for ${against.toVector.sorted.mkString(", ")}; " +
+          "undo that submission first to give it to another thread"
+      )
 
   /** The shared stretches of the ledger reaching into `period`, decided or not. */
   private def sharedWithin(l: LedgerResult, period: Option[Period]): Vector[(OverlapBlock, Option[Allocation])] =
@@ -1254,8 +1260,9 @@ final class Service(
     */
   def decideSoleBillable(root: String, subthreads: Boolean, within: Option[Period]): Future[Either[String, Int]] =
     ledger(root, subthreads).map(_.map { l =>
+      val allowed   = decidable()
       val decisions = Submissions.soleBillableDecisions(undecidedWithin(l, within), l.billability)
-        .filter(d => changeable(d.key).isRight)
+        .filter(d => allowed(d.key, Some(d.allocation)).isRight)
       decisions.foreach { d =>
         Decisions.piecesOf(d.key, store.decisions().keys).foreach(store.deleteDecision)
         store.saveDecision(d.key, d.allocation)

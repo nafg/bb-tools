@@ -2,7 +2,7 @@ package billing
 
 import bbplugin.Dyn.{number, str}
 import bbplugin.SqliteDb
-import billingcore.{Allocation, BlockKey, Coverage, Span, SubmissionEntry, WireJs, ZohoTarget}
+import billingcore.{Allocation, BlockKey, Span, SubmissionEntry, WireJs, ZohoTarget}
 
 import scala.scalajs.js
 
@@ -37,18 +37,6 @@ final class Store(db: SqliteDb):
 
   def deleteDecision(key: BlockKey): Unit =
     val _ = db.prepare("DELETE FROM decisions WHERE block_key = ?").run(key.text)
-
-  /** Everything every submission covers, per thread: the whole of what is billed or settled. */
-  def coverage(): Coverage =
-    Coverage.of(
-      db.prepare("SELECT thread_id, start, end FROM submission_spans").all().iterator.map(row =>
-        Span(
-          str(row.thread_id),
-          str(row.start).toDoubleOption.fold(0L)(_.toLong),
-          str(row.end).toDoubleOption.fold(0L)(_.toLong)
-        )
-      ).toVector
-    )
 
   def excludedWindows(): Set[String] =
     db.prepare("SELECT window_key FROM excluded_windows").all().iterator.map(row => str(row.window_key)).toSet
@@ -133,6 +121,9 @@ final class Store(db: SqliteDb):
   def clearNotesOverrides(rootThreadId: String): Unit =
     val _ = db.prepare("DELETE FROM notes_overrides WHERE root_thread_id = ?").run(rootThreadId)
 
+  /** A submission exists when its row in `submissions` does: the row is written last here and deleted first by
+    * [[deleteSubmission]], so stopping part way leaves the submission whole or gone, never with only some of its spans.
+    */
   def recordSubmission(s: Submission): Unit =
     s.spans.foreach(sp =>
       val _ = db
@@ -170,9 +161,9 @@ final class Store(db: SqliteDb):
     val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ? AND day = ?").run(submissionId, day)
 
   def deleteSubmission(id: String): Unit =
+    val _ = db.prepare("DELETE FROM submissions WHERE id = ?").run(id)
     val _ = db.prepare("DELETE FROM submission_spans WHERE submission_id = ?").run(id)
     val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ?").run(id)
-    val _ = db.prepare("DELETE FROM submissions WHERE id = ?").run(id)
 
   def submission(id: String): Option[Submission] =
     db.prepare("SELECT * FROM submissions WHERE id = ?").get(id).toOption.map(submissionRow)
