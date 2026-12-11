@@ -79,6 +79,28 @@ object Allocation:
 
 final case class Decision(key: BlockKey, allocation: Allocation)
 
+/** A shared stretch as the user decides it: which of its threads bill, and its decision, if it has one. */
+final case class SharedBlock(block: OverlapBlock, billable: Set[String], decision: Option[Allocation]):
+  export block.{durationMs, end, key, start, threadIds}
+
+  /** True when it waits on a decision; one with no client thread in it never does. */
+  def toDecide: Boolean = decision.isEmpty && billable.nonEmpty
+
+  def encode: Wire.Obj =
+    Wire.obj(
+      "key"      -> Wire.Str(key.text),
+      "billable" -> Wire.strings(billable.toVector.sorted),
+      "decision" -> Wire.opt(decision.map(_.encode))
+    )
+
+object SharedBlock:
+  def decode(value: Wire): Option[SharedBlock] =
+    for
+      key      <- value.field("key").flatMap(_.asStr).flatMap(BlockKey.parse)
+      billable <- value.field("billable").flatMap(_.asArr).map(_.flatMap(_.asStr).toSet)
+      decision <- value.field("decision").fold(Some(None))(d => Allocation.decode(d).map(Some(_)))
+    yield SharedBlock(OverlapBlock(key.day, key.start, key.end, key.threadIds), billable, decision)
+
 object Decisions:
   /** The decision of each block: its own, else the joined decisions of pieces of it that cover it exactly, with the
     * same threads. Pieces come from stretches once cut where a ledger cut its own threads' long windows; a block now

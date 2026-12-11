@@ -21,7 +21,23 @@ enum ZohoTrace:
       case TimerRan(s, e, _)      => s < end && e > start
       case TimerLeftRunning(s, _) => s >= start && s < end
 
+  def encode: Wire.Obj =
+    import Wire.{Num, Str}
+    this match
+      case TimerRan(s, e, d)      =>
+        Wire.obj("kind" -> Str("timerRan"), "start" -> Num(s.toDouble), "end" -> Num(e.toDouble), "detail" -> Str(d))
+      case TimerLeftRunning(s, d) =>
+        Wire.obj("kind" -> Str("timerLeftRunning"), "start" -> Num(s.toDouble), "detail" -> Str(d))
+
 object ZohoTrace:
+  def decode(value: Wire): Option[ZohoTrace] =
+    def str(name: String) = value.field(name).flatMap(_.asStr)
+    def ms(name: String)  = value.field(name).flatMap(_.asNum).map(_.toLong)
+    str("kind") match
+      case Some("timerRan")         => for s <- ms("start"); e <- ms("end"); d <- str("detail") yield TimerRan(s, e, d)
+      case Some("timerLeftRunning") => for s <- ms("start"); d <- str("detail") yield TimerLeftRunning(s, d)
+      case _                        => None
+
   /** A tool call's JSON arguments as `key: value` pairs, for people; anything unparseable stays as it is. */
   def readable(args: String): String =
     val pair  = """"([^"]+)"\s*:\s*(?:"((?:[^"\\]|\\.)*)"|([-0-9.]+|true|false))""".r

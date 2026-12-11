@@ -35,6 +35,28 @@ enum StretchState:
   /** True when "everything unbilled" takes it without being asked. */
   def unbilledByDefault: Boolean = this == Unbilled
 
+  def encode: Wire.Obj =
+    import Wire.Str
+    this match
+      case Unbilled            => Wire.obj("kind" -> Str("unbilled"))
+      case LeftOut             => Wire.obj("kind" -> Str("leftOut"))
+      case InZohoByHand(trace) => Wire.obj("kind" -> Str("inZohoByHand"), "trace" -> trace.encode)
+      case Sent(id)            => Wire.obj("kind" -> Str("sent"), "submissionId" -> Str(id))
+      case Settled(id)         => Wire.obj("kind" -> Str("settled"), "submissionId" -> Str(id))
+      case GivenAway(to)       => Wire.obj("kind" -> Str("givenAway"), "to" -> Wire.strings(to.toVector.sorted))
+
+object StretchState:
+  def decode(value: Wire): Option[StretchState] =
+    def submission = value.field("submissionId").flatMap(_.asStr)
+    value.field("kind").flatMap(_.asStr) match
+      case Some("unbilled")     => Some(Unbilled)
+      case Some("leftOut")      => Some(LeftOut)
+      case Some("inZohoByHand") => value.field("trace").flatMap(ZohoTrace.decode).map(InZohoByHand.apply)
+      case Some("sent")         => submission.map(Sent.apply)
+      case Some("settled")      => submission.map(Settled.apply)
+      case Some("givenAway")    => value.field("to").flatMap(_.asArr).map(to => GivenAway(to.flatMap(_.asStr).toSet))
+      case _                    => None
+
 /** A span of a thread's recording that one submission covers. */
 final case class CoveredBy(submissionId: String, billed: Boolean, span: Span)
 

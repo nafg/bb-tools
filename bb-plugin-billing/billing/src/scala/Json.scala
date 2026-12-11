@@ -160,23 +160,6 @@ object Json:
   def recorder(s: RecorderStatus): js.Dynamic =
     js.Dynamic.literal("available" -> s.available, "error" -> s.error.orNull, "status" -> s.status.orNull)
 
-  def block(
-    b: OverlapBlock,
-    decided: Option[Allocation],
-    billable: String => Boolean,
-    titles: Map[String, String]): js.Dynamic =
-    js.Dynamic.literal(
-      "key"               -> b.key.text,
-      "day"               -> b.day,
-      "start"             -> b.start.toDouble,
-      "end"               -> b.end.toDouble,
-      "durationMs"        -> b.durationMs.toDouble,
-      "threadIds"         -> b.threadIds.toSeq.sorted.toJSArray,
-      "titles"            -> js.Dictionary(b.threadIds.toSeq.map(t => t -> titles.getOrElse(t, t))*),
-      "billableThreadIds" -> b.threadIds.toSeq.filter(billable).sorted.toJSArray,
-      "decision"          -> decided.map(a => WireJs.toJs(a.encode)).orNull
-    )
-
   private def windowLine(l: WindowLine, titles: Map[String, String]): js.Dynamic =
     js.Dynamic.literal(
       "key"        -> l.window.key,
@@ -198,13 +181,6 @@ object Json:
       ).toJSArray
     )
 
-  def trace(t: ZohoTrace): js.Dynamic =
-    t match
-      case ZohoTrace.TimerRan(s, e, d)      =>
-        js.Dynamic.literal("kind" -> "timerRan", "start" -> s.toDouble, "end" -> e.toDouble, "detail" -> d)
-      case ZohoTrace.TimerLeftRunning(s, d) =>
-        js.Dynamic.literal("kind" -> "timerLeftRunning", "start" -> s.toDouble, "end" -> s.toDouble, "detail" -> d)
-
   def message(m: Message): js.Dynamic =
     js.Dynamic.literal(
       "at"      -> m.at.toDouble,
@@ -212,15 +188,6 @@ object Json:
       "speaker" -> m.speaker.toString,
       "text"    -> m.text.take(if m.speaker == Speaker.Work then 200 else 600)
     )
-
-  def stretchState(s: StretchState): js.Dynamic =
-    s match
-      case StretchState.Unbilled        => js.Dynamic.literal("kind" -> "unbilled")
-      case StretchState.LeftOut         => js.Dynamic.literal("kind" -> "leftOut")
-      case StretchState.InZohoByHand(t) => js.Dynamic.literal("kind" -> "inZohoByHand", "trace" -> trace(t))
-      case StretchState.Sent(id)        => js.Dynamic.literal("kind" -> "sent", "submissionId" -> id)
-      case StretchState.Settled(id)     => js.Dynamic.literal("kind" -> "settled", "submissionId" -> id)
-      case StretchState.GivenAway(to)   => js.Dynamic.literal("kind" -> "givenAway", "to" -> to.toSeq.sorted.toJSArray)
 
   def stretchLine(ln: LedgerLine, titles: Map[String, String]): js.Dynamic =
     val w = ln.stretch.window
@@ -234,7 +201,7 @@ object Json:
       "durationMs" -> w.durationMs.toDouble,
       "summary"    -> ln.summary,
       "fromModel"  -> ln.fromModel,
-      "state"      -> stretchState(ln.stretch.state),
+      "state"      -> WireJs.toJs(ln.stretch.state.encode),
       "messages"   -> ln.messages.map(message).toJSArray
     )
 
@@ -264,7 +231,9 @@ object Json:
       "roots" -> roots.map((l, blocks) =>
         js.Dynamic.literal(
           "root"   -> l.root.threadId,
-          "blocks" -> blocks.map((b, a) => block(b, a, billableIn(l), l.titles)).toJSArray
+          "blocks" -> blocks.map((b, a) =>
+            WireJs.toJs(SharedBlock(b, b.threadIds.filter(billableIn(l)), a).encode)
+          ).toJSArray
         )
       ).toJSArray
     )

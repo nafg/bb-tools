@@ -14,7 +14,8 @@ import billingcore.{
   SubmissionRecord,
   ThreadAccount,
   WireJs,
-  Words
+  Words,
+  ZohoTrace
 }
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
@@ -75,12 +76,13 @@ private def rpc[R](call: RpcCall, request: BillingRpc[R])(using view: ReplyView[
   call(request.method, WireJs.toJs(request.encode)).toFuture.map(_.asInstanceOf[view.Js])
 
 /** A Zoho trace in words. */
-private def traceText(t: ZohoTraceJs, timeZone: String): String =
-  t.kind match
-    case "timerRan" =>
-      val end = if t.end - t.start < 24 * 3600_000 then clock(t.end, timeZone) else stamp(t.end, timeZone)
-      s"Zoho timer ${clock(t.start, timeZone)}–$end (${hoursMinutes(t.end - t.start)}): ${t.detail}"
-    case _          => s"Zoho timer started ${clock(t.start, timeZone)}, not stopped in this thread: ${t.detail}"
+private def traceText(t: ZohoTrace, timeZone: String): String =
+  t match
+    case ZohoTrace.TimerRan(start, end, detail)     =>
+      val until = if end - start < 24 * 3600_000 then clock(end.toDouble, timeZone) else stamp(end.toDouble, timeZone)
+      s"Zoho timer ${clock(start.toDouble, timeZone)}–$until (${hoursMinutes((end - start).toDouble)}): $detail"
+    case ZohoTrace.TimerLeftRunning(start, detail) =>
+      s"Zoho timer started ${clock(start.toDouble, timeZone)}, not stopped in this thread: $detail"
 
 /** A conversation excerpt: timed turns with who spoke, the agent's actions in italics. */
 private def conversationList(messages: js.Array[UserMessageJs], timeZone: String): VdomElement =
@@ -1057,7 +1059,7 @@ object SendThreadForm:
       ^.className := "space-y-3 rounded-lg border border-border bg-card p-4 text-sm",
       <.div(
         ^.className := "font-medium",
-        s"Send ${accountOf(pl.root).fold("this thread")(_.title)} to Zoho Books?"
+        s"Send ${required(pl.root, ThreadAccount.decode).title} to Zoho Books?"
       ),
       <.div(
         ^.className := "text-xs text-muted-foreground",

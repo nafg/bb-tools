@@ -1,6 +1,6 @@
 package billingapp
 
-import billingcore.{Confirmed, SubmissionRecord, ThreadAccount, WireJs}
+import billingcore.{Confirmed, StretchState, SubmissionRecord, ThreadAccount, Wire, WireJs}
 
 import scala.scalajs.js
 
@@ -57,29 +57,6 @@ trait OverviewResult extends js.Object:
   val warnings: js.Array[String]
   val recorder: RecorderInfo
 
-trait Decision extends js.Object:
-  val kind: String
-  val threadId: js.UndefOr[String]
-  val ms: js.UndefOr[js.Dictionary[Double]]
-
-trait ZohoTraceJs extends js.Object:
-  /** "timerRan", "timerLeftRunning", or "entryMade". */
-  val kind: String
-  val start: Double
-  val end: Double
-  val detail: String
-
-trait Block extends js.Object:
-  val key: String
-  val day: String
-  val start: Double
-  val end: Double
-  val durationMs: Double
-  val threadIds: js.Array[String]
-  val titles: js.Dictionary[String]
-  val billableThreadIds: js.Array[String]
-  val decision: Decision | Null
-
 trait WindowJs extends js.Object:
   val key: String
   val threadId: String
@@ -135,19 +112,16 @@ trait PlanJs extends js.Object:
   val handEntered: js.Array[HandEnteredJs]
   val blockers: js.Array[String]
 
-/** What confirming the plan agrees to, read from the plan as the server sent it. */
-def confirmedOf(plan: PlanJs): Confirmed =
-  Confirmed.decode(WireJs.fromJs(plan)).getOrElse(
-    throw IllegalStateException("the plan from the server has no target and entries that Confirmed can read")
+/** A value of the wire that the page cannot do without, as `decode` reads it. One it cannot read is an error, never
+  * taken for something else: what is billed depends on it.
+  */
+def required[A](value: js.Any, decode: Wire => Option[A]): A =
+  decode(WireJs.fromJs(value)).getOrElse(
+    throw IllegalStateException("This page cannot read what the billing plugin sent it. Reload the page.")
   )
 
-trait StretchStateJs extends js.Object:
-  /** "unbilled", "leftOut", "inZohoByHand", "sent", "settled", "givenAway". */
-  val kind: String
-  val submissionId: js.UndefOr[String]
-  val trace: js.UndefOr[ZohoTraceJs]
-  /** For "givenAway": the threads that got the time; none when nobody did. */
-  val to: js.UndefOr[js.Array[String]]
+/** What confirming the plan agrees to, read from the plan as the server sent it. */
+def confirmedOf(plan: PlanJs): Confirmed = required(plan, Confirmed.decode)
 
 trait LedgerStretchJs extends js.Object:
   val key: String
@@ -159,8 +133,12 @@ trait LedgerStretchJs extends js.Object:
   val durationMs: Double
   val summary: String
   val fromModel: Boolean
-  val state: StretchStateJs
+
+  /** A `billingcore.StretchState` in its wire form: read it with [[stateOf]]. */
+  val state: js.Any
   val messages: js.Array[UserMessageJs]
+
+def stateOf(l: LedgerStretchJs): StretchState = required(l.state, StretchState.decode)
 
 trait SubmissionsResult extends js.Object:
   val timeZone: String
@@ -309,9 +287,10 @@ def hoursMinutes(ms: Double): String = billingcore.Durations.hoursMinutes(ms.toL
 def signalsOf(screen: SessionScreenJs): Vector[activitycore.Signal] =
   activitycore.ActivityJson.signals(screen.asInstanceOf[js.Dynamic]).getOrElse(Vector.empty)
 
-/** The account or record behind a value of the wire; a value the codec does not know is dropped. */
-def accountOf(value: js.Any): Option[ThreadAccount]             = ThreadAccount.decode(WireJs.fromJs(value))
-def accounts(values: js.Array[js.Any]): Vector[ThreadAccount]   = values.toVector.flatMap(accountOf)
+/** The accounts of a reply. Each is required: without its account a thread would pass for one that bills nobody. */
+def accounts(values: js.Array[js.Any]): Vector[ThreadAccount] = values.toVector.map(required(_, ThreadAccount.decode))
+
+/** The record behind a value of the wire; a value the codec does not know is dropped. */
 
 def recordOf(value: js.Any): Option[SubmissionRecord]           = SubmissionRecord.decode(WireJs.fromJs(value))
 def records(values: js.Array[js.Any]): Vector[SubmissionRecord] = values.toVector.flatMap(recordOf)
@@ -324,12 +303,12 @@ trait SessionRefJs extends js.Object:
   /** Unbilled time on threads that bill, in this session. */
   val unbilledMs: Double
 
-/** The sessions screen's reply: the recent sessions, and the stretches of every thread in the current one. */
-
-/** One billing root's undecided shared stretches in a session, from the root's own ledger. */
+/** One billing root's shared stretches in a session, decided or not, from the root's own ledger. */
 trait RootSharedJs extends js.Object:
   val root: String
-  val blocks: js.Array[Block]
+
+  /** `billingcore.SharedBlock`s in their wire form. */
+  val blocks: js.Array[js.Any]
 
 trait SessionSharedJs extends js.Object:
   val roots: js.Array[RootSharedJs]
