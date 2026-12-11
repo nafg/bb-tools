@@ -7,6 +7,11 @@ import scala.scalajs.js.URIUtils.encodeURIComponent
 
 class ZohoException(message: String) extends Exception(message)
 
+/** Zoho did not do what was asked: it said no, with HTTP `status`, or was never reached for want of an access token
+  * (no status). Any other failure leaves open whether it was done.
+  */
+final class ZohoRefusal(message: String, val status: Option[Int]) extends ZohoException(message)
+
 final case class ZohoCredentials(clientId: String, clientSecret: String, organizationId: String, refreshToken: String)
 
 final case class ZohoOrganization(name: String, timeZone: String)
@@ -45,7 +50,10 @@ class ZohoClient(credentials: ZohoCredentials, log: String => Unit)(using Execut
       val status  = number(response.status).fold(0)(_.toInt)
       val parsed  = scala.util.Try(js.JSON.parse(text)).toOption
       val message = parsed.map(_.message).map(str).filter(_.nonEmpty).getOrElse(text.take(300))
-      if status >= 400 then Future.failed(ZohoException(s"Zoho $what failed ($status): $message"))
+      val failure = s"Zoho $what failed ($status): $message"
+      // A 408 is a timeout, after which the request may still have been carried out.
+      if status >= 400 && status < 500 && status != 408 then Future.failed(ZohoRefusal(failure, Some(status)))
+      else if status >= 400 then Future.failed(ZohoException(failure))
       else
         parsed match
           case Some(json) => Future.successful(json)
@@ -86,7 +94,7 @@ class ZohoClient(credentials: ZohoCredentials, log: String => Unit)(using Execut
     path: String,
     query: Seq[(String, String)],
     body: Option[js.Any]): Future[js.Dynamic] =
-    token.flatMap { token =>
+    token.recoverWith { case e => Future.failed(ZohoRefusal(errorMessage(e), None)) }.flatMap { token =>
       val params  = (("organization_id" -> credentials.organizationId) +: query)
         .map((k, v) => s"${encodeURIComponent(k)}=${encodeURIComponent(v)}")
         .mkString("&")
@@ -165,8 +173,11 @@ class ZohoClient(credentials: ZohoCredentials, log: String => Unit)(using Execut
   def createTimeEntry(entry: ZohoTimeEntryBody): Future[String] =
     request("POST", "/projects/timeentries", Nil, Some(entry.json)).flatMap(entryId("POST /projects/timeentries"))
 
+  /** Makes sure the entry is not in Zoho; one Zoho no longer has is fine. */
   def deleteTimeEntry(timeEntryId: String): Future[Unit] =
-    request("DELETE", s"/projects/timeentries/$timeEntryId", Nil, None).map(_ => ())
+    request("DELETE", s"/projects/timeentries/$timeEntryId", Nil, None).map(_ => ()).recover {
+      case refusal: ZohoRefusal if refusal.status.contains(404) => ()
+    }
 
 /** A time entry as Zoho lists it: a date and `HH:mm` of logged time, no clock times. */
 final case class ZohoExistingEntry(

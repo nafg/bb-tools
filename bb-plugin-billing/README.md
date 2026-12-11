@@ -78,7 +78,9 @@ parent, because each stretch belongs to one thread. Any submission can be
 undone, in any order: its Zoho entries are deleted and its stretches are
 unbilled again; nothing else changes. An undo that fails part way keeps the
 submission with the entries still in Zoho; undoing it again deletes those.
-A send that fails before any entry reaches Zoho records nothing.
+A send Zoho refuses outright records nothing. When Zoho's answer is lost, so
+that it may have an entry, the stretches stay billed until you look and undo:
+offering them again could bill the client twice.
 
 Requests that change what is billed (sends, undos, shared-time decisions,
 left-out stretches, where a thread bills) run one at a time, whether they come

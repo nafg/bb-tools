@@ -8,6 +8,7 @@ import billingcore.*
 
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
+import scala.util.{Failure, Success}
 import scala.scalajs.js
 
 /** What bb knows about a thread that billing shows. */
@@ -1347,61 +1348,72 @@ final class Service(
           target = p.target.getOrElse(ZohoTarget("", "", "", "", "", "")),
           createdAt = js.Date.now()
         )
-        val send: Future[Vector[SubmissionEntry]] =
-          if !billed then Future.successful(Vector.empty)
-          else
-            for
-              client <- zoho.clientOrFail()
-              userId <- zoho.userId()
-              target = p.target.get
-              entries <- p.entries.foldLeft(Future.successful(Vector.empty[SubmissionEntry])) { (acc, e) =>
-                           acc.flatMap { done =>
-                             if done.isEmpty then store.recordSubmission(submission)
-                             client
-                               .createTimeEntry(ZohoTimeEntryBody(
-                                 target.projectId,
-                                 target.taskId,
-                                 userId,
-                                 e.day,
-                                 ZohoEntries.logTime(e.billedMinutes),
-                                 ZohoEntries.notes(e.notes)
-                               ))
-                               .map { zohoId =>
-                                 val entry =
-                                   SubmissionEntry(e.day, zohoId, e.billedMinutes, ZohoEntries.notes(e.notes))
-                                 store.recordEntry(id, entry)
-                                 bb.log.info(s"created Zoho time entry $zohoId: ${e.day} ${ZohoEntries.logTime(
-                                     e.billedMinutes
-                                   )} ${target.projectName} / ${target.taskName} for thread $root")
-                                 done :+ entry
-                               }
-                           }
-                         }
-            yield entries
-        def finish(entries: Vector[SubmissionEntry]): SubmitOutcome =
-          if !billed || entries.isEmpty then store.recordSubmission(submission)
+        // The submission stands: its stretches are no longer unbilled.
+        def stands(): SubmitOutcome =
           store.clearNotesOverrides(root)
           changes(Change.Submitted(submission.spans.map(_.threadId).toSet + root), Change.NotesEdited(root))
-          SubmitOutcome(submission, entries)
-        send.map(entries => Right(finish(entries))).recoverWith { case e =>
-          // A failure after some entries reached Zoho: those are in Zoho and recorded here, so the submission stands with
-          // its spans (sending again would bill them twice) and the error names the days that did not go.
-          val sent = store.entriesOf(id)
-          if sent.isEmpty then
-            // Nothing reached Zoho: the submission recorded before the first entry was asked for goes, or its stretches
-            // would count as billed with nothing billed for them.
-            store.deleteSubmission(id)
-            Future.failed(e)
-          else
-            val _       = finish(sent)
-            val missing = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
-            Future.successful(Left(
-              s"Sent ${sent.map(e => s"${e.day} ${Durations.hoursMinutes(e.minutes * 60_000)}").mkString(
-                  ", "
-                )} to Zoho, then failed on ${missing.mkString(", ")}: ${errorMessage(e)}. " +
-                s"The submission stands for what was sent; undo submission $id to take it back, or enter the missing days in Zoho by hand."
-            ))
-        }
+          SubmitOutcome(submission, store.entriesOf(id))
+        // A submission that was recorded before Zoho failed part way. It is withdrawn only when Zoho surely has none of
+        // it; otherwise its stretches stay billed, since offering them again could bill the client twice.
+        def failed(e: Throwable): Either[String, SubmitOutcome] =
+          val sent    = store.entriesOf(id)
+          val unsent  = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
+          val already =
+            if sent.isEmpty then ""
+            else s"Sent ${sent.map(s => s"${s.day} ${Durations.hoursMinutes(s.minutes * 60_000)}").mkString(", ")} to Zoho. "
+          e match
+            case _: ZohoRefusal if sent.isEmpty =>
+              store.deleteSubmission(id)
+              Left(s"Nothing was sent: ${errorMessage(e)}")
+            case _: ZohoRefusal                 =>
+              val _ = stands()
+              Left(
+                s"${already}Not sent: ${unsent.mkString(", ")}, because ${errorMessage(e)}. All of this time counts as sent: " +
+                  s"undo submission $id to take it back, or enter the missing days in Zoho by hand."
+              )
+            case _                              =>
+              val _     = stands()
+              val later = unsent.drop(1)
+              Left(
+                s"${already}Zoho may or may not have the entry for ${unsent.take(1).mkString}, because ${errorMessage(e)}. " +
+                  (if later.isEmpty then "" else s"Not sent: ${later.mkString(", ")}. ") +
+                  s"So that nothing is billed twice, all of this time counts as sent. Look in Zoho: delete that entry if it is there, then undo submission $id and send again."
+              )
+        if !billed then
+          store.recordSubmission(submission)
+          Future.successful(Right(stands()))
+        else
+          for
+            client  <- zoho.clientOrFail()
+            userId  <- zoho.userId()
+            target   = p.target.get
+            _        = store.recordSubmission(submission)
+            outcome <- p.entries.foldLeft(Future.unit)((before, e) =>
+                         before.flatMap(_ =>
+                           client
+                             .createTimeEntry(ZohoTimeEntryBody(
+                               target.projectId,
+                               target.taskId,
+                               userId,
+                               e.day,
+                               ZohoEntries.logTime(e.billedMinutes),
+                               ZohoEntries.notes(e.notes)
+                             ))
+                             .map { zohoId =>
+                               store.recordEntry(
+                                 id,
+                                 SubmissionEntry(e.day, zohoId, e.billedMinutes, ZohoEntries.notes(e.notes))
+                               )
+                               bb.log.info(s"created Zoho time entry $zohoId: ${e.day} ${ZohoEntries.logTime(
+                                   e.billedMinutes
+                                 )} ${target.projectName} / ${target.taskName} for thread $root")
+                             }
+                         )
+                       ).transform {
+                         case Success(_) => Success(Right(stands()))
+                         case Failure(e) => Success(failed(e))
+                       }
+          yield outcome
 
   /** Deletes a submission: its Zoho entries go, and the stretches it covered are unbilled again. Any submission, in any
     * order, since billed is only ever what the remaining submissions cover.
