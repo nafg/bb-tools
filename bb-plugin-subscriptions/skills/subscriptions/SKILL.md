@@ -31,7 +31,7 @@ site, which lags much further behind. For Scala libraries, use the full artifact
 
 | Native tool | Command | What it does |
 |---|---|---|
-| `subscriptions_add` | `bb subscriptions add <url> [--thread <id>]` | Subscribe; returns the current state at once |
+| `subscriptions_add` | `bb subscriptions add <url> [--thread <id>] [--prompt <text>]` | Subscribe; returns the current state at once |
 | `subscriptions_list` | `bb subscriptions list [--thread <id> \| --all]` | Show active subscriptions and what was last seen |
 | `subscriptions_cancel` | `bb subscriptions cancel <id>` | Cancel one |
 | `subscriptions_who` | `bb subscriptions who <url>` | List threads that subscribed to a URL, now or before |
@@ -41,9 +41,13 @@ it: a coordinator may subscribe to MRs it doesn't own. The list links each threa
 
 `--thread` subscribes another thread, for example a subthread that should hear about its own MR.
 
+`--prompt` (the tool's `prompt`) is text to get with every message, such as what to do about it, so that nobody has to
+remember it. Subscribing again to the same thing with another prompt replaces it.
+
 ## What the thread hears
 
-Messages start with `[bb subscription #<id>]` and end with the URL.
+Messages start with `[bb subscription #<id>]` and end with the URL, followed by the subscription's prompt if it has one.
+A message that only says that checking fails, or works again, comes without the prompt.
 
 - A PR or MR was merged, closed without merging, or reopened.
 - CI on a PR or MR finished on a commit: passed, failed or canceled, with which checks were counted. On GitHub, CI

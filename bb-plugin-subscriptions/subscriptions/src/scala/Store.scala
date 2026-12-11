@@ -21,7 +21,9 @@ final case class Subscription(
     summary: Option[String],
     state: String,
     /** Set while checking fails; cleared when a check succeeds again. */
-    checkError: Option[String]
+    checkError: Option[String],
+    /** The subscriber's own text, sent with everything this subscription reports. */
+    prompt: Option[String]
 )
 
 /** A thread that subscribed to a target; `since` is when it last subscribed, in Unix seconds. */
@@ -40,7 +42,8 @@ final class Store(db: SqliteDb):
       label = opt(row.label).getOrElse(url),
       summary = opt(row.summary),
       state = opt(row.state).getOrElse(""),
-      checkError = opt(row.check_error)
+      checkError = opt(row.check_error),
+      prompt = opt(row.prompt)
     )
 
   def active(): Seq[Subscription] =
@@ -68,11 +71,16 @@ final class Store(db: SqliteDb):
       Subscriber(row.thread_id.asInstanceOf[String], row.since.asInstanceOf[Double].toLong, row.active.asInstanceOf[Double] == 1)
     }
 
-  def add(threadId: String, source: String, url: String, first: CheckResult): Int =
+  def add(threadId: String, source: String, url: String, prompt: Option[String], first: CheckResult): Int =
     val result = db
-      .prepare("INSERT INTO subscriptions (thread_id, source, url, label, summary, state) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(threadId, source, url, first.label, first.summary, first.state)
+      .prepare(
+        "INSERT INTO subscriptions (thread_id, source, url, prompt, label, summary, state) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+      .run(threadId, source, url, prompt.orNull, first.label, first.summary, first.state)
     result.lastInsertRowid.asInstanceOf[Double].toInt
+
+  def setPrompt(id: Int, prompt: String): Unit =
+    val _ = db.prepare("UPDATE subscriptions SET prompt = ? WHERE id = ?").run(prompt, id)
 
   def recordCheck(id: Int, result: CheckResult): Unit =
     val _ = db
@@ -130,5 +138,6 @@ object Store:
       |  WHEN 'forge-gitlab' THEN 'subscriptions-gitlab'
       |  WHEN 'maven-central' THEN 'subscriptions-maven-central'
       |  WHEN 'local-git' THEN 'subscriptions-local-git'
-      |  ELSE source END""".stripMargin
+      |  ELSE source END""".stripMargin,
+    "ALTER TABLE subscriptions ADD COLUMN prompt TEXT"
   )

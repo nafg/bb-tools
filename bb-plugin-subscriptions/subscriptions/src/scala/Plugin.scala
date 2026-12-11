@@ -182,9 +182,10 @@ final class Poller(bb: BbApi, store: Store, sources: Sources):
       s.checkError.map(_ => s"Checking ${result.label} works again.").toList ++
         result.messages ++
         (if result.finished then List("This subscription has ended.") else Nil)
+    val prompt = s.prompt.filter(_ => result.messages.nonEmpty).fold("")("\n\n" + _)
     val delivered =
       if lines.isEmpty then Future.unit
-      else send(s.threadId, s"${messagePrefix(s)} ${lines.mkString("\n")}\n${result.link}")
+      else send(s.threadId, s"${messagePrefix(s)} ${lines.mkString("\n")}\n${result.link}$prompt")
     // Recorded only after delivery, so a failed send is retried on the next check. A reload between sending and
     // recording also means the next check sends the message again: a duplicate is better than a lost message.
     delivered.map(_ => store.recordCheck(s.id, result))
@@ -230,7 +231,10 @@ final class Actions(bb: BbApi, store: Store, sources: Sources):
           }.map(lines => Right(s"Threads that subscribed to ${target.label}:\n" + lines.mkString("\n")))
     }
 
-  def add(threadId: String, input: String): Future[Either[String, String]] =
+  /** Subscribes `threadId` to `input`. A `prompt` given for something it is already subscribed to replaces that
+    * subscription's prompt.
+    */
+  def add(threadId: String, input: String, prompt: Option[String]): Future[Either[String, String]] =
     sources.recognize(input).flatMap {
       case Left(e) => Future.successful(Left(e))
       case Right((_, target)) if target.url == ThreadArchived(threadId).url =>
@@ -238,15 +242,19 @@ final class Actions(bb: BbApi, store: Store, sources: Sources):
       case Right((source, target)) =>
         store.find(threadId, target.url) match
           case Some(existing) =>
+            prompt.foreach(store.setPrompt(existing.id, _))
+            val replaced = if prompt.isDefined then " Its messages now come with the new prompt." else ""
             Future.successful(
-              Right(s"Already subscribed as #${existing.id}. Last known: ${existing.summary.getOrElse("not checked yet")}.")
+              Right(
+                s"Already subscribed as #${existing.id}. Last known: ${existing.summary.getOrElse("not checked yet")}.$replaced"
+              )
             )
           case None =>
             source.check(CheckRequest(target.url, None, threadId, force = true)).map { first =>
               if first.finished then
                 Right(s"${first.label} is already ${first.summary}. Nothing to wait for, so no subscription was made.")
               else
-                val id = store.add(threadId, source.id, target.url, first)
+                val id = store.add(threadId, source.id, target.url, prompt, first)
                 Right(s"Subscribed as #$id to ${first.label}. Now: ${first.summary}. ${first.promise} Checks run every minute.")
             }.recover { case e => Left(s"Could not read ${target.label}: ${e.getMessage}") }
     }
@@ -310,13 +318,18 @@ private def registerTools(bb: BbApi, store: Store, actions: Actions): Unit =
           "url" -> js.Dynamic.literal(
             "type"        -> "string",
             "description" -> SupportedTargets
+          ),
+          "prompt" -> js.Dynamic.literal(
+            "type"        -> "string",
+            "description" -> "Text to get with every message, such as what to do about it"
           )
         ),
         "required"             -> js.Array("url"),
         "additionalProperties" -> false
       ),
       "execute" -> ((input: js.Dynamic, ctx: js.Dynamic) =>
-        actions.add(ctx.threadId.asInstanceOf[String], input.url.asInstanceOf[String]).map(fromEither).toJSPromise
+        val prompt = Some(Dyn.str(input.prompt)).filter(_.nonEmpty)
+        actions.add(ctx.threadId.asInstanceOf[String], input.url.asInstanceOf[String], prompt).map(fromEither).toJSPromise
       )
     )
   )
@@ -383,11 +396,12 @@ private def registerTools(bb: BbApi, store: Store, actions: Actions): Unit =
 
 private val Usage =
   """Usage:
-    |  bb subscriptions add <url> [--thread <thread-id>]
+    |  bb subscriptions add <url> [--thread <thread-id>] [--prompt <text>]
     |    <url>: a PR or MR, a branch (…/tree/<branch>), a repository's tags (…/tags), or a Maven Central
     |           artifact as maven:group:artifact[:version] or its URL, a local git branch
     |           (git:/absolute/path#branch), or another thread being archived
     |           (bb:thread/thr_…/archived)
+    |    --prompt: text to get with every message, such as what to do about it
     |  bb subscriptions list [--thread <thread-id> | --all]
     |  bb subscriptions who <url>
     |  bb subscriptions cancel <id>""".stripMargin
@@ -397,29 +411,25 @@ private def cliErr(message: String): js.Dynamic = js.Dynamic.literal("exitCode" 
 
 private def runCli(store: Store, actions: Actions, argv: List[String], ctx: js.Dynamic): Future[js.Dynamic] =
   val invokingThread = Option(ctx.threadId.asInstanceOf[js.UndefOr[String]].orNull)
-  def threadArg(rest: List[String]): Either[String, (Option[String], List[String])] = rest match
-    case "--thread" :: id :: tail => Right(Some(id) -> tail)
-    case "--thread" :: Nil        => Left("--thread needs a thread id")
-    case other                    => Right(None -> other)
+  def options(args: List[String], known: Set[String]): Either[String, Map[String, String]] = args match
+    case Nil                                  => Right(Map.empty)
+    case name :: value :: tail if known(name) => options(tail, known).map(_ + (name -> value))
+    case name :: Nil if known(name)           => Left(s"$name needs a value")
+    case other :: _                           => Left(s"unexpected argument: $other")
   argv match
-    case "add" :: rest =>
-      val parsed = rest match
-        case url :: tail => threadArg(tail).map((t, extra) => (url, t, extra))
-        case Nil         => Left(Usage)
-      parsed match
-        case Left(e)                  => Future.successful(cliErr(e))
-        case Right((_, _, extra)) if extra.nonEmpty => Future.successful(cliErr(s"unexpected argument: ${extra.head}"))
-        case Right((url, thread, _)) =>
-          thread.orElse(invokingThread) match
+    case "add" :: url :: rest =>
+      options(rest, Set("--thread", "--prompt")) match
+        case Left(e) => Future.successful(cliErr(e))
+        case Right(opts) =>
+          opts.get("--thread").orElse(invokingThread) match
             case None      => Future.successful(cliErr("Run this from a bb thread, or pass --thread <thread-id>."))
-            case Some(tid) => actions.add(tid, url).map(_.fold(cliErr, cliOk))
+            case Some(tid) => actions.add(tid, url, opts.get("--prompt")).map(_.fold(cliErr, cliOk))
     case "list" :: "--all" :: Nil => Future.successful(cliOk(actions.list(store.active(), showThread = true)))
     case "list" :: rest =>
-      Future.successful(threadArg(rest) match
-        case Left(e)                              => cliErr(e)
-        case Right((_, extra)) if extra.nonEmpty => cliErr(s"unexpected argument: ${extra.head}")
-        case Right((thread, _)) =>
-          thread.orElse(invokingThread) match
+      Future.successful(options(rest, Set("--thread")) match
+        case Left(e) => cliErr(e)
+        case Right(opts) =>
+          opts.get("--thread").orElse(invokingThread) match
             case None      => cliOk(actions.list(store.active(), showThread = true))
             case Some(tid) => cliOk(actions.list(store.activeFor(tid), showThread = false))
       )
@@ -501,7 +511,7 @@ private def registerRpc(bb: BbApi, store: Store, actions: Actions): Unit =
       "waitOnThread" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
         answer(edgeOf(input) match
           case Left(e)                   => Future.successful(Left(e))
-          case Right((subscriber, target)) => actions.add(subscriber, ThreadArchived(target).url)
+          case Right((subscriber, target)) => actions.add(subscriber, ThreadArchived(target).url, prompt = None)
         )
       },
       "stopWaitingOnThread" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
@@ -538,7 +548,7 @@ def plugin(bb: BbApi): Unit =
         js.Dynamic.literal(
           "name"    -> "add",
           "summary" -> "Subscribe this thread (or --thread) to a GitHub or GitLab PR, MR, branch or tags URL, or a Maven artifact",
-          "usage"   -> "bb subscriptions add <url> [--thread <thread-id>]"
+          "usage"   -> "bb subscriptions add <url> [--thread <thread-id>] [--prompt <text>]"
         ),
         js.Dynamic.literal(
           "name"    -> "list",
