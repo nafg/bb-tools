@@ -7,14 +7,14 @@ import billingcore.{Allocation, BlockKey, Span, SubmissionEntry, WireJs, ZohoTar
 import scala.scalajs.js
 
 /** A submission as stored: the stretches of one thread (and of the subthreads it covered) sent to Zoho, or deliberately
-  * not billed, in one go. The spans are the state: a stretch is billed when a submission's span covers it.
+  * not billed (`sentTo` none), in one go. The spans are the state: a stretch is billed when a submission's span covers
+  * it.
   */
 final case class Submission(
   id: String,
   rootThreadId: String,
   spans: Vector[Span],
-  billed: Boolean,
-  target: ZohoTarget,
+  sentTo: Option[ZohoTarget],
   createdAt: Double)
 
 /** The plugin's own tables: submissions with their spans and entries, shared-time decisions, excluded windows, cached
@@ -38,19 +38,24 @@ final class Store(db: SqliteDb):
   def deleteDecision(key: BlockKey): Unit =
     val _ = db.prepare("DELETE FROM decisions WHERE block_key = ?").run(key.text)
 
-  def excludedWindows(): Set[String] =
-    db.prepare("SELECT window_key FROM excluded_windows").all().iterator.map(row => str(row.window_key)).toSet
+  /** The stretches the user left out. A row that names none is an error: passed over, time the user left out would be
+    * offered for billing again.
+    */
+  def leftOut(): Vector[Span] =
+    db.prepare("SELECT window_key FROM excluded_windows").all().iterator.map(row => str(row.window_key)).map(key =>
+      Span.parse(key).getOrElse(throw IllegalStateException(s"the left-out stretch \"$key\" cannot be read"))
+    ).toVector
 
-  def setExcluded(windowKey: String, threadId: String, excluded: Boolean): Unit =
-    if excluded then
+  def setLeftOut(stretch: Span, leftOut: Boolean): Unit =
+    if leftOut then
       val _ =
         db.prepare("INSERT OR IGNORE INTO excluded_windows (window_key, thread_id, excluded_at) VALUES (?, ?, ?)").run(
-          windowKey,
-          threadId,
+          stretch.key,
+          stretch.threadId,
           js.Date.now()
         )
     else
-      val _ = db.prepare("DELETE FROM excluded_windows WHERE window_key = ?").run(windowKey)
+      val _ = db.prepare("DELETE FROM excluded_windows WHERE window_key = ?").run(stretch.key)
 
   def windowSummaries(keys: Seq[String]): Map[String, String] =
     keys.iterator.flatMap { key =>
@@ -140,13 +145,13 @@ final class Store(db: SqliteDb):
         s.id,
         s.rootThreadId,
         "[]",
-        if s.billed then 1 else 0,
-        s.target.projectId,
-        s.target.projectName,
-        s.target.taskId,
-        s.target.taskName,
-        s.target.customerId,
-        s.target.customerName,
+        if s.sentTo.isDefined then 1 else 0,
+        s.sentTo.fold("")(_.projectId),
+        s.sentTo.fold("")(_.projectName),
+        s.sentTo.fold("")(_.taskId),
+        s.sentTo.fold("")(_.taskName),
+        s.sentTo.fold("")(_.customerId),
+        s.sentTo.fold("")(_.customerName),
         s.createdAt
       )
 
@@ -192,19 +197,34 @@ final class Store(db: SqliteDb):
       row => str(row.time_entry_id)
     ).toSet
 
-  /** Entries sent for a customer in a day range, with the submission each belongs to. */
-  def entriesBetween(customerId: String, fromDay: String, toDay: String): Vector[(Submission, SubmissionEntry)] =
+  /** Where a submission that was sent went. */
+  private def targetOf(submission: js.Dynamic): ZohoTarget =
+    ZohoTarget(
+      str(submission.project_id),
+      str(submission.project_name),
+      str(submission.task_id),
+      str(submission.task_name),
+      str(submission.customer_id),
+      str(submission.customer_name)
+    )
+
+  /** Entries sent for a customer in a day range, each with the thread its submission was made from and where it went. */
+  def entriesBetween(
+    customerId: String,
+    fromDay: String,
+    toDay: String): Vector[(String, ZohoTarget, SubmissionEntry)] =
     db.prepare(
       """SELECT s.*, e.day AS e_day, e.time_entry_id AS e_id, e.minutes AS e_minutes, e.notes AS e_notes
         |FROM submission_entries e JOIN submissions s ON s.id = e.submission_id
         |WHERE s.customer_id = ? AND e.day >= ? AND e.day <= ? ORDER BY e.day""".stripMargin
     ).all(customerId, fromDay, toDay).toVector.map { row =>
-      submissionRow(row) -> SubmissionEntry(
+      val entry = SubmissionEntry(
         str(row.e_day),
         str(row.e_id),
         str(row.e_minutes).toDoubleOption.fold(0L)(_.toLong),
         str(row.e_notes)
       )
+      (str(row.root_thread_id), targetOf(row), entry)
     }
 
   private def submissionRow(row: js.Dynamic): Submission =
@@ -222,15 +242,7 @@ final class Store(db: SqliteDb):
       id = id,
       rootThreadId = str(row.root_thread_id),
       spans = spans,
-      billed = str(row.billed) == "1",
-      target = ZohoTarget(
-        str(row.project_id),
-        str(row.project_name),
-        str(row.task_id),
-        str(row.task_name),
-        str(row.customer_id),
-        str(row.customer_name)
-      ),
+      sentTo = Option.when(str(row.billed) == "1")(targetOf(row)),
       createdAt = str(row.created_at).toDoubleOption.getOrElse(0.0)
     )
 

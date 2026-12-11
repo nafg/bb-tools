@@ -14,7 +14,7 @@ class BillingRpcTest extends FunSuite:
     BillingRpc.Draft("thr_1", subthreads = true, DraftPick.Keys(Set("k1", "k2"))),
     BillingRpc.Draft("thr_1", subthreads = true, DraftPick.Keys(Set.empty)),
     BillingRpc.Summarize("thr_1", subthreads = true, DraftPick.AllUnbilled),
-    BillingRpc.SetExcluded("k1", excluded = false),
+    BillingRpc.SetExcluded(Span("thr_1", 1000L, 2000L), excluded = false),
     BillingRpc.SetNotes("thr_1", CivilDate(2026, 10, 26), Some("notes")),
     BillingRpc.SetNotes("thr_1", CivilDate(2026, 10, 26), None),
     BillingRpc.Decide("thr_1", subthreads = true, key, Allocation.Portions(Map("a" -> 600_000L))),
@@ -73,6 +73,11 @@ class BillingRpcTest extends FunSuite:
 
   test("a missing thread id is refused by name"):
     assertEquals(BillingRpc.decode("decide", Wire.obj("key" -> Wire.Str(key.text))), Left("threadId is required"))
+
+  test("leaving out something that names no stretch is refused, as it would leave nothing out"):
+    assert(BillingRpc.decode("setExcluded", Wire.obj("windowKey" -> Wire.Str("thr_1|1000"))).isLeft)
+    assertEquals(Span.parse(Span("thr_1", 1000L, 2000L).key), Some(Span("thr_1", 1000L, 2000L)))
+    assertEquals(Span("thr_1", 1000L, 2000L).key, activitycore.Window("thr_1", "2026-10-26", 1000L, 2000L).key)
 
   test("an unknown method is refused"):
     assertEquals(BillingRpc.decode("plan", Wire.obj()), Left("unknown method plan"))

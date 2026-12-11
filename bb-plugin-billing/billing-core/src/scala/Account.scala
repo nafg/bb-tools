@@ -115,16 +115,15 @@ final case class SubmissionSpan(threadId: String, title: String, start: Long, en
 /** One Zoho entry a submission created, dated `day`. */
 final case class SubmissionEntry(day: String, timeEntryId: String, minutes: Long, notes: String)
 
-/** A submission as everything outside the store sees it: the stretches it covers (the billed state itself), whether it
-  * sent them or settled them without billing, and the Zoho entries it made.
+/** A submission as everything outside the store sees it: the stretches it covers (the billed state itself), where in
+  * Zoho it sent them (none: it settled them without billing), and the Zoho entries it made.
   */
 final case class SubmissionRecord(
   id: String,
   rootThreadId: String,
   rootTitle: String,
   spans: Vector[SubmissionSpan],
-  billed: Boolean,
-  target: ZohoTarget,
+  sentTo: Option[ZohoTarget],
   createdAt: Long,
   entries: Vector[SubmissionEntry]):
   /** Submissions from before spans were recorded cover nothing by themselves; only their entries remain. */
@@ -143,8 +142,7 @@ final case class SubmissionRecord(
           "end"      -> Wire.Num(s.end.toDouble)
         )
       )),
-      "billed"       -> Wire.Bool(billed),
-      "target"       -> target.encode,
+      "sentTo"       -> Wire.opt(sentTo.map(_.encode)),
       "createdAt"    -> Wire.Num(createdAt.toDouble),
       "entries"      -> Wire.Arr(entries.map(e =>
         Wire.obj(
@@ -174,11 +172,10 @@ object SubmissionRecord:
       root      <- str("rootThreadId")
       rootTitle <- str("rootTitle")
       spans     <- value.field("spans").flatMap(_.asArr).map(_.flatMap(span))
-      billed    <- value.field("billed").flatMap(_.asBool)
-      target    <- value.field("target").flatMap(ZohoTarget.decode)
+      sentTo    <- value.field("sentTo").fold(Some(None))(t => ZohoTarget.decode(t).map(Some(_)))
       createdAt <- value.field("createdAt").flatMap(_.asNum)
       entries   <- value.field("entries").flatMap(_.asArr).map(_.flatMap(entry))
-    yield SubmissionRecord(id, root, rootTitle, spans, billed, target, createdAt.toLong, entries)
+    yield SubmissionRecord(id, root, rootTitle, spans, sentTo, createdAt.toLong, entries)
 
 /** The one sentence for each thing, so every surface says it the same way. `stamp` writes an instant in the user's
   * zone, `Oct 18, 14:05`; `dayLabel` a civil day, `Thu 2026-10-08`.
@@ -246,5 +243,7 @@ object Words:
   def submission(s: SubmissionRecord, stamp: Long => String): String =
     val entries = s.entries.map(e => s"${dayLabel(e.day)} ${hm(e.minutes * 60_000)}").mkString(", ")
     if s.legacy then s"Sent per day on ${stamp(s.createdAt)}, before submissions recorded their stretches: $entries"
-    else if s.billed then s"Sent to Zoho on ${stamp(s.createdAt)}: $entries; covers ${spans(s, stamp)}"
+    else if s.sentTo.isDefined && s.entries.isEmpty then
+      s"Marked sent on ${stamp(s.createdAt)}, but bb knows of no Zoho entry for it: look in Zoho, and undo this to bill it; covers ${spans(s, stamp)}"
+    else if s.sentTo.isDefined then s"Sent to Zoho on ${stamp(s.createdAt)}: $entries; covers ${spans(s, stamp)}"
     else s"Settled without billing on ${stamp(s.createdAt)}; covers ${spans(s, stamp)}"

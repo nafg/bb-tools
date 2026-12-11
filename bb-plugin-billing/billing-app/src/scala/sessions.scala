@@ -451,13 +451,14 @@ object SessionsView:
       )
 
     /** Leaves out or puts back the stretches one at a time, counting them off as each is saved. */
-    private def leaveOut(keys: Vector[String], out: Boolean): Callback =
+    private def leaveOut(stretches: Vector[Span], out: Boolean): Callback =
       $.props.flatMap { p =>
+        val keys                     = stretches.map(_.key)
         def from(i: Int): Callback =
           if i == keys.length then $.modState(_.copy(busy = false, saving = None)) >> reloadCurrent
           else
             Callback.future(
-              rpc(p.call, BillingRpc.SetExcluded(keys(i), out))
+              rpc(p.call, BillingRpc.SetExcluded(stretches(i), out))
                 .map(_ => $.modState(st => st.copy(saving = st.saving.map(_.copy(done = i + 1)))) >> from(i + 1))
                 .recover { case e =>
                   $.modState(st => st.copy(busy = false, saving = None, leaving = st.leaving -- keys, error = Some(errorMessage(e))))
@@ -781,7 +782,10 @@ object SessionsView:
           // A generous target, so a click meant for it does not land on the mark and tick it instead.
           ^.className := "absolute right-0 bottom-0 z-10 rounded border border-border bg-background px-2 py-1 text-[10px] leading-none hover:bg-muted",
           ^.disabled  := s.busy,
-          ^.onClick ==> ((e: ReactMouseEvent) => e.stopPropagationCB >> leaveOut(keys, out = !isOut)),
+          ^.onClick ==> ((e: ReactMouseEvent) =>
+            e.stopPropagationCB >>
+              leaveOut(members.map(m => Span(m.window.threadId, m.window.start, m.window.end)), out = !isOut)
+          ),
           if keys.exists(s.leaving) then (if isOut then "putting back…" else "leaving out…")
           else if isOut then "put back"
           else "leave out"
@@ -1298,10 +1302,11 @@ object SessionsView:
             ^.className := "flex flex-wrap items-center gap-2",
             <.span(
               ^.className := "font-medium",
-              if r.billed then
-                s"Sent to Zoho ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\" to ${r.target.customerName}: ${r.target.projectName} / ${r.target.taskName}"
-              else
-                s"Settled without billing ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\", ${counted(r.spans.length, "stretch")}, ${hoursMinutes(r.spans.map(sp => sp.end - sp.start).sum.toDouble)}"
+              r.sentTo match
+                case Some(target) =>
+                  s"Sent to Zoho ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\" to ${Words.target(target)}"
+                case None         =>
+                  s"Settled without billing ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\", ${counted(r.spans.length, "stretch")}, ${hoursMinutes(r.spans.map(sp => sp.end - sp.start).sum.toDouble)}"
             ),
             <.button(
               ^.`type`    := "button",

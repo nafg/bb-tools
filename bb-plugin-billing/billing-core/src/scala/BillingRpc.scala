@@ -48,7 +48,7 @@ enum BillingRpc[Reply]:
   case Summarize(threadId: String, subthreads: Boolean, pick: DraftPick) extends BillingRpc[Reply.Ok]
 
   /** Strikes a stretch out of every draft, or puts it back. */
-  case SetExcluded(windowKey: String, excluded: Boolean) extends BillingRpc[Reply.Ok]
+  case SetExcluded(stretch: Span, excluded: Boolean) extends BillingRpc[Reply.Ok]
 
   /** The user's own notes for a day's entry; `None` returns to the generated notes. */
   case SetNotes(threadId: String, day: CivilDate, notes: Option[String]) extends BillingRpc[Reply.Ok]
@@ -121,7 +121,7 @@ enum BillingRpc[Reply]:
         Wire.obj("threadId" -> Str(threadId), "subthreads" -> Bool(subthreads), "pick" -> pick.encode)
       case Summarize(threadId, subthreads, pick) =>
         Wire.obj("threadId" -> Str(threadId), "subthreads" -> Bool(subthreads), "pick" -> pick.encode)
-      case SetExcluded(windowKey, excluded) => Wire.obj("windowKey" -> Str(windowKey), "excluded" -> Bool(excluded))
+      case SetExcluded(stretch, excluded)   => Wire.obj("windowKey" -> Str(stretch.key), "excluded" -> Bool(excluded))
       case SetNotes(threadId, day, notes)   =>
         Wire.obj("threadId" -> Str(threadId), "day" -> Str(day.iso), "notes" -> Wire.opt(notes.map(Str.apply)))
       case Decide(threadId, subthreads, key, allocation) =>
@@ -252,7 +252,9 @@ object BillingRpc:
       case "draft"             => for threadId <- required("threadId"); p <- pick yield Draft(threadId, subthreads, p)
       case "summarize"         =>
         for threadId <- required("threadId"); p <- pick yield Summarize(threadId, subthreads, p)
-      case "setExcluded"       => required("windowKey").map(SetExcluded(_, flag("excluded", default = true)))
+      case "setExcluded"       =>
+        required("windowKey").flatMap(Span.parse(_).toRight("windowKey must name a stretch"))
+          .map(SetExcluded(_, flag("excluded", default = true)))
       case "setNotes"          =>
         for threadId <- required("threadId"); day <- date("day")
         yield SetNotes(threadId, day, input.field("notes").flatMap(_.asStr).map(_.trim).filter(_.nonEmpty))

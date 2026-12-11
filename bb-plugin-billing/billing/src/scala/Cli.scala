@@ -267,11 +267,11 @@ object Cli:
           planFor(root, withSummaries = flags.contains("summaries")).map(p => ok(Text.plan(p, service.blockers(p))))
         )
       case Some("exclude") | Some("include") =>
-        orErr(positional.headOption.filter(_.count(_ == '|') == 2).toRight(
+        orErr(positional.headOption.flatMap(Span.parse).toRight(
           "a window key from `bb billing plan` is required"
-        )) { key =>
+        )) { stretch =>
           val out = argv.headOption.contains("exclude")
-          commands.run(BillingRpc.SetExcluded(key, out)).map(_ =>
+          commands.run(BillingRpc.SetExcluded(stretch, out)).map(_ =>
             ok(if out then "Window left out." else "Window included.")
           )
         }

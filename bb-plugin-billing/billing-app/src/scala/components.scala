@@ -615,7 +615,7 @@ object SubmissionsView:
               ^.className := buttonClass,
               ^.disabled  := s.busy,
               ^.onClick --> undo(sub.id),
-              if sub.billed then "Undo this send" else "Undo this settle"
+              if sub.sentTo.isDefined then "Undo this send" else "Undo this settle"
             )
           )
         }.toVdomArray

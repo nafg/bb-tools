@@ -399,15 +399,11 @@ final class Service(
     submissionsOf: String => Int)
 
   private def ledgerOf(): Covered =
-    val struck = Coverage.of(store.excludedWindows().toVector.flatMap { key =>
-      key.split('|') match
-        case Array(t, s, e) => s.toLongOption.zip(e.toLongOption).map((a, b) => Span(t, a, b))
-        case _              => None
-    })
+    val struck = Coverage.of(store.leftOut())
     val subs   = store.submissionsOf(None)
     val counts = subs.flatMap(sub => sub.spans.map(_.threadId).distinct).groupMapReduce(identity)(_ => 1)(_ + _)
     Covered(
-      subs.flatMap(sub => sub.spans.map(sp => CoveredBy(sub.id, sub.billed, sp))),
+      subs.flatMap(sub => sub.spans.map(sp => CoveredBy(sub.id, billed = sub.sentTo.isDefined, sp))),
       struck,
       GivenAway.of(store.decisions()),
       t => counts.getOrElse(t, 0)
@@ -459,8 +455,7 @@ final class Service(
           spans = s.spans.map(sp =>
             SubmissionSpan(sp.threadId, titles.getOrElse(sp.threadId, sp.threadId), sp.start, sp.end)
           ),
-          billed = s.billed,
-          target = s.target,
+          sentTo = s.sentTo,
           createdAt = s.createdAt.toLong,
           entries = store.entriesOf(s.id)
         )
@@ -1082,9 +1077,9 @@ final class Service(
                        .map(t -> _)
                    }
           days   = entries.map(_.day)
-          existing <- (days.minOption, days.maxOption) match
-                        case (Some(from), Some(to)) if s.target.projectId.nonEmpty =>
-                          zoho.clientOrFail().flatMap(_.timeEntries(from, to, s.target.projectId)).map { es =>
+          existing <- (days.minOption, days.maxOption, s.sentTo) match
+                        case (Some(from), Some(to), Some(target)) =>
+                          zoho.clientOrFail().flatMap(_.timeEntries(from, to, target.projectId)).map { es =>
                             val mine = store.allEntryIds()
                             (
                               es.filterNot(e => mine(e.timeEntryId)).filter(e => days.contains(e.date)),
@@ -1176,11 +1171,9 @@ final class Service(
         }.recover { case e => (Vector.empty, Some(errorMessage(e))) }
       case _                               => Future.successful((Vector.empty, None))
 
-  def setExcluded(windowKey: String, excluded: Boolean): Unit =
-    windowKey.split('|').headOption.foreach { threadId =>
-      store.setExcluded(windowKey, threadId, excluded)
-      changes(Change.LeftOut(threadId))
-    }
+  def setLeftOut(stretch: Span, leftOut: Boolean): Unit =
+    store.setLeftOut(stretch, leftOut)
+    changes(Change.LeftOut(stretch.threadId))
 
   def setNotes(root: String, day: String, notes: Option[String]): Unit =
     store.setNotesOverride(root, day, notes)
@@ -1280,8 +1273,7 @@ final class Service(
         submission.spans.map(sp =>
           SubmissionSpan(sp.threadId, titles.getOrElse(sp.threadId, sp.threadId), sp.start, sp.end)
         ),
-        submission.billed,
-        submission.target,
+        submission.sentTo,
         submission.createdAt.toLong,
         entries
       )
@@ -1315,14 +1307,19 @@ final class Service(
       case Left(error)                                => Future.successful(Left(error))
       case Right(p) if p.confirmed != confirmed       =>
         Future.successful(Left("What this would send changed after it was confirmed; nothing was sent. Look at it again."))
-      case Right(p) if billed && blockers(p).nonEmpty => Future.successful(Left(blockers(p).mkString("; ")))
-      case Right(p) if p.covered.isEmpty              => Future.successful(Left("nothing to cover"))
+      case Right(p) if p.plan.windows.isEmpty         => Future.successful(Left("no stretch to send or settle"))
       case Right(p) if billed                         =>
-        unseenHandEntries(p).flatMap {
-          case Some(why) => Future.successful(Left(why))
-          case None      => record(root, p, billed)
-        }
-      case Right(p)                                   => record(root, p, billed)
+        p.target.filter(_ => blockers(p).isEmpty) match
+          case None         => Future.successful(Left(blockers(p).mkString("; ")))
+          case Some(target) =>
+            unseenHandEntries(p).flatMap {
+              case Some(why) => Future.successful(Left(why))
+              case None      => send(root, p, target)
+            }
+      case Right(p)                                   =>
+        val submission = newSubmission(root, p, sentTo = None)
+        store.recordSubmission(submission)
+        Future.successful(Right(stands(submission)))
     }
 
   /** Entries made in Zoho by hand on the plan's days that the plan did not show, read from Zoho now: what was shown may
@@ -1344,83 +1341,82 @@ final class Service(
         }
       case _                               => Future.successful(None)
 
-  /** Records the plan as a submission, sending its entries to Zoho when `billed`. */
-  private def record(root: String, p: PlanResult, billed: Boolean): Future[Either[String, SubmitOutcome]] =
-        val id                                    = s"sub-${js.Date.now().toLong}-${root.takeRight(6)}"
-        val submission                            = Submission(
-          id = id,
-          rootThreadId = root,
-          spans = p.plan.windows.map(w => Span(w.threadId, w.start, w.end)),
-          billed = billed,
-          target = p.target.getOrElse(ZohoTarget("", "", "", "", "", "")),
-          createdAt = js.Date.now()
-        )
-        // The submission stands: its stretches are no longer unbilled.
-        def stands(): SubmitOutcome =
-          store.clearNotesOverrides(root)
-          changes(Change.Submitted(submission.spans.map(_.threadId).toSet + root), Change.NotesEdited(root))
-          SubmitOutcome(submission, store.entriesOf(id))
-        // A submission that was recorded before Zoho failed part way. It is withdrawn only when Zoho surely has none of
-        // it; otherwise its stretches stay billed, since offering them again could bill the client twice.
-        def failed(e: Throwable): Either[String, SubmitOutcome] =
-          val sent    = store.entriesOf(id)
-          val unsent  = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
-          val already =
-            if sent.isEmpty then ""
-            else s"Sent ${sent.map(s => s"${s.day} ${Durations.hoursMinutes(s.minutes * 60_000)}").mkString(", ")} to Zoho. "
-          e match
-            case _: ZohoRefusal if sent.isEmpty =>
-              store.deleteSubmission(id)
-              Left(s"Nothing was sent: ${errorMessage(e)}")
-            case _: ZohoRefusal                 =>
-              val _ = stands()
-              Left(
-                s"${already}Not sent: ${unsent.mkString(", ")}, because ${errorMessage(e)}. All of this time counts as sent: " +
-                  s"undo submission $id to take it back, or enter the missing days in Zoho by hand."
-              )
-            case _                              =>
-              val _     = stands()
-              val later = unsent.drop(1)
-              Left(
-                s"${already}Zoho may or may not have the entry for ${unsent.take(1).mkString}, because ${errorMessage(e)}. " +
-                  (if later.isEmpty then "" else s"Not sent: ${later.mkString(", ")}. ") +
-                  s"So that nothing is billed twice, all of this time counts as sent. Look in Zoho: delete that entry if it is there, then undo submission $id and send again."
-              )
-        if !billed then
-          store.recordSubmission(submission)
-          Future.successful(Right(stands()))
-        else
-          for
-            client  <- zoho.clientOrFail()
-            userId  <- zoho.userId()
-            target   = p.target.get
-            _        = store.recordSubmission(submission)
-            outcome <- p.entries.foldLeft(Future.unit)((before, e) =>
-                         before.flatMap(_ =>
-                           client
-                             .createTimeEntry(ZohoTimeEntryBody(
-                               target.projectId,
-                               target.taskId,
-                               userId,
-                               e.day,
-                               ZohoEntries.logTime(e.billedMinutes),
-                               ZohoEntries.notes(e.notes)
-                             ))
-                             .map { zohoId =>
-                               store.recordEntry(
-                                 id,
-                                 SubmissionEntry(e.day, zohoId, e.billedMinutes, ZohoEntries.notes(e.notes))
-                               )
-                               bb.log.info(s"created Zoho time entry $zohoId: ${e.day} ${ZohoEntries.logTime(
-                                   e.billedMinutes
-                                 )} ${target.projectName} / ${target.taskName} for thread $root")
-                             }
+  private def newSubmission(root: String, p: PlanResult, sentTo: Option[ZohoTarget]): Submission =
+    Submission(
+      id = s"sub-${js.Date.now().toLong}-${root.takeRight(6)}",
+      rootThreadId = root,
+      spans = p.plan.windows.map(w => Span(w.threadId, w.start, w.end)),
+      sentTo = sentTo,
+      createdAt = js.Date.now()
+    )
+
+  /** What follows from a recorded submission that stands: its stretches are no longer unbilled. */
+  private def stands(submission: Submission): SubmitOutcome =
+    val root = submission.rootThreadId
+    store.clearNotesOverrides(root)
+    changes(Change.Submitted(submission.spans.map(_.threadId).toSet + root), Change.NotesEdited(root))
+    SubmitOutcome(submission, store.entriesOf(submission.id))
+
+  /** Sends the plan's entries to Zoho, recorded as a submission before the first is asked for. */
+  private def send(root: String, p: PlanResult, target: ZohoTarget): Future[Either[String, SubmitOutcome]] =
+    val submission = newSubmission(root, p, Some(target))
+    val id         = submission.id
+    // Zoho failed part way. The submission is withdrawn only when Zoho surely has none of it; otherwise its stretches
+    // stay billed, since offering them again could bill the client twice.
+    def failed(e: Throwable): Either[String, SubmitOutcome] =
+      val sent    = store.entriesOf(id)
+      val unsent  = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
+      val already =
+        if sent.isEmpty then ""
+        else s"Sent ${sent.map(s => s"${s.day} ${Durations.hoursMinutes(s.minutes * 60_000)}").mkString(", ")} to Zoho. "
+      e match
+        case _: ZohoRefusal if sent.isEmpty =>
+          store.deleteSubmission(id)
+          Left(s"Nothing was sent: ${errorMessage(e)}")
+        case _: ZohoRefusal                 =>
+          val _ = stands(submission)
+          Left(
+            s"${already}Not sent: ${unsent.mkString(", ")}, because ${errorMessage(e)}. All of this time counts as sent: " +
+              s"undo submission $id to take it back, or enter the missing days in Zoho by hand."
+          )
+        case _                              =>
+          val _     = stands(submission)
+          val later = unsent.drop(1)
+          Left(
+            s"${already}Zoho may or may not have the entry for ${unsent.take(1).mkString}, because ${errorMessage(e)}. " +
+              (if later.isEmpty then "" else s"Not sent: ${later.mkString(", ")}. ") +
+              s"So that nothing is billed twice, all of this time counts as sent. Look in Zoho: delete that entry if it is there, then undo submission $id and send again."
+          )
+    for
+      client  <- zoho.clientOrFail()
+      userId  <- zoho.userId()
+      _        = store.recordSubmission(submission)
+      outcome <- p.entries.foldLeft(Future.unit)((before, e) =>
+                   before.flatMap(_ =>
+                     client
+                       .createTimeEntry(ZohoTimeEntryBody(
+                         target.projectId,
+                         target.taskId,
+                         userId,
+                         e.day,
+                         ZohoEntries.logTime(e.billedMinutes),
+                         ZohoEntries.notes(e.notes)
+                       ))
+                       .map { zohoId =>
+                         store.recordEntry(
+                           id,
+                           SubmissionEntry(e.day, zohoId, e.billedMinutes, ZohoEntries.notes(e.notes))
                          )
-                       ).transform {
-                         case Success(_) => Success(Right(stands()))
-                         case Failure(e) => Success(failed(e))
+                         bb.log.info(s"created Zoho time entry $zohoId: ${e.day} ${ZohoEntries.logTime(
+                             e.billedMinutes
+                           )} ${target.projectName} / ${target.taskName} for thread $root")
                        }
-          yield outcome
+                   )
+                 ).transform {
+                   case Success(_) => Success(Right(stands(submission)))
+                   case Failure(e) => Success(failed(e))
+                 }
+    yield outcome
 
   /** Deletes a submission: its Zoho entries go, and the stretches it covered are unbilled again. Any submission, in any
     * order, since billed is only ever what the remaining submissions cover.
@@ -1478,24 +1474,26 @@ final class Service(
   /** What was sent for a customer in a day range, one line per thread under each project and task. */
   def report(customerId: String, from: String, to: String): Future[Report] =
     val rows   = store.entriesBetween(customerId, from, to)
-    val groups = rows.groupBy((s, _) => (s.rootThreadId, s.target.projectId, s.target.taskId)).toVector
+    val groups = rows.groupBy((threadId, target, _) => (threadId, target.projectId, target.taskId)).toVector
     Future
-      .traverse(groups) { case ((threadId, _, _), es) =>
+      .traverse(groups) { case ((threadId, _, _), sent) =>
+        val entries = sent.map(_._3)
+        val target  = sent.head._2
         threadTitle(threadId).map { title =>
           ReportLine(
             threadId,
             title,
-            es.map(_._2.minutes).sum,
-            es.map(_._2.day).distinct.sorted,
-            es.head._1.target.projectName,
-            es.head._1.target.taskName
+            entries.map(_.minutes).sum,
+            entries.map(_.day).distinct.sorted,
+            target.projectName,
+            target.taskName
           )
         }
       }
       .map(lines =>
         Report(
           customerId,
-          rows.headOption.map(_._1.target.customerName).getOrElse(customerId),
+          rows.headOption.map(_._2.customerName).getOrElse(customerId),
           from,
           to,
           lines.sortBy(l => (l.days.headOption, l.title))

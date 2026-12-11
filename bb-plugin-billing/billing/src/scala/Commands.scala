@@ -103,7 +103,7 @@ final class Commands(
         service.planOf(threadId, subthreads, pick).flatMap(orFail)
       case BillingRpc.Summarize(threadId, subthreads, pick) =>
         service.summarize(threadId, subthreads, pick).flatMap(orFail)
-      case BillingRpc.SetExcluded(windowKey, excluded) => Future.successful(service.setExcluded(windowKey, excluded))
+      case BillingRpc.SetExcluded(stretch, excluded)   => Future.successful(service.setLeftOut(stretch, excluded))
       case BillingRpc.SetNotes(threadId, day, notes)   =>
         Future.successful(service.setNotes(threadId, day.iso, notes))
       case BillingRpc.Decide(threadId, subthreads, key, a)       =>

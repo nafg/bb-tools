@@ -4,6 +4,16 @@ package billingcore
 final case class Span(threadId: String, start: Long, end: Long):
   def durationMs: Long = end - start
 
+  /** The stable text form, the same as [[activitycore.Window.key]] gives a stretch: `thread|start|end`. */
+  def key: String = s"$threadId|$start|$end"
+
+object Span:
+  def parse(key: String): Option[Span] =
+    key.split('|') match
+      case Array(thread, start, end) if thread.nonEmpty =>
+        for s <- start.toLongOption; e <- end.toLongOption yield Span(thread, s, e)
+      case _                                            => None
+
 /** What is covered, per thread, by the submissions that exist. Billed is a property of each stretch of recording: it
   * lies inside a submission's spans or it does not. There is no "billed until"; "up to here" is only a way to pick
   * stretches for a submission.

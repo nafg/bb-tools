@@ -159,4 +159,4 @@ object Text:
 
   def submission(s: SubmissionRecord, cal: Calendar): String =
     s"- ${Words.submission(s, stamp(cal))} [${s.id}]" +
-      (if s.billed then s.entries.map(e => s" (entry ${e.timeEntryId})").mkString else "")
+      s.entries.map(e => s" (entry ${e.timeEntryId})").mkString
