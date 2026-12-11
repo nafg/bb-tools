@@ -146,7 +146,7 @@ final class Controller(
   // Playback is tab-wide rather than part of the voice-session state machine.
   private val player = new Player(rpcCall, () => playerChanged(), reportPlayback)
 
-  /** Records a heard reply as an activity span; sent so it still lands if the
+  /** Records a heard stretch of a reply as an activity span; sent so it still lands if the
     * page is closing.
     */
   private def reportPlayback(threadId: String, source: ActivitySource, startAt: Double, endAt: Double): Unit =

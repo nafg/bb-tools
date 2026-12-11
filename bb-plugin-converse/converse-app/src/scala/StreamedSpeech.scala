@@ -27,7 +27,7 @@ final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynami
   private var failure          = Option.empty[Throwable]
   private var playing          = false
   private var nextStartTime    = 0.0
-  private var onFirstSound: Double => Unit = _ => ()
+  private var onFirstSound: () => Unit = () => ()
   private val scheduled        = mutable.Set.empty[AudioBufferSourceNode]
   private val arrivedPromise   = Promise[Unit]()
   private val finishedPromise  = Promise[Unit]()
@@ -38,14 +38,17 @@ final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynami
   readNext()
 
   /** Starts playing what has arrived and what is still to come. Completes
-    * once all of it has played; `onFirstSound` gets the time (as Date.now())
-    * its first sound is due.
+    * once all of it has played; `onFirstSound` is called as its first sound
+    * is scheduled.
     */
-  def play(onFirstSound: Double => Unit): Future[Unit] =
+  def play(onFirstSound: () => Unit): Future[Unit] =
     this.onFirstSound = onFirstSound
     playing = true
     scheduleReady()
     finishedPromise.future
+
+  /** Whether audio is scheduled that has not finished playing. */
+  def hasAudioPlaying: Boolean = scheduled.nonEmpty
 
   /** Stops reading and silences everything scheduled. */
   def stop(): Unit =
@@ -124,7 +127,7 @@ final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynami
     // Back to back with the previous piece, unless it already ran out.
     val startTime = math.max(nextStartTime, ctx.currentTime + LeadSeconds)
     if scheduled.isEmpty && nextStartTime == 0 then
-      onFirstSound(js.Date.now() + (startTime - ctx.currentTime) * 1000)
+      onFirstSound()
     nextStartTime = startTime + frames / ctx.sampleRate
     scheduled += source
     source.onended = (_: js.Dynamic) =>

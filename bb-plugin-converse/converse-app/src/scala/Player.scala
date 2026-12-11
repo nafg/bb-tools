@@ -5,7 +5,7 @@ import conversecore.*
 import scala.collection.mutable
 import scala.concurrent.{Future, Promise}
 import scala.scalajs.js
-import scala.scalajs.js.timers.setTimeout
+import scala.scalajs.js.timers.{clearInterval, setInterval, setTimeout}
 import scala.util.{Failure, Success}
 
 /** Owns audio output for the tab: splits text into speech chunks (markdown
@@ -18,9 +18,9 @@ import scala.util.{Failure, Success}
 final class Player(
     rpcCall: js.Function2[String, js.Any, js.Promise[js.Dynamic]],
     onChange: () => Unit,
-    // Each reply that was heard, once it ends or is cut off: its thread,
-    // whether it was session speech or a replay, and when its audio first
-    // played and stopped.
+    // Each stretch of a reply that was heard, once the reply ends or is cut
+    // off: its thread, whether it was session speech or a replay, and when the
+    // stretch started and ended.
     onPlayback: (String, ActivitySource, Double, Double) => Unit
 ):
   private final case class QueuedSpeech(
@@ -48,9 +48,11 @@ final class Player(
   private var abortCtl: js.Dynamic       = null
   private var currentSettled: Promise[Boolean] = null
   private val queuedSpeech = mutable.Queue.empty[QueuedSpeech]
-  // When the current reply's audio first played; NaN until it does.
-  private var playbackStartedAt: Double = Double.NaN
-  // Reports the current reply's playback span, at most once.
+  private var heardTime: HeardTime = HeardTime.start
+  // The audio clock when the current reply was last checked for sound.
+  private var lastAudioTime: Double = Double.NaN
+  // Stops checking whether the current reply is sounding, and reports what was
+  // heard of it, at most once.
   private var finishPlayback: () => Unit = null
 
   private def debug(message: String): Unit =
@@ -153,11 +155,23 @@ final class Player(
       startNextQueuedSpeech()
       settled.future
 
-  /** Marks the current reply's audio as playing (from `at`, as Date.now()),
-    * the first time.
+  /** Whether the current reply's audio is coming out now. Audio that is
+    * scheduled is silent while the audio clock stands still, which the
+    * context's state does not always tell.
     */
-  private def markPlaying(gen: Int, at: Double = js.Date.now()): Unit =
-    if generation == gen && playbackStartedAt.isNaN then playbackStartedAt = at
+  private def isSounding: Boolean =
+    if ttsMode == "server" then
+      val audioTime = if audioContext == null then Double.NaN else audioContext.currentTime
+      val advanced  = audioTime != lastAudioTime
+      lastAudioTime = audioTime
+      advanced && !paused && (currentAudio != null || (currentStream != null && currentStream.hasAudioPlaying))
+    else
+      !paused && !js.isUndefined(js.Dynamic.global.speechSynthesis) &&
+        js.Dynamic.global.speechSynthesis.speaking.asInstanceOf[Boolean]
+
+  /** Notes that the current reply's audio is starting. */
+  private def markPlaying(gen: Int): Unit =
+    if generation == gen then heardTime = heardTime.sample(js.Date.now(), sounding = true)
 
   private def startNextQueuedSpeech(): Unit =
     if !speakingActive && !held && queuedSpeech.nonEmpty then
@@ -168,14 +182,20 @@ final class Player(
       currentThread = item.sourceThread
       currentVoice = null
       currentSettled = item.settled
-      playbackStartedAt = Double.NaN
+      heardTime = HeardTime.start
+      lastAudioTime = Double.NaN
+      val sampling = setInterval(HeardTime.SampleEveryMs) {
+        heardTime = heardTime.sample(js.Date.now(), isSounding)
+      }
       var reported = false
       finishPlayback = () =>
         if !reported then
           reported = true
-          // A reply that never started playing (stopped while still fetching)
-          // was not heard, so it has no span.
-          if !playbackStartedAt.isNaN then onPlayback(item.sourceThread, item.source, playbackStartedAt, js.Date.now())
+          clearInterval(sampling)
+          heardTime
+            .sample(js.Date.now(), sounding = false)
+            .stretches
+            .foreach(stretch => onPlayback(item.sourceThread, item.source, stretch.start, stretch.end))
       onChange()
       val done = resolveThreadVoice(item.sourceThread).zip(threadTitles(item.text)).flatMap { (voice, titles) =>
         if generation != gen then Future.unit
@@ -390,7 +410,7 @@ final class Player(
     else
       currentStream = speech
       speech
-        .play(at => markPlaying(gen, at))
+        .play(() => markPlaying(gen))
         .andThen { case _ => if currentStream eq speech then currentStream = null }
         .recover { case e =>
           debug(s"playback failed: ${e.getMessage}")
