@@ -547,7 +547,9 @@ final class Service(
     val now = js.Date.now().toLong
     calendar().flatMap { (cal, _) =>
       // The last month, reaching back to the day before `at` when that is older, so the session holding it is whole.
-      val from = at.fold(now - SessionHistoryMs)(a => math.min(now - SessionHistoryMs, cal.dayStart(a) - 24 * 3600_000L))
+      // It starts where a local day does, as the ledgers' reads do: the recording is cut there either way, so a stretch
+      // has the same key here as in its ledger.
+      val from = cal.dayStart(at.fold(now - SessionHistoryMs)(a => math.min(now - SessionHistoryMs, a - 24 * 3600_000L)))
       intervalsOfLiveThreads(from, now).zip(agentSpansOfLiveThreads(from, now)).flatMap {
         case (Left(error), _)       => Future.successful(Left(error))
         case (Right(all), agentSpans) =>
