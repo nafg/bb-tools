@@ -468,7 +468,15 @@ def plugin(bb: BbApi): Unit =
       // JSON: the browser detector's speechProbability, rms and judgedAtMs
       // (relative to speech_start_at) for each frame it judged, from the
       // recording's pre-roll to its end.
-      "ALTER TABLE utterances ADD COLUMN judged_frames TEXT"
+      "ALTER TABLE utterances ADD COLUMN judged_frames TEXT",
+      // A playback recorded as lasting 117 hours, from before only sounding
+      // audio was counted, ends instead when the user's view of the thread
+      // during that reply did. Replacing the row gives it a new seq, so readers
+      // of activitySpans, which know it by its id, get the new end.
+      """INSERT OR REPLACE INTO activity_spans (id, kind, source, thread_id, start_at, end_at, session_id)
+        |SELECT id, kind, source, thread_id, start_at, 1795767266215, session_id
+        |FROM activity_spans
+        |WHERE id = 'fd8c2945-2916-44d9-8e09-46fa28cfa3e3'""".stripMargin
     )
   )
   val awaitingReplies = AwaitingReplies(db)
@@ -2439,7 +2447,8 @@ def plugin(bb: BbApi): Unit =
       },
       "activitySpans" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
         // Spans recorded after `afterSeq`, oldest first; a reader keeps the
-        // last seq it saw and asks for those after it. `oldestSeq` is the
+        // last seq it saw and asks for those after it. A corrected span comes
+        // again, with the same id and a new seq. `oldestSeq` is the
         // smallest seq still held, so a reader whose last seq is older can tell
         // that spans it never saw were purged.
         val afterSeq = input.afterSeq.asInstanceOf[js.UndefOr[Double]].getOrElse(0.0)
