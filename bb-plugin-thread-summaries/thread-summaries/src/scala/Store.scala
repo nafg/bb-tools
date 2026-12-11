@@ -2,6 +2,7 @@ package threadsummaries
 
 import bbplugin.*
 import bbplugin.Dyn.str
+import threadsummariescore.ClosedSessions
 
 import scala.scalajs.js
 
@@ -82,11 +83,16 @@ final class Store(storage: BbStorageArea):
         |  line TEXT NOT NULL,
         |  model TEXT NOT NULL,
         |  written_at INTEGER NOT NULL
+        |)""".stripMargin,
+      """CREATE TABLE closed_sessions (
+        |  id INTEGER PRIMARY KEY CHECK (id = 0),
+        |  finished_through INTEGER NOT NULL,
+        |  written_at_close INTEGER
         |)""".stripMargin
     )
   )
 
-  /** One model call: `kind` is `session`, `bootstrap` or `lines`. */
+  /** One model call: `kind` is `session`, `bootstrap`, `lines` or `notes` (for no thread). */
   def recordRun(threadId: String, kind: String, model: String, usage: Usage): Unit =
     val _ = db
       .prepare(
@@ -196,6 +202,16 @@ final class Store(storage: BbStorageArea):
     val _ = db
       .prepare("INSERT OR REPLACE INTO stretch_line (window_key, through_seq, line, model, written_at) VALUES (?, ?, ?, ?, ?)")
       .run(l.windowKey, l.throughSeq.toDouble, l.line, model, js.Date.now())
+
+  /** How far the writing of closed sessions has got; None before it first runs. */
+  def closedSessions(): Option[ClosedSessions] =
+    db.prepare("SELECT finished_through, written_at_close FROM closed_sessions").get().toOption
+      .map(r => ClosedSessions(long(r.finished_through), Dyn.number(r.written_at_close).map(_.toLong)))
+
+  def putClosedSessions(c: ClosedSessions): Unit =
+    val _ = db
+      .prepare("INSERT OR REPLACE INTO closed_sessions (id, finished_through, written_at_close) VALUES (0, ?, ?)")
+      .run(c.finishedThrough.toDouble, c.writtenAtClose.fold[js.Any](null)(_.toDouble))
 
   /** How many entries, session summaries, bootstrapped briefs and stretch lines are stored. */
   def counts(): (Long, Long, Long, Long) =

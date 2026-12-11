@@ -92,6 +92,18 @@ object Prompts:
        |THE HISTORY:
        |$transcript""".stripMargin
 
+  private val InvoiceRules: String =
+    """The client pays for the work but does not read the code. Say what the work means for them or their users (a bug
+      |fixed, a feature added or changed, a risk removed, a problem found, a decision made) in words they would use.
+      |Never use names from the code (classes, functions, files, settings, libraries, tests) or counts of code changes;
+      |a merge request or task number may be named. Work the client would not notice, such as restructuring code or
+      |tests, gets one plain phrase saying what it was for (for example "simplified the server's startup code so later
+      |changes are safer"), not a phrase per change.
+      |
+      |Write it as the work itself, with no actor: never mention the developer, the agent, threads, tools, reviews, who
+      |asked or agreed to what, or internal steps such as rebasing, branches, worktrees, rebuilding or retrying. Leave
+      |out open questions and next steps.""".stripMargin
+
   /** The prompt for the lines of a session's stretches. They are written from the session's `summary`, not from its
     * transcript, so that they cannot say anything the summary does not; None when nothing happened in the thread
     * during the session and the user only looked at it.
@@ -112,16 +124,7 @@ object Prompts:
        |did after a stretch counts toward the stretch whose request set it going. One or two sentences, at most 300
        |characters, in plain past tense.
        |
-       |The client pays for the work but does not read the code. Say what the work means for them or their users (a bug
-       |fixed, a feature added or changed, a risk removed, a problem found, a decision made) in words they would use.
-       |Never use names from the code (classes, functions, files, settings, libraries, tests) or counts of code changes;
-       |a merge request or task number may be named. Work the client would not notice, such as restructuring code or
-       |tests, gets one plain phrase saying what it was for (for example "simplified the server's startup code so later
-       |changes are safer"), not a phrase per change.
-       |
-       |Write it as the work itself, with no actor: never mention the developer, the agent, threads, tools, reviews, who
-       |asked or agreed to what, or internal steps such as rebasing, branches, worktrees, rebuilding or retrying. Leave
-       |out open questions and next steps. Do not claim more than the notes say: work that was only planned or
+       |$InvoiceRules Do not claim more than the notes say: work that was only planned or
        |investigated is not done.
        |
        |A result is claimed once, in the stretch it belongs to. A stretch in which the user wrote nothing, or that the
@@ -152,6 +155,35 @@ object Prompts:
         answer.substring(start + lineMarker(i + 1).length, end).replaceAll("\\s+", " ").trim
       }
       Either.cond(lines.forall(_.nonEmpty), lines, "one of the answer's lines is empty")
+
+  private def dayMarker(day: String): String = s"===DAY $day==="
+
+  /** The prompt for the notes of each day's time entry, from the lines of that day's stretches in order. */
+  def dayNotes(days: Vector[(String, Vector[String])]): String =
+    s"""Below are days of work done for a client, each with the invoice line of every stretch of work that day. For each
+       |day, write the notes of its time entry as the client will read them: one paragraph of at most 450 characters, in
+       |plain past tense, that tells what was accomplished that day. Put first what the client or their users would
+       |notice, group the rest by what it was for, and drop repetition. Say only what the lines say.
+       |
+       |$InvoiceRules
+       |
+       |Answer in exactly this format:
+       |${days.map((day, _) => s"${dayMarker(day)}\n<the notes>").mkString("\n")}
+       |
+       |THE DAYS:
+       |${days.map((day, lines) => s"Day $day:\n" + lines.map("  - " + _).mkString("\n")).mkString("\n\n")}""".stripMargin
+
+  /** The answer's notes, by day. */
+  def parseDayNotes(answer: String, days: Vector[String]): Either[String, Map[String, String]] =
+    val starts = days.map(day => day -> answer.indexOf(dayMarker(day)))
+    starts.collectFirst { case (day, -1) => day } match
+      case Some(day) => Left(s"the answer lacks notes for $day")
+      case None      =>
+        val notes = starts.map { (day, start) =>
+          val end = starts.map(_._2).filter(_ > start).minOption.getOrElse(answer.length)
+          day -> answer.substring(start + dayMarker(day).length, end).replaceAll("\\s+", " ").trim
+        }
+        notes.find(_._2.isEmpty).fold(Right(notes.toMap))((day, _) => Left(s"the answer's notes for $day are empty"))
 
   /** The run's answer, or a description of what is wrong with it. */
   def parseSession(answer: String): Either[String, SessionOutput] =

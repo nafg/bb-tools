@@ -6,6 +6,9 @@ package threadsummariescore
   *
   *   - `stretchLines`: input `{ windowKeys }`, output `{ lines: [{ windowKey, line }] }`: the stored line of each
   *     stretch that has one.
+  *   - `dayNotes`: input `{ days: [{ day, lines }] }`, output `{ notes: [{ day, notes }] }`: the notes of each day's
+  *     time entry, written anew from the lines of that day's stretches, at most 500 characters each. The call lasts as
+  *     long as the model takes, so ask for a few days at a time.
   *   - `summaries`: input `{ threadIds, from, to }`, output `{ summaries: [{ threadId, start, end, summary, brief }]
   *     }`: the stored summaries of the sessions starting in `[from, to)`, with the thread's brief as of each one's end.
   *   - `ensure`: input `{ windowKeys }` or `{ threadIds, from, to }`, output `{ runId }`. Starts writing what is
@@ -17,6 +20,7 @@ package threadsummariescore
 object ThreadSummariesRpc:
   val PluginId     = "thread-summaries"
   val StretchLines = "stretchLines"
+  val DayNotes     = "dayNotes"
   val Summaries    = "summaries"
   val Ensure       = "ensure"
   val AwaitRun     = "awaitRun"

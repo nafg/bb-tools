@@ -32,3 +32,11 @@ class PromptsTest extends munit.FunSuite:
     assertEquals(StretchKey.parse(window.key), Right(StretchKey("thr_1", 1000L, 2000L)))
     assertEquals(StretchKey.parse(window.key).map(_.text), Right(window.key))
     assert(StretchKey.parse("thr_1|2000|1000").isLeft)
+
+  test("day notes are read by day, whatever order they come in"):
+    val answer = "===DAY 2026-10-20===\nFixed\nprinting.\n===DAY 2026-10-19===\nAdded search."
+    assertEquals(
+      Prompts.parseDayNotes(answer, Vector("2026-10-19", "2026-10-20")),
+      Right(Map("2026-10-19" -> "Added search.", "2026-10-20" -> "Fixed printing."))
+    )
+    assert(Prompts.parseDayNotes(answer, Vector("2026-10-21")).isLeft)

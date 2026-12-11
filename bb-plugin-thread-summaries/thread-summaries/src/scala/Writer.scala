@@ -128,6 +128,13 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
         orFail(answer.text, Prompts.parseStretchLines(answer.text, pending.size)).zip(pending)
           .foreach((line, s) => store.putLine(StoredLine(s.text, throughSeq, line), model.model))
 
+  /** The notes of each day's time entry, from the lines of that day's stretches. */
+  def dayNotes(model: Model, days: Vector[(String, Vector[String])]): Future[Map[String, String]] =
+    model.ask(Prompts.System, Prompts.dayNotes(days)).map { answer =>
+      store.recordRun("", "notes", model.model, answer.usage)
+      orFail(answer.text, Prompts.parseDayNotes(answer.text, days.map(_._1))).view.mapValues(_.take(500)).toMap
+    }
+
   private def writeSummaries(model: Model, thread: ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =
     val owned = sessions.filter(_.start < to).flatMap { s =>
       val entries = store.entries(thread.id, s.start, ThreadSessions.ownedUntil(sessions, s))

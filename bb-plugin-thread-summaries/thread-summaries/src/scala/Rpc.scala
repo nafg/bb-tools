@@ -17,7 +17,9 @@ object Rpc:
   private def time(value: js.Dynamic, name: String): Long =
     number(value).map(_.toLong).getOrElse(throw new RuntimeException(s"$name must be a time in epoch milliseconds"))
 
-  /** @param writeLines
+  /** @param dayNotes
+    *   the notes of each day's time entry, from the lines of that day's stretches
+    * @param writeLines
     *   writes the missing and stale lines of the stretches
     * @param writeSummaries
     *   writes the missing and stale summaries of the threads' sessions starting in `[from, to)`
@@ -25,6 +27,7 @@ object Rpc:
   def register(
     bb: BbApi,
     store: Store,
+    dayNotes: Vector[(String, Vector[String])] => Future[Map[String, String]],
     writeLines: Vector[StretchKey] => Future[WriteReport],
     writeSummaries: (Vector[String], Long, Long) => Future[WriteReport]
   )(using ExecutionContext): Unit =
@@ -34,6 +37,14 @@ object Rpc:
       js.Dynamic.literal(
         "lines" -> strings(input.windowKeys, "windowKeys").flatMap(store.line)
           .map(l => js.Dynamic.literal("windowKey" -> l.windowKey, "line" -> l.line)).toJSArray
+      )
+
+    def notes(input: js.Dynamic): Future[js.Any] =
+      val days = input.days.asInstanceOf[js.Array[js.Dynamic]].toVector.map(d => str(d.day) -> strings(d.lines, "lines"))
+      dayNotes(days).map(written =>
+        js.Dynamic.literal(
+          "notes" -> written.toVector.map((day, text) => js.Dynamic.literal("day" -> day, "notes" -> text)).toJSArray
+        )
       )
 
     def summaries(input: js.Dynamic): js.Any =
@@ -79,12 +90,14 @@ object Rpc:
     bb.rpc.register(
       js.Dynamic.literal(
         ThreadSummariesRpc.StretchLines -> method,
+        ThreadSummariesRpc.DayNotes     -> method,
         ThreadSummariesRpc.Summaries    -> method,
         ThreadSummariesRpc.Ensure       -> method,
         ThreadSummariesRpc.AwaitRun     -> method
       ),
       js.Dynamic.literal(
         ThreadSummariesRpc.StretchLines -> js.Any.fromFunction1(stretchLines),
+        ThreadSummariesRpc.DayNotes     -> js.Any.fromFunction1((input: js.Dynamic) => notes(input).toJSPromise),
         ThreadSummariesRpc.Summaries    -> js.Any.fromFunction1(summaries),
         ThreadSummariesRpc.Ensure       -> js.Any.fromFunction1(ensure),
         ThreadSummariesRpc.AwaitRun     -> js.Any.fromFunction1((input: js.Dynamic) => awaitRun(input).toJSPromise)

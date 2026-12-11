@@ -263,6 +263,9 @@ def plugin(bb: BbApi): Unit =
   def statusCommand(): Future[js.Dynamic] =
     currentModel().map { model =>
       val (entries, summaries, bootstraps, lines) = store.counts()
+      val closing = store.closedSessions().fold("not started yet") { c =>
+        c.writtenAtClose.fold(s"all that started by ${Times.at(c.finishedThrough)}")(at => s"through the one that started ${Times.at(at)}")
+      }
       def usage(label: String, since: Long) =
         val (n, tin, tout, cost, firstWeek, lastWeek) = store.runTotals(since)
         val week = firstWeek.zip(lastWeek).fold("")((a, b) => f", 7-day utilization ${a * 100}%.0f%% → ${b * 100}%.0f%%")
@@ -271,13 +274,52 @@ def plugin(bb: BbApi): Unit =
       ok(
         s"""Model: ${model.model} via ${model.claudePath}${model.effort.fold("")(e => s", effort $e")}
            |Threads summarized at once: ${writer.limit.limit}
+           |Sessions written as they close: $closing
            |Stored: $entries entries, $summaries session summaries, $bootstraps bootstrapped briefs, $lines stretch lines
            |${usage("Last 24 hours", now - 24 * 3600_000L)}
            |${usage("All time", 0L)}""".stripMargin
       )
     }
 
-  Rpc.register(bb, store, writeLines, (threadIds, from, to) =>
+  /** Writes the summaries of every thread of each session that has closed: the ones the user gave attention to and the
+    * ones where an agent they set going worked. A thread that fails is logged and left to whoever asks for it.
+    */
+  def writeClosedSessions(): Future[Unit] =
+    val now  = js.Date.now().toLong
+    val done = store.closedSessions().getOrElse {
+      val fromNowOn = ClosedSessions(now, None)
+      store.putClosedSessions(fromNowOn)
+      fromNowOn
+    }
+    recorder.sessionsFromOwnerOf(done.finishedThrough).flatMap { sessions =>
+      done.next(sessions, now).fold(Future.unit) { session =>
+        for
+          infos  <- reader.threads().map(_.filter(t => t.isUsers && session.threadIds(t.id)))
+          _      <- readAll(infos)
+          report <- writeSummaries(infos, sessions.filter(_.start >= session.start), session.start + 1)
+          _       = bb.log.info(s"session of ${writer.span(session)}: ${report.written} summaries written, ${report.upToDate} already there")
+          _       = report.failures.foreach((t, why) => bb.log.warn(s"session of ${writer.span(session)}: thread $t was not summarized: $why"))
+          _       = store.putClosedSessions(done.written(session, sessions))
+          _      <- writeClosedSessions()
+        yield ()
+      }
+    }
+
+  // The handler answers at once: a session of many threads takes longer than a scheduled job may.
+  var writingClosed = false
+  bb.background.schedule(
+    "closed-sessions",
+    "*/10 * * * *",
+    () =>
+      if !writingClosed then
+        writingClosed = true
+        writeClosedSessions()
+          .recover { case e => bb.log.warn(s"writing closed sessions failed: ${e.getMessage}") }
+          .foreach(_ => writingClosed = false)
+      js.Promise.resolve[Unit](())
+  )
+
+  Rpc.register(bb, store, days => currentModel().flatMap(writer.dayNotes(_, days)), writeLines, (threadIds, from, to) =>
     for
       sessions <- recorder.sessionsFrom(from)
       infos    <- reader.threads().map(_.filter(t => threadIds.contains(t.id)))
