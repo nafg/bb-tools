@@ -69,6 +69,8 @@ object Text:
         )}): $who\n  key: ${b.key.text}${d.fold("")(x => s"\n  settled: $x")}"
     val entries                                             = p.entries.map(e =>
       s"- ${e.day}: ${hm(e.exactMs)} recorded, ${ZohoEntries.logTime(e.billedMinutes)} to Zoho${
+          if e.lessMinutes > 0 then s" (${Words.lessMinutes(e.lessMinutes)})" else ""
+        }${
           if e.notesEdited then " (notes edited)"
           else if e.notesFromModel then " (notes by the model)"
           else " (notes are the lines joined; --summaries writes them)"
@@ -127,7 +129,7 @@ object Text:
     val cal     = a.calendar
     val sent    =
       a.submission.entries.map(e =>
-        s"- ${e.day}: ${hm(e.minutes * 60_000)} (entry ${e.timeEntryId}): ${e.notes.take(120)}"
+        s"- ${e.day}: ${hm(e.minutes * 60_000)}${e.timeEntryId.fold("")(id => s" (entry $id)")}: ${e.notes.take(120)}"
       )
     val found   = a.insideSentRange.map((t, tr) => s"- ${a.titles.getOrElse(t, t)} [$t]: ${trace(tr, cal)}")
     val pre     = a.preExisting.map(e =>
@@ -159,4 +161,4 @@ object Text:
 
   def submission(s: SubmissionRecord, cal: Calendar): String =
     s"- ${Words.submission(s, stamp(cal))} [${s.id}]" +
-      s.entries.map(e => s" (entry ${e.timeEntryId})").mkString
+      s.entries.flatMap(_.timeEntryId).map(id => s" (entry $id)").mkString

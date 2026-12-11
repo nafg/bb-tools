@@ -227,7 +227,10 @@ object SessionsView:
 
   /** `n` of a noun given in the singular: `1 thread`, `3 stretches`. */
   private def counted(n: Int, noun: String): String =
-    if n == 1 then s"$n $noun" else if noun.endsWith("ch") then s"$n ${noun}es" else s"$n ${noun}s"
+    if n == 1 then s"$n $noun"
+    else if noun.endsWith("ch") then s"$n ${noun}es"
+    else if noun.endsWith("ry") then s"$n ${noun.init}ies"
+    else s"$n ${noun}s"
 
   final class Backend($ : BackendScope[Props, State]):
     /** Reads `read` now, or, while another read runs, once it ends and in place of its reply. */
@@ -555,12 +558,13 @@ object SessionsView:
             val keys     = keysByRoot(screen, s.draft).getOrElse(root, Vector.empty)
             val title    = threadsOf(screen).title(root)
             val entries  = plan.entries.toVector.map(e =>
-              s"${Words.dayLabel(e.day)}  ${e.logTime}  ${ZohoEntries.notes(e.notes)}"
+              s"${Words.dayLabel(e.day)}  ${e.logTime}  ${ZohoEntries.notes(e.notes)}" +
+                (if e.lessMinutes > 0 then s"\n(${Words.lessMinutes(e.lessMinutes.toLong)})" else "")
             ).mkString("\n\n")
             val sentMs   = plan.entries.toVector.map(_.billedMinutes).sum * 60_000
             val question =
               if billed then
-                s"Send ${hoursMinutes(sentMs)} for \"$title\" to ${targetText(plan)} as these ${plan.entries.length} Zoho entries?\n\n$entries\n\nThe ${keys.length} ticked stretches count as billed from then on."
+                s"Send ${hoursMinutes(sentMs)} for \"$title\" to ${targetText(plan)} as ${counted(toZoho(plan), "Zoho entry")}?\n\n$entries\n\nThe ${keys.length} ticked stretches count as billed from then on."
               else s"Mark the ${keys.length} ticked stretches of \"$title\" (${hoursMinutes(plan.totalMs)}) as settled without billing?"
             if !dom.window.confirm(question) then Callback.empty
             else
@@ -1235,13 +1239,16 @@ object SessionsView:
         )
       }
 
-    /** Every Zoho entry the plan would create, as it would be sent: date, time, and notes, which can be edited. */
+    /** How many Zoho entries the plan would create: one for each day it bills minutes on. */
+    private def toZoho(plan: PlanJs): Int = plan.entries.count(_.billedMinutes > 0)
+
+    /** Every day the plan bills, as it would be sent: date, time, and notes, which can be edited. */
     private def entriesPreview(root: String, plan: PlanJs, s: State): VdomNode =
       <.div(
         ^.className := "space-y-1 text-xs",
         <.div(
           ^.className := "text-muted-foreground",
-          s"Send to Zoho creates ${counted(plan.entries.length, "entry")} in ${targetText(plan)}:"
+          s"Send to Zoho creates ${counted(toZoho(plan), "entry")} in ${targetText(plan)}:"
         ),
         plan.entries.toVector.map { e =>
           val shown = s.notes.getOrElse(root -> e.day, e.notes)
@@ -1254,6 +1261,7 @@ object SessionsView:
               <.span(^.className := "font-medium", Words.dayLabel(e.day)),
               <.span(^.className := "font-medium tabular-nums", e.logTime),
               <.span(^.className := "text-muted-foreground", s"(${hoursMinutes(e.exactMs)} recorded)"),
+              <.span(^.className := "text-muted-foreground", Words.lessMinutes(e.lessMinutes.toLong)).when(e.lessMinutes > 0),
               <.span(
                 ^.className := "text-muted-foreground",
                 if e.notesEdited then "notes edited by you"
@@ -1317,13 +1325,16 @@ object SessionsView:
           ),
           r.entries.map(e =>
             <.div(
-              ^.key       := e.timeEntryId,
+              ^.key       := e.day,
               ^.className := "rounded border border-border bg-background px-2 py-1",
               <.div(
                 ^.className := "flex flex-wrap gap-2",
                 <.span(^.className := "font-medium", Words.dayLabel(e.day)),
                 <.span(^.className := "font-medium tabular-nums", ZohoEntries.logTime(e.minutes)),
-                <.span(^.className := "text-muted-foreground", s"Zoho entry ${e.timeEntryId}")
+                <.span(
+                  ^.className := "text-muted-foreground",
+                  e.timeEntryId.fold("no Zoho entry: earlier sends that day already bill it")(id => s"Zoho entry $id")
+                )
               ),
               <.div(^.className := "whitespace-pre-wrap", e.notes)
             )

@@ -45,7 +45,7 @@ def plugin(bb: BbApi): Unit =
       "billingIncrementMinutes" -> js.Dynamic.literal(
         "type"  -> "number",
         "label" -> "Billing increment (minutes)",
-        "description" -> "Each dated entry sent to Zoho is rounded up to a multiple of this; the review shows exact minutes",
+        "description" -> "A day's time for a Zoho project and task is rounded up to a multiple of this, once, however many sends it goes out in; the review shows exact minutes",
         "default" -> 1
       )
     )

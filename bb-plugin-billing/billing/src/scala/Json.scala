@@ -263,6 +263,7 @@ object Json:
           "day"            -> e.day,
           "exactMs"        -> e.exactMs.toDouble,
           "billedMinutes"  -> e.billedMinutes.toDouble,
+          "lessMinutes"    -> e.lessMinutes.toDouble,
           "logTime"        -> ZohoEntries.logTime(e.billedMinutes),
           "notes"          -> e.notes,
           "notesEdited"    -> e.notesEdited,

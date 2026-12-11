@@ -61,14 +61,16 @@ final case class WindowLine(
   /** The conversation during the window, both sides, so the line can be checked against what happened. */
   messages: Vector[Message])
 
-/** A dated Zoho entry a submission would create. */
-/** A dated Zoho entry a submission would create. `notesFromModel` says the notes are the model's paragraph for the day;
-  * otherwise they are the day's stretch lines joined, unless the user edited them (`notesEdited`).
+/** A dated Zoho entry a submission would create, or none when it bills no minutes. `lessMinutes` is how many fewer it
+  * bills than `exactMs` rounded up alone, because rounding up earlier sends that day billed them. `notesFromModel` says
+  * the notes are the model's paragraph for the day; otherwise they are the day's stretch lines joined, unless the user
+  * edited them (`notesEdited`).
   */
 final case class EntryLine(
   day: String,
   exactMs: Long,
   billedMinutes: Long,
+  lessMinutes: Long,
   notes: String,
   notesEdited: Boolean,
   notesFromModel: Boolean)
@@ -983,13 +985,17 @@ final class Service(
       increment <- incrementMinutes()
       overrides = store.notesOverrides(root)
       rootTitle = l.titles.getOrElse(root, root)
+      sent      = l.target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))
       entries   = p.totalsByDay.toVector.sortBy(_._1).map { (day, ms) =>
+                    val minutes = ZohoEntries.billedMinutes(ms, sent.getOrElse(day, SentThatDay.nothing), increment)
+                    val less    = math.max(0, ZohoEntries.roundedUp(ms, increment) - minutes)
                     overrides.get(day) match
                       case Some(text) =>
                         EntryLine(
                           day,
                           ms,
-                          ZohoEntries.billedMinutes(ms, increment),
+                          minutes,
+                          less,
                           text,
                           notesEdited = true,
                           notesFromModel = false
@@ -1006,7 +1012,8 @@ final class Service(
                         EntryLine(
                           day,
                           ms,
-                          ZohoEntries.billedMinutes(ms, increment),
+                          minutes,
+                          less,
                           fromModel.getOrElse(joined),
                           notesEdited = false,
                           notesFromModel = fromModel.isDefined
@@ -1366,11 +1373,12 @@ final class Service(
     def failed(e: Throwable): Either[String, SubmitOutcome] =
       val sent    = store.entriesOf(id)
       val unsent  = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
+      val inZoho  = sent.filter(_.timeEntryId.isDefined)
       val already =
-        if sent.isEmpty then ""
-        else s"Sent ${sent.map(s => s"${s.day} ${Durations.hoursMinutes(s.minutes * 60_000)}").mkString(", ")} to Zoho. "
+        if inZoho.isEmpty then ""
+        else s"Sent ${inZoho.map(s => s"${s.day} ${Durations.hoursMinutes(s.minutes * 60_000)}").mkString(", ")} to Zoho. "
       e match
-        case _: ZohoRefusal if sent.isEmpty =>
+        case _: ZohoRefusal if inZoho.isEmpty =>
           store.deleteSubmission(id)
           Left(s"Nothing was sent: ${errorMessage(e)}")
         case _: ZohoRefusal                 =>
@@ -1392,26 +1400,26 @@ final class Service(
       userId  <- zoho.userId()
       _        = store.recordSubmission(submission)
       outcome <- p.entries.foldLeft(Future.unit)((before, e) =>
-                   before.flatMap(_ =>
-                     client
-                       .createTimeEntry(ZohoTimeEntryBody(
-                         target.projectId,
-                         target.taskId,
-                         userId,
-                         e.day,
-                         ZohoEntries.logTime(e.billedMinutes),
-                         ZohoEntries.notes(e.notes)
-                       ))
-                       .map { zohoId =>
-                         store.recordEntry(
-                           id,
-                           SubmissionEntry(e.day, zohoId, e.billedMinutes, ZohoEntries.notes(e.notes))
+                   before.flatMap { _ =>
+                     val notes   = ZohoEntries.notes(e.notes)
+                     val logTime = ZohoEntries.logTime(e.billedMinutes)
+                     val created =
+                       if e.billedMinutes == 0 then Future.successful(None)
+                       else
+                         client
+                           .createTimeEntry(
+                             ZohoTimeEntryBody(target.projectId, target.taskId, userId, e.day, logTime, notes)
+                           )
+                           .map(Some(_))
+                     created.map { zohoId =>
+                       store.recordEntry(id, SubmissionEntry(e.day, zohoId, e.billedMinutes, notes), e.exactMs)
+                       zohoId.foreach(zid =>
+                         bb.log.info(
+                           s"created Zoho time entry $zid: ${e.day} $logTime ${target.projectName} / ${target.taskName} for thread $root"
                          )
-                         bb.log.info(s"created Zoho time entry $zohoId: ${e.day} ${ZohoEntries.logTime(
-                             e.billedMinutes
-                           )} ${target.projectName} / ${target.taskName} for thread $root")
-                       }
-                   )
+                       )
+                     }
+                   }
                  ).transform {
                    case Success(_) => Success(Right(stands(submission)))
                    case Failure(e) => Success(failed(e))
@@ -1425,26 +1433,27 @@ final class Service(
     store.submission(submissionId) match
       case None    => Future.successful(Left(s"no submission $submissionId"))
       case Some(s) =>
-        val entries   = store.entriesOf(s.id)
+        def inZoho    = store.entriesOf(s.id).flatMap(e => e.timeEntryId.map(_ -> e.day))
+        val entries   = inZoho
         // One at a time, each forgotten here once Zoho has deleted it: a failure part way leaves the submission with
         // exactly the entries still in Zoho, and undoing it again deletes only those.
         val deletions =
           if entries.isEmpty then Future.unit
           else
             zoho.clientOrFail().flatMap(client =>
-              entries.foldLeft(Future.unit)((done, e) =>
-                done.flatMap(_ => client.deleteTimeEntry(e.timeEntryId).map(_ => store.deleteEntry(s.id, e.day)))
-              )
+              entries.foldLeft(Future.unit) { case (done, (timeEntryId, day)) =>
+                done.flatMap(_ => client.deleteTimeEntry(timeEntryId).map(_ => store.deleteEntry(s.id, day)))
+              }
             )
         deletions.map { _ =>
           store.deleteSubmission(s.id)
           changes(Change.Submitted(s.spans.map(_.threadId).toSet + s.rootThreadId))
           Right(entries.size)
         }.recover { case e =>
-          val left = store.entriesOf(s.id)
+          val left = inZoho
           Left(
             s"Deleted ${entries.size - left.size} of ${entries.size} Zoho entries, then failed: ${errorMessage(e)}. " +
-              s"Submission $submissionId still stands for ${left.map(_.day).mkString(", ")}; undo it again to delete those."
+              s"Submission $submissionId still stands for ${left.map(_._2).mkString(", ")}; undo it again to delete those."
           )
         }
 

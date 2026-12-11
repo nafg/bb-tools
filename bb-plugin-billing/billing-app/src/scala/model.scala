@@ -84,6 +84,9 @@ trait EntryJs extends js.Object:
   val day: String
   val exactMs: Double
   val billedMinutes: Double
+
+  /** How many fewer minutes it bills than its own time rounded up: earlier sends that day billed them. */
+  val lessMinutes: Double
   val logTime: String
   val notes: String
   val notesEdited: Boolean

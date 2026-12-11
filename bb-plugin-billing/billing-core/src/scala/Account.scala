@@ -112,8 +112,10 @@ object ThreadAccount:
 /** A span of one thread's recording that a submission covers, with the thread's title for display. */
 final case class SubmissionSpan(threadId: String, title: String, start: Long, end: Long)
 
-/** One Zoho entry a submission created, dated `day`. */
-final case class SubmissionEntry(day: String, timeEntryId: String, minutes: Long, notes: String)
+/** What a submission billed for one day, and the Zoho entry it created for that: none when it billed no minutes, since
+  * rounding up earlier sends that day had billed them.
+  */
+final case class SubmissionEntry(day: String, timeEntryId: Option[String], minutes: Long, notes: String)
 
 /** A submission as everything outside the store sees it: the stretches it covers (the billed state itself), where in
   * Zoho it sent them (none: it settled them without billing), and the Zoho entries it made.
@@ -147,7 +149,7 @@ final case class SubmissionRecord(
       "entries"      -> Wire.Arr(entries.map(e =>
         Wire.obj(
           "day"         -> Wire.Str(e.day),
-          "timeEntryId" -> Wire.Str(e.timeEntryId),
+          "timeEntryId" -> Wire.opt(e.timeEntryId.map(Wire.Str.apply)),
           "minutes"     -> Wire.Num(e.minutes.toDouble),
           "notes"       -> Wire.Str(e.notes)
         )
@@ -164,9 +166,9 @@ object SubmissionRecord:
       yield SubmissionSpan(threadId, title, start.toLong, end.toLong)
     def entry(v: Wire)    =
       for
-        day     <- v.field("day").flatMap(_.asStr); id        <- v.field("timeEntryId").flatMap(_.asStr)
+        day     <- v.field("day").flatMap(_.asStr)
         minutes <- v.field("minutes").flatMap(_.asNum); notes <- v.field("notes").flatMap(_.asStr)
-      yield SubmissionEntry(day, id, minutes.toLong, notes)
+      yield SubmissionEntry(day, v.field("timeEntryId").flatMap(_.asStr), minutes.toLong, notes)
     for
       id        <- str("id")
       root      <- str("rootThreadId")
@@ -184,6 +186,10 @@ object Words:
   import Durations.hoursMinutes as hm
 
   def target(t: ZohoTarget): String = s"${t.customerName}: ${t.projectName} / ${t.taskName}"
+
+  /** Why an entry bills `minutes` fewer than its own time rounded up. */
+  def lessMinutes(minutes: Long): String =
+    s"$minutes ${if minutes == 1 then "minute" else "minutes"} less: rounding up earlier sends that day already billed ${if minutes == 1 then "it" else "them"}"
 
   def billsTo(r: Resolved): String =
     r.billability match

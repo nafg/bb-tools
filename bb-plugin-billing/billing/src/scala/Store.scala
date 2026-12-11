@@ -2,7 +2,7 @@ package billing
 
 import bbplugin.Dyn.{number, str}
 import bbplugin.SqliteDb
-import billingcore.{Allocation, BlockKey, Span, SubmissionEntry, WireJs, ZohoTarget}
+import billingcore.{Allocation, BlockKey, SentThatDay, Span, SubmissionEntry, WireJs, ZohoTarget}
 
 import scala.scalajs.js
 
@@ -155,12 +155,26 @@ final class Store(db: SqliteDb):
         s.createdAt
       )
 
-  def recordEntry(submissionId: String, e: SubmissionEntry): Unit =
+  /** Records what the submission billed for a day; `exactMs` is the recorded time those minutes were rounded from. */
+  def recordEntry(submissionId: String, e: SubmissionEntry, exactMs: Long): Unit =
     val _ = db
       .prepare(
-        "INSERT INTO submission_entries (submission_id, day, time_entry_id, minutes, notes) VALUES (?, ?, ?, ?, ?) ON CONFLICT (submission_id, day) DO UPDATE SET time_entry_id = excluded.time_entry_id, minutes = excluded.minutes, notes = excluded.notes"
+        "INSERT INTO submission_entries (submission_id, day, time_entry_id, minutes, notes, exact_ms) VALUES (?, ?, ?, ?, ?, ?)"
       )
-      .run(submissionId, e.day, e.timeEntryId, e.minutes.toDouble, e.notes)
+      .run(submissionId, e.day, e.timeEntryId.getOrElse(""), e.minutes.toDouble, e.notes, exactMs.toDouble)
+
+  /** What was sent for a Zoho project and task, by day. Sends from before the recorded time was kept are left out. */
+  def sentByDay(projectId: String, taskId: String): Map[String, SentThatDay] =
+    db.prepare(
+      """SELECT e.day AS day, SUM(e.exact_ms) AS exact_ms, SUM(e.minutes) AS minutes
+        |FROM submission_entries e JOIN submissions s ON s.id = e.submission_id
+        |WHERE s.project_id = ? AND s.task_id = ? AND e.exact_ms IS NOT NULL GROUP BY e.day""".stripMargin
+    ).all(projectId, taskId).iterator.map(row =>
+      str(row.day) -> SentThatDay(
+        number(row.exact_ms).fold(0L)(_.toLong),
+        number(row.minutes).fold(0L)(_.toLong)
+      )
+    ).toMap
 
   def deleteEntry(submissionId: String, day: String): Unit =
     val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ? AND day = ?").run(submissionId, day)
@@ -193,9 +207,8 @@ final class Store(db: SqliteDb):
     * they show as already in Zoho: no submission span records them.
     */
   def allEntryIds(): Set[String] =
-    db.prepare("SELECT time_entry_id FROM submission_entries WHERE submission_id NOT LIKE 'day-%'").all().iterator.map(
-      row => str(row.time_entry_id)
-    ).toSet
+    db.prepare("SELECT time_entry_id FROM submission_entries WHERE submission_id NOT LIKE 'day-%' AND time_entry_id <> ''")
+      .all().iterator.map(row => str(row.time_entry_id)).toSet
 
   /** Where a submission that was sent went. */
   private def targetOf(submission: js.Dynamic): ZohoTarget =
@@ -220,7 +233,7 @@ final class Store(db: SqliteDb):
     ).all(customerId, fromDay, toDay).toVector.map { row =>
       val entry = SubmissionEntry(
         str(row.e_day),
-        str(row.e_id),
+        Some(str(row.e_id)).filter(_.nonEmpty),
         str(row.e_minutes).toDoubleOption.fold(0L)(_.toLong),
         str(row.e_notes)
       )
@@ -249,7 +262,7 @@ final class Store(db: SqliteDb):
   private def entryRow(row: js.Dynamic): SubmissionEntry =
     SubmissionEntry(
       str(row.day),
-      str(row.time_entry_id),
+      Some(str(row.time_entry_id)).filter(_.nonEmpty),
       str(row.minutes).toDoubleOption.fold(0L)(_.toLong),
       str(row.notes)
     )
@@ -343,7 +356,10 @@ object Store:
     // A submission is its spans; the moment the user once chose is not state.
     "ALTER TABLE submissions DROP COLUMN until",
     "CREATE TABLE IF NOT EXISTS conversation_rows (thread_id TEXT PRIMARY KEY, rows TEXT NOT NULL, saved_at REAL NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS zoho_entry_reads (project_id TEXT PRIMARY KEY, from_day TEXT NOT NULL, to_day TEXT NOT NULL, read_at REAL NOT NULL, entries TEXT NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS zoho_entry_reads (project_id TEXT PRIMARY KEY, from_day TEXT NOT NULL, to_day TEXT NOT NULL, read_at REAL NOT NULL, entries TEXT NOT NULL)",
+    // The recorded time each entry's minutes were rounded from, so a day is rounded once over all its sends. Not known
+    // (null) for entries from before. An entry that billed no minutes has no Zoho entry: its time_entry_id is ''.
+    "ALTER TABLE submission_entries ADD COLUMN exact_ms REAL"
   )
 
 /** Allocations as stored: the wire form as a JSON string. */

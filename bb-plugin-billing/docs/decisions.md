@@ -12,6 +12,8 @@ parent design thread; dates are 2026.
   consent flow, and no reading of the older timer tool's token cache or config.
 - **Exact minutes are stored and shown.** One billing-increment setting (default 1 minute) is applied only when the
   entries are built for sending.
+- **Time is rounded up once per Zoho project, task and day** (Dec 2026), not once per send. Billing a client more than
+  the work recorded is not acceptable, so the rounding must not grow with how many sends or threads a day went out in.
 - **Time shared by two or more threads always needs a decision**, with one explicit action for "all to the one client
   thread". There is no implicit default. `turn` time (the agent running) is never requested from the recorder.
 - **Archiving a thread is the moment to bill it, or to settle it without billing**, subthreads included. An open thread

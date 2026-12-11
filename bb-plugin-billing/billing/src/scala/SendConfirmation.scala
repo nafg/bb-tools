@@ -53,8 +53,10 @@ object SendConfirmation:
                 commands.run(BillingRpc.Submit(root, subthreads, pick, billed = true, p.confirmed)).map(s =>
                   Right(
                     s"Sent ${p.root.title} to Zoho Books: " +
-                      s.entries.map(e => s"${e.day} ${ZohoEntries.logTime(e.minutes)} (entry ${e.timeEntryId})")
-                        .mkString(", ")
+                      s.entries.map(e =>
+                        s"${e.day} ${ZohoEntries.logTime(e.minutes)}" +
+                          e.timeEntryId.fold(" (no entry: earlier sends that day already bill it)")(id => s" (entry $id)")
+                      ).mkString(", ")
                   )
                 ).recover { case e => Left(errorMessage(e)) }
               case "submitted" => Future.successful(Left("The user declined to send. Nothing was sent."))

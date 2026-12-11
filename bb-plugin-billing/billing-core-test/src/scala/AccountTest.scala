@@ -55,7 +55,7 @@ class AccountTest extends FunSuite:
       Vector(SubmissionSpan("thr_1", "Title", 0L, 3_600_000L)),
       Some(target),
       5_000L,
-      Vector(SubmissionEntry("2026-10-08", "e1", 39, "notes"))
+      Vector(SubmissionEntry("2026-10-08", Some("e1"), 39, "notes"))
     )
     assertEquals(SubmissionRecord.decode(s.encode), Some(s))
     val stamp = (ms: Long) => s"t$ms"
@@ -65,6 +65,8 @@ class AccountTest extends FunSuite:
     )
     val settled = s.copy(sentTo = None, entries = Vector.empty)
     assertEquals(SubmissionRecord.decode(settled.encode), Some(settled))
+    val nothingToZoho = s.copy(entries = Vector(SubmissionEntry("2026-10-08", None, 0, "notes")))
+    assertEquals(SubmissionRecord.decode(nothingToZoho.encode), Some(nothingToZoho))
     assertEquals(
       Words.submission(settled, stamp),
       "Settled without billing on t5000; covers Title from t0 to t3600000"

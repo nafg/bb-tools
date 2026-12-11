@@ -41,8 +41,10 @@ After changing Scala sources: `npm run reload`.
 - **Zoho OAuth client id / client secret / organization id / refresh
   token** — a Zoho OAuth client with the `ZohoBooks.fullaccess.all` scope
   and a refresh token issued to it. Secrets stay on the server.
-- **Billing increment (minutes)** — each dated entry sent to Zoho is rounded
-  up to a multiple of this (default 1). The review shows exact minutes.
+- **Billing increment (minutes)** — a day's time for a Zoho project and task is
+  rounded up to a multiple of this (default 1), once, however many sends and
+  threads it goes out in: each send bills what is left of the rounded total, or
+  nothing, in which case it makes no Zoho entry. The review shows exact minutes.
 
 ## How time is attributed
 
@@ -158,8 +160,7 @@ and writes to Zoho only when the user confirms there.
 Every send or settle, from the page, the CLI or an agent, carries what was
 confirmed: where the time goes and each day's billed minutes and notes. The
 server works the plan out again when it runs and does nothing if it differs.
-The page's confirmation states the minutes Zoho will receive, each day
-rounded up to the billing increment.
+The page's confirmation states the minutes Zoho will receive.
 
 ## Reports
 
