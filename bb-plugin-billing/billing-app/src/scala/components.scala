@@ -476,7 +476,7 @@ object ToBillView:
           "Summaries",
           if o.summariesAvailable then
             <.span(
-              "\"Write summaries\" on the Sessions tab has the thread-summaries plugin describe each stretch of work, then a model writes each day's entry notes from those lines. The summaryModel setting picks the model for the notes (bb billing models lists them)."
+              "\"Write summaries\" on the Sessions tab has the thread-summaries plugin describe each stretch of work and write each day's entry notes from those lines. A session's lines are also written when it closes, after two quiet hours."
             )
           else
             <.span(

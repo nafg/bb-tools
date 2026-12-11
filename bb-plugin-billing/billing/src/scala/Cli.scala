@@ -49,7 +49,7 @@ object Cli:
     ),
     (
       "plan",
-      "The thread's ledger and what sending a draft would do: stretches with keys and a line each, stretches to settle, dated entries, time already in Zoho by hand; --keys picks the draft (default every unbilled stretch); --summaries has a model describe the stretches first",
+      "The thread's ledger and what sending a draft would do: stretches with keys and a line each, stretches to settle, dated entries, time already in Zoho by hand; --keys picks the draft (default every unbilled stretch); --summaries has the stretches described and the notes written first",
       "bb billing plan <thread> [--keys <k1,k2,…>] [--no-subthreads] [--summaries]"
     ),
     (
@@ -111,11 +111,6 @@ object Cli:
       "bb billing clear [--thread <id>]"
     ),
     ("mapping", "Where a thread's time is billed and which rule decides it", "bb billing mapping [--thread <id>]"),
-    (
-      "models",
-      "The models bb offers for writing entry notes, as provider/model for the summaryModel setting",
-      "bb billing models"
-    ),
     (
       "projects",
       "Active Zoho projects with their customers and tasks (--refresh fetches from Zoho)",
@@ -238,31 +233,17 @@ object Cli:
           rec     <- service.recorderStatus()
           zone    <- zoho.timeZone()
           lines   <- summaries.available()
-          sel     <- summaries.selection().recover { case _ => None }
         yield ok(Vector(
           if missing.isEmpty then "Zoho Books: connected"
           else s"Zoho Books: not connected (${missing.mkString(", ")} missing in the plugin settings)",
           if rec.available then "Activity recorder: reachable"
           else s"Activity recorder: unavailable (${rec.error.getOrElse("unknown error")})",
-          if lines then "Lines: written by the thread-summaries plugin when asked (plan --summaries)"
-          else "Lines: the thread-summaries plugin is unavailable; a line is your first message in the stretch",
-          sel match
-            case Some(m) =>
-              s"Entry notes: written from the lines by ${m.providerId}/${m.model}${m.reasoningLevel.fold("")(" at " + _)} in a hidden thread"
-            case None    => "Entry notes: no model available; they are the lines joined"
-          ,
+          if lines then "Lines and notes: written by the thread-summaries plugin"
+          else "Lines and notes: the thread-summaries plugin is unavailable; a line is your first message in the stretch",
           s"Days run midnight to midnight in ${zone._1}" + (if zone._2 == ZoneSource.Server then
                                                               " (the server's zone until Zoho is connected)"
                                                             else "")
         ).mkString("\n"))
-      case Some("models")                    =>
-        summaries.models().map(ms =>
-          if ms.isEmpty then err("bb offers no models.\n")
-          else
-            ok(ms.map(m =>
-              s"${m.providerId}/${m.model}  ${m.displayName}${if m.isDefault then " (bb default)" else ""}"
-            ).mkString("\n") + "\n")
-        )
       case Some("pending")                   => overview.map(_.fold(err, o => ok(Text.pending(o))))
       case Some("threads")                   => overview.map(_.fold(err, o => ok(Text.threads(o))))
       case Some("plan")                      =>

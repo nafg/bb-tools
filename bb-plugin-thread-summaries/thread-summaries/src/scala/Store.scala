@@ -2,7 +2,7 @@ package threadsummaries
 
 import bbplugin.*
 import bbplugin.Dyn.str
-import threadsummariescore.ClosedSessions
+import threadsummariescore.{ClosedSessions, StretchKey}
 
 import scala.scalajs.js
 
@@ -197,6 +197,22 @@ final class Store(storage: BbStorageArea):
   def line(windowKey: String): Option[StoredLine] =
     db.prepare("SELECT window_key, through_seq, line FROM stretch_line WHERE window_key = ?").get(windowKey).toOption
       .map(r => StoredLine(str(r.window_key), long(r.through_seq), str(r.line)))
+
+  /** The line to show for a stretch: its own, else the one written when the stretch was shorter by at most
+    * `MaxGrowthMs`. A stretch the user is still in grows by the minute, and changes its key as it does.
+    */
+  def lineToShow(stretch: StretchKey): Option[StoredLine] =
+    line(stretch.text).orElse {
+      // Every key of a stretch starting there sorts between these two: '}' is the character after '|'.
+      val prefix = s"${stretch.threadId}|${stretch.start}"
+      db.prepare("SELECT window_key, through_seq, line FROM stretch_line WHERE window_key > ? AND window_key < ?")
+        .all(s"$prefix|", s"$prefix}").toVector
+        .flatMap(r => StretchKey.parse(str(r.window_key)).toOption.map(_.end -> StoredLine(str(r.window_key), long(r.through_seq), str(r.line))))
+        .filter((end, _) => end < stretch.end && stretch.end - end <= MaxGrowthMs)
+        .maxByOption(_._1).map(_._2)
+    }
+
+  private val MaxGrowthMs = 10 * 60_000L
 
   def putLine(l: StoredLine, model: String): Unit =
     val _ = db

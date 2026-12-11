@@ -43,10 +43,6 @@ every thread of it there); else not client work.
 
 ## Reviewing and sending a thread
 
-- `bb billing models`: the models bb offers for the entry notes, as
-  `provider/model` for the `summaryModel` plugin setting (empty uses bb's
-  default model). The status line says which one is in use.
-
 - `bb billing plan <thread> [--keys <k1,k2,…>] [--no-subthreads]
   [--summaries]`: the thread's account and what sending the draft would do.
   The draft is a set of stretches: every unbilled stretch unless `--keys`
@@ -54,9 +50,7 @@ every thread of it there); else not client work.
   times, a line describing it and its key. Without `--summaries` the line is
   the user's first message in the stretch; with it, the thread-summaries
   plugin first describes every stretch of the draft that has no line yet, and
-  a model writes each day's notes from the lines (this can take minutes, and
-  longer for a thread with a long history; lines and notes are cached, so ask
-  once per submission, after the user has settled which stretches go); subthreads that bill to the same place are
+  writes each day's notes from the lines; subthreads that bill to the same place are
   covered too; the shared stretches still to settle with their keys; the
   dated Zoho entries with their notes; and any time already in Zoho on those
   days that bb did not create (entered by hand; check for double billing).
@@ -69,6 +63,11 @@ every thread of it there); else not client work.
   bills none. `bb billing settle-all <thread>` gives every stretch that has
   exactly one client thread to it. `bb billing unsettle <key>` takes one back.
 - `bb billing notes <thread> <yyyy-MM-dd> <text>` replaces one entry's notes.
+- Before sending, run `bb billing plan <thread> --summaries`, with the same
+  `--keys` if only some stretches will go. Otherwise the client's notes are
+  the user's own first messages. Give the command ten minutes: a thread with
+  a long history takes that long. If it is cut off, run it again; what it
+  wrote is kept.
 - To send, call the **`billing_send_thread`** tool with the thread id (and
   `keys` when only some stretches should go). It shows the user the draft in
   this thread and sends only if they confirm; never say time was sent unless

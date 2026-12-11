@@ -16,6 +16,11 @@ tools, MCP servers or a saved session.
 - **Stretch line**: what one stretch of your attention produced, worded for a
   client's invoice. It is written from the session's summary, so the two agree.
 
+A session closes after two hours in which you gave no thread your attention and
+no agent you set going was working. Every ten minutes the plugin looks for one
+that has, and writes the summaries of its threads. It writes them again when
+the next session begins, for what those threads did in between.
+
 A summary is final once the next session has begun. The latest session's is
 written again when the thread has moved since, and so are its lines when they
 are asked for again.
@@ -26,8 +31,7 @@ context. Other hidden threads (recap workers, automations) are not.
 ## Commands
 
 Dates are `YYYY-MM-DD` in the server's time zone; `--to` is the last day
-included. A session belongs to the range it starts in. Nothing is written
-except by `get --write` and over RPC.
+included. A session belongs to the range it starts in.
 
 - `bb thread-summaries sessions --from … [--to …] [--json]`
 - `bb thread-summaries threads --from … [--to …] [--project ID]... [--json]`:
@@ -40,7 +44,7 @@ except by `get --write` and over RPC.
 
 ## RPC
 
-`stretchLines`, `summaries`, `ensure` and `awaitRun`, documented on
+`stretchLines`, `dayNotes`, `summaries`, `ensure` and `awaitRun`, documented on
 `ThreadSummariesRpc` in `thread-summaries-core`.
 
 ## Settings

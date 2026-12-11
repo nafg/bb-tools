@@ -30,18 +30,6 @@ def plugin(bb: BbApi): Unit =
         "description" -> "A refresh token for the client above with the ZohoBooks.fullaccess.all scope",
         "secret"      -> true
       ),
-      "summaryModel"            -> js.Dynamic.literal(
-        "type"  -> "string",
-        "label" -> "Notes model",
-        "description" -> "The model that writes the notes of each day's entry from its lines, as provider/model from `bb billing models` (for example claude-code/haiku); empty uses bb's default model",
-        "default" -> ""
-      ),
-      "summaryReasoningLevel"   -> js.Dynamic.literal(
-        "type"        -> "string",
-        "label"       -> "Notes reasoning level",
-        "description" -> "The reasoning level for the notes model (low is plenty); empty uses the model's default",
-        "default"     -> ""
-      ),
       "billingIncrementMinutes" -> js.Dynamic.literal(
         "type"  -> "number",
         "label" -> "Billing increment (minutes)",
@@ -57,7 +45,7 @@ def plugin(bb: BbApi): Unit =
   val mappings        = Mappings(bb, changes)
   val zoho            = Zoho(bb, settings)
   val projectMappings = ProjectMappings(bb, changes)
-  val summaries       = Summaries(bb, settings, store, ThreadSummaries(bb))
+  val summaries       = Summaries(bb, store, ThreadSummaries(bb))
   val service         =
     Service(bb, settings, store, recorder, mappings, projectMappings, zoho, summaries, Conversation(bb, store), changes)
 
@@ -70,6 +58,27 @@ def plugin(bb: BbApi): Unit =
   // A page open across a reload refreshes, so it stops waiting on summary runs the old plugin took with it.
   changes(Change.Restarted)
   val _ = service.warm()
+
+  // Writes the lines of each session once it closes. The handler answers at once: a run may take longer than a
+  // scheduled job may. The first run only notes the time, so nothing from before is written unasked.
+  val doneThroughKey     = "closedSessionsDescribedThrough"
+  var describingSessions = false
+  def describeClosedSessions(): Future[Unit] =
+    bb.storage.kv.get(doneThroughKey).toFuture.map(Dyn.number).flatMap {
+      case None     => bb.storage.kv.set(doneThroughKey, js.Date.now()).toFuture
+      case Some(at) => service.describeClosedSessions(at.toLong, start => bb.storage.kv.set(doneThroughKey, start.toDouble).toFuture)
+    }
+  bb.background.schedule(
+    "closed-sessions",
+    "*/10 * * * *",
+    () =>
+      if !describingSessions then
+        describingSessions = true
+        describeClosedSessions()
+          .recover { case e => bb.log.warn(s"describing closed sessions failed: ${errorMessage(e)}") }
+          .foreach(_ => describingSessions = false)
+      js.Promise.resolve[Unit](())
+  )
 
   // An archived thread must get a billing decision. An event without the thread's id could be any thread.
   def archived(e: js.Dynamic): Change =

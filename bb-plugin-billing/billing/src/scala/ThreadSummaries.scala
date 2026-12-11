@@ -27,6 +27,14 @@ final class ThreadSummaries(bb: BbApi)(using ExecutionContext):
     call(ThreadSummariesRpc.StretchLines, js.Dynamic.literal("windowKeys" -> windowKeys.toJSArray))
       .map(_.lines.asInstanceOf[js.Array[js.Dynamic]].iterator.map(l => str(l.windowKey) -> str(l.line)).toMap)
 
+  /** The notes of each day's time entry, by day, from the lines of that day's stretches. */
+  def dayNotes(days: Vector[(String, Vector[String])]): Future[Map[String, String]] =
+    val input = js.Dynamic.literal(
+      "days" -> days.map((day, lines) => js.Dynamic.literal("day" -> day, "lines" -> lines.toJSArray)).toJSArray
+    )
+    call(ThreadSummariesRpc.DayNotes, input)
+      .map(_.notes.asInstanceOf[js.Array[js.Dynamic]].iterator.map(n => str(n.day) -> str(n.notes)).toMap)
+
   /** Writes the missing and stale lines of the windows, however long that takes; resolves to what went wrong, one
     * message per thread.
     */

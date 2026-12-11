@@ -942,7 +942,7 @@ final class Service(
       case Left(e)  => Future.successful(Left(e))
       case Right(l) =>
         val (stretches, days) = toDescribe(l, pick.keysOn(l.stretches.map(_.stretch)))
-        summaries.describe(l.projectId, stretches, days, Text.stamp(l.calendar))
+        summaries.describe(stretches, days)
           .map(Right(_))
           .recover { case e => Left(errorMessage(e)) }
           .map { result =>
@@ -951,6 +951,34 @@ final class Service(
             result
           }
     }
+
+  /** Writes the lines of the unbilled client stretches of every session that started after `doneThrough` and has
+    * closed, oldest first; calls `done` with each session's start once its lines are written. A line that could not be
+    * written is logged, and left to whoever asks for it.
+    */
+  def describeClosedSessions(doneThrough: Long, done: Long => Future[Unit]): Future[Unit] =
+    val now  = js.Date.now().toLong
+    val from = doneThrough - SessionLookbackMs
+    intervalsOfLiveThreads(from, now).zip(agentSpansOfLiveThreads(from, now)).flatMap { (recorded, spans) =>
+      val windows = recorded.fold(m => throw new RuntimeException(m), identity).map(i => Window(i.threadId, "", i.start, i.end))
+      val closed  = Sessions.of(windows, spans).filter(s => s.start > doneThrough && now - s.end >= Sessions.DefaultGapMs)
+      closed.foldLeft(Future.unit) { (prior, session) =>
+        for
+          _      <- prior
+          screen <- sessionScreen(Some(session.start)).map(_.fold(m => throw new RuntimeException(m), identity))
+          bills   = screen.threads.filter(_.billsTo.isDefined).map(_.threadId).toSet
+          lacking = screen.stretches.filter(l => l.stretch.state == StretchState.Unbilled && !l.fromModel)
+                      .map(_.stretch.window).filter(w => bills(w.threadId))
+          failed <- summaries.writeLines(lacking)
+          _       = failed.foreach(m => bb.log.warn(s"a closed session's lines were not all written: $m"))
+          _       = if lacking.nonEmpty then changes(Change.Summarized(lacking.map(_.threadId).toSet))
+          _      <- done(session.start)
+        yield ()
+      }
+    }
+
+  /** How far before a session its recording is read, so that it starts where it would over the whole recording. */
+  private val SessionLookbackMs = 3L * 24 * 3600_000
 
   private var summarizing = Set.empty[String]
 
@@ -1010,8 +1038,8 @@ final class Service(
                         val dayLines  = lineVec.filter(_.window.day == day)
                         // The model's paragraph for exactly these lines, else the lines joined.
                         val fromModel = Option.when(dayLines.forall(_.fromModel))(
-                          summaries.dayKey(day, dayLines.map(l => l.window.key -> l.summary))
-                        ).flatMap(store.dayNotes)
+                          summaries.notes(day, dayLines.map(l => l.window -> l.summary))
+                        ).flatten
                         val joined    = dayLines.map(_.summary).distinct match
                           case Vector() => rootTitle
                           case ls       => ls.mkString("; ").take(500)

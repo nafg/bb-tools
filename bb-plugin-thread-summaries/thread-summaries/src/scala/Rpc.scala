@@ -35,8 +35,9 @@ object Rpc:
 
     def stretchLines(input: js.Dynamic): js.Any =
       js.Dynamic.literal(
-        "lines" -> strings(input.windowKeys, "windowKeys").flatMap(store.line)
-          .map(l => js.Dynamic.literal("windowKey" -> l.windowKey, "line" -> l.line)).toJSArray
+        "lines" -> strings(input.windowKeys, "windowKeys")
+          .flatMap(key => StretchKey.parse(key).toOption.flatMap(store.lineToShow).map(key -> _.line))
+          .map((key, line) => js.Dynamic.literal("windowKey" -> key, "line" -> line)).toJSArray
       )
 
     def notes(input: js.Dynamic): Future[js.Any] =

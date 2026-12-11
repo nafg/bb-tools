@@ -5,7 +5,7 @@ package threadsummariescore
   * Times are epoch milliseconds. A stretch is named by its window key, `threadId|start|end` (see [[StretchKey]]).
   *
   *   - `stretchLines`: input `{ windowKeys }`, output `{ lines: [{ windowKey, line }] }`: the stored line of each
-  *     stretch that has one.
+  *     stretch that has one, or had one shortly before it grew to this end.
   *   - `dayNotes`: input `{ days: [{ day, lines }] }`, output `{ notes: [{ day, notes }] }`: the notes of each day's
   *     time entry, written anew from the lines of that day's stretches, at most 500 characters each. The call lasts as
   *     long as the model takes, so ask for a few days at a time.
