@@ -11,6 +11,8 @@ enum SessionPhase(val name: String):
   /** The utterance was sent; the agent is working on it. */
   case Waiting      extends SessionPhase("waiting")
   case Speaking     extends SessionPhase("speaking")
+  /** The user paused the session: it hears nothing and holds replies. */
+  case Paused       extends SessionPhase("paused")
 
 /** The frontend's voice session: either running, or not, remembering how the
   * last one ended so the user can be told. A session that fails to start is

@@ -16,6 +16,16 @@ object Widget:
       |<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
       |<path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>""".stripMargin
 
+  private val PauseSvg =
+    """<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      | stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      |<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>""".stripMargin
+
+  private val PlaySvg =
+    """<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      | stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      |<polygon points="6 3 20 12 6 21 6 3"/></svg>""".stripMargin
+
   private val Muted   = "var(--muted-foreground, #888)"
   private val Success = "var(--success, #22c55e)"
   private val Alert   = "var(--destructive, #ef4444)"
@@ -27,6 +37,7 @@ object Widget:
     case SessionPhase.Recording    => "Hearing you…"
     case SessionPhase.Transcribing => "Transcribing…"
     case SessionPhase.Speaking     => "Speaking"
+    case SessionPhase.Paused       => "Paused"
     case SessionPhase.Waiting =>
       activity match
         case Some(AgentActivity.Tool)           => "Running a tool…"
@@ -35,7 +46,7 @@ object Widget:
         case Some(AgentActivity.Reasoning) | None => "Thinking…"
 
   private def phaseColor(phase: SessionPhase): String = phase match
-    case SessionPhase.Starting                                                  => Muted
+    case SessionPhase.Starting | SessionPhase.Paused                            => Muted
     case SessionPhase.Listening                                                 => Success
     case SessionPhase.Recording                                                 => Alert
     case SessionPhase.Transcribing | SessionPhase.Waiting | SessionPhase.Speaking => Primary
@@ -71,6 +82,12 @@ object Widget:
         "border-radius:999px;border:none;background:transparent;cursor:pointer;color:inherit;padding:0;"
     button.innerHTML = MicSvg
     val _ = row.appendChild(button)
+
+    val pauseButton = document.createElement("button")
+    pauseButton.setAttribute("type", "button")
+    pauseButton.style.cssText = button.style.cssText
+    pauseButton.onclick = js.Any.fromFunction1((_: js.Any) => ctl.togglePause())
+    val _ = row.appendChild(pauseButton)
 
     val label = document.createElement("span")
     label.style.cssText = "white-space:nowrap;"
@@ -144,6 +161,17 @@ object Widget:
       )
       button.setAttribute("aria-label", button.getAttribute("title").asInstanceOf[String])
       button.disabled = !active && viewed == null && !composeSurface
+
+      val paused = state == On(SessionPhase.Paused)
+      pauseButton.style.display = if active then "flex" else "none"
+      pauseButton.style.color = tint
+      pauseButton.innerHTML = if paused then PlaySvg else PauseSvg
+      pauseButton.setAttribute(
+        "title",
+        if paused then "Resume: listen again and go on with the reply"
+        else "Pause: record nothing and hold replies until you resume"
+      )
+      pauseButton.setAttribute("aria-label", pauseButton.getAttribute("title").asInstanceOf[String])
 
       label.style.color = tint
       label.textContent = state match

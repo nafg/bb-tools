@@ -38,13 +38,19 @@ final case class VoiceSession[P] private (
     playing: Boolean,
     turnActivity: Option[AgentActivity],
     /** An agent is waiting for the user to say more. */
-    awaitingSpeech: Boolean
+    awaitingSpeech: Boolean,
+    /** The user paused the session: nothing they say is recorded, and replies
+      * wait, the one playing stopped where it was, until they resume.
+      */
+    paused: Boolean
 ):
-  /** What the session is doing, by precedence: getting ready, hearing the
-    * user, playing a reply, finishing recordings, waiting on agents, listening.
+  /** What the session is doing, by precedence: getting ready, paused, hearing
+    * the user, playing a reply, finishing recordings, waiting on agents,
+    * listening.
     */
   def phase: SessionPhase =
     if starting then SessionPhase.Starting
+    else if paused then SessionPhase.Paused
     else if capture == CaptureStage.Speech then SessionPhase.Recording
     else if playing then SessionPhase.Speaking
     else if capture == CaptureStage.Finishing || outbox.busy then SessionPhase.Transcribing
@@ -54,10 +60,11 @@ final case class VoiceSession[P] private (
   def activity: Option[AgentActivity] =
     if awaitingSpeech then Some(AgentActivity.AwaitingSpeech) else turnActivity
 
-  /** Replies wait while the user may be speaking or a recording is not yet
-    * stored, so whether one was spoken before a reply is settled first.
+  /** Replies wait while the session is paused, and while the user may be
+    * speaking or a recording is not yet stored, so whether one was spoken
+    * before a reply is settled first.
     */
-  def holdsReplies: Boolean = capture != CaptureStage.Idle || outbox.holdsUnstored
+  def holdsReplies: Boolean = paused || capture != CaptureStage.Idle || outbox.holdsUnstored
 
   /** Speech is being captured, confirmed or not. */
   def capturing: Boolean = capture == CaptureStage.Candidate || capture == CaptureStage.Speech
@@ -115,6 +122,14 @@ final case class VoiceSession[P] private (
 
   def awaitingSpeechNow(waiting: Boolean): VoiceSession[P] = copy(awaitingSpeech = waiting)
 
+  /** The session paused, which ends any speech being captured unsent; or
+    * resumed.
+    */
+  def pausedNow(pause: Boolean): VoiceSession[P] =
+    if pause then
+      copy(paused = true, capture = if capture == CaptureStage.Finishing then capture else CaptureStage.Idle)
+    else copy(paused = false)
+
 object VoiceSession:
   def starting[P]: VoiceSession[P] =
     VoiceSession(
@@ -126,5 +141,6 @@ object VoiceSession:
       awaitingVersion = 0,
       playing = false,
       turnActivity = None,
-      awaitingSpeech = false
+      awaitingSpeech = false,
+      paused = false
     )

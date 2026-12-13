@@ -1314,6 +1314,25 @@ export default definePluginApp((app) => {
   // removes masks inside row-status glyphs, leaving a filled square (https://github.com/yusuf8834/bb-sidebar/issues/56).
   // bb takes only a plain function component; lucide-react's icons are forwardRef objects.
   app.experimental_icons.register({ name: "converse/audio-lines", component: ({ className }) => <AudioLines className={className} /> });
+  app.commands.register({
+    id: "toggle-session",
+    title: "Converse: turn voice conversation on or off",
+    defaultShortcut: { key: "v", mod: true, alt: true },
+    run() {
+      const ctl = getController();
+      if (ctl.getSnapshot().on) ctl.stop();
+      else ctl.startViewed();
+    },
+  });
+  app.commands.register({
+    id: "toggle-pause",
+    title: "Converse: pause or resume",
+    defaultShortcut: { key: "p", mod: true, alt: true },
+    isAvailable: () => getController().getSnapshot().on,
+    run() {
+      getController().togglePause();
+    },
+  });
   app.slots.settingsSection({
     id: "tts-provider",
     title: "Text-to-speech providers",

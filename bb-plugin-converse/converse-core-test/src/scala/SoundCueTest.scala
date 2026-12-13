@@ -21,8 +21,12 @@ class SoundCueTest extends munit.FunSuite:
   test("the agent starting work is marked only by the pulse taking over from the taps"):
     assertEquals(SoundCue.onTransition(On(P.Transcribing), On(P.Waiting)), None)
 
-  test("a reply starting chimes"):
+  test("a reply starting chimes, but not one resumed after a pause"):
     assertEquals(SoundCue.onTransition(On(P.Waiting), On(P.Speaking)), Some(ReplyStarting))
+    assertEquals(SoundCue.onTransition(On(P.Paused), On(P.Speaking)), None)
+
+  test("a paused session makes no repeating sound, whatever the agent is doing"):
+    assertEquals(SoundCue.repeatingIn(On(P.Paused), Some(AgentActivity.Tool)), None)
 
   test("a reply finishing is not a transition cue: speech also stops for barge-in and failures"):
     assertEquals(SoundCue.onTransition(On(P.Speaking), On(P.Listening)), None)

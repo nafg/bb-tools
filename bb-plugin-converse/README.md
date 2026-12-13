@@ -7,6 +7,20 @@ transcription, sends the text into the thread (steering the agent if it is
 mid-turn), and speaks each of the agent's messages as it finishes one. Speaking
 over the reply (barge-in) pauses playback at once.
 
+## Pausing and keyboard commands
+
+The widget's pause button, or the **Converse: pause or resume** command
+(Ctrl+Alt+P; ⌘⌥P on macOS), pauses a running session without ending it:
+nothing said while paused is recorded (speech being captured at that moment is
+dropped), and replies wait, the one playing stopped where it was. Resuming goes
+on with the reply from there and listens again. Messages the agent finishes
+while paused are spoken once resumed, and a recording already finished before
+the pause is still sent.
+
+**Converse: turn voice conversation on or off** (Ctrl+Alt+V; ⌘⌥V) starts a
+session for the thread in view, or ends the running one. Both commands are in
+bb's command palette, where their keys can be changed.
+
 The conversation logic is a port of
 [claude-converse](https://github.com/nafg/claude-converse)'s core (sentence
 chunking, markdown cleanup, generation-based cancellation)

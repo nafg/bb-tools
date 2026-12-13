@@ -5,7 +5,7 @@ export interface ConverseSnapshot {
   /** A voice session is running. */
   on: boolean;
   /** What the running session is doing; null while off. */
-  phase: "starting" | "listening" | "recording" | "transcribing" | "waiting" | "speaking" | null;
+  phase: "starting" | "listening" | "recording" | "transcribing" | "waiting" | "speaking" | "paused" | null;
   /** Why the last session ended, when the user should know; null while on or after a plain stop. */
   endedBecause: string | null;
   /**
@@ -103,6 +103,8 @@ export interface ConverseController {
   /** Start a session targeting the thread currently in view. */
   startViewed(): void;
   stop(): void;
+  /** Pause the running session (it records nothing and holds replies), or resume it when paused. */
+  togglePause(): void;
   /** Play one cue's configured sound on demand, ignoring whether it is enabled. */
   previewCue(settingKey: string): void;
   /**

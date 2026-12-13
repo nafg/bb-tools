@@ -84,3 +84,19 @@ class VoiceSessionTest extends munit.FunSuite:
     val working = listening.turnActivityNow(Some(AgentActivity.Tool))
     assertEquals(working.activity, Some(AgentActivity.Tool))
     assertEquals(working.awaitingSpeechNow(true).activity, Some(AgentActivity.AwaitingSpeech))
+
+  test("a paused session shows as paused over everything but starting, and holds replies"):
+    val waiting = uploading(captured(listening, "a")).stored("a").outcome("a", Some("thr_1")).get
+    assertEquals(waiting.playingNow(true).pausedNow(true).phase, Paused)
+    assert(listening.pausedNow(true).holdsReplies)
+    assertEquals(VoiceSession.starting[String].pausedNow(true).phase, Starting)
+
+  test("resuming returns the session to what it was doing"):
+    val waiting = listening.replyAwaited("thr_1")
+    assertEquals(waiting.pausedNow(true).pausedNow(false).phase, Waiting)
+    assert(!listening.pausedNow(true).pausedNow(false).holdsReplies)
+
+  test("pausing ends speech being captured, but not a recording already being finished"):
+    assertEquals(listening.captureAt(CaptureStage.Speech).pausedNow(true).capture, CaptureStage.Idle)
+    assertEquals(listening.captureAt(CaptureStage.Candidate).pausedNow(true).capture, CaptureStage.Idle)
+    assertEquals(listening.captureAt(CaptureStage.Finishing).pausedNow(true).capture, CaptureStage.Finishing)

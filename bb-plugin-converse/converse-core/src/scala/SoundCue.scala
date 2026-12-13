@@ -117,6 +117,8 @@ object SoundCue:
     import VoiceState.*
     (from, to) match
       case (On(SessionPhase.Starting), On(SessionPhase.Listening)) => Some(SessionStarted)
+      // A reply resumed after a pause is not starting.
+      case (On(SessionPhase.Paused), On(SessionPhase.Speaking))    => None
       case (On(_), On(SessionPhase.Speaking))                      => Some(ReplyStarting)
       case (On(_), Off(ending)) =>
         Some(

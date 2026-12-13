@@ -375,6 +375,26 @@ final class Controller(
     if !player.isSpeaking then replyPause = None
     if session.isDefined then update(_.playingNow(player.isSpeaking && !player.isPaused)) else refreshSnapshot()
 
+  /** Pauses the running session, or resumes it when paused. Paused, nothing
+    * the user says is recorded (speech being captured is dropped) and replies
+    * wait, the one playing stopped where it was; resumed, the reply goes on
+    * from there and the session listens again.
+    */
+  def togglePause(): Unit =
+    session.foreach { running =>
+      if running.paused then
+        debug("resumed")
+        update(_.pausedNow(false))
+        player.resume()
+      else
+        debug("paused")
+        if captureActive then abandonCapture()
+        // A pause the user asked for outlasts any pause speech began.
+        replyPause = None
+        player.pause()
+        update(_.pausedNow(true))
+    }
+
   private def syncReplyHold(): Unit =
     val hold = session.exists(_.holdsReplies)
     if hold != player.isHeld then player.setHeld(hold)
@@ -783,11 +803,11 @@ final class Controller(
   // -------------------------------------------------------------- recording
 
   /** Starts capturing, unless already; false when it cannot (no microphone
-    * stream, or nowhere to send the speech).
+    * stream, the session is paused, or nowhere to send the speech).
     */
   private def beginCapture(): Boolean =
     if captureActive then true
-    else if recordingStream == null then false
+    else if recordingStream == null || session.exists(_.paused) then false
     else
       UtteranceRoute.latch(composeSurface, Option(currentTarget), Option(threadId)) match
         case None =>
@@ -1310,6 +1330,7 @@ def createController(deps: js.Dynamic): js.Dynamic =
     "start"       -> js.Any.fromFunction2((threadId: String, opts: js.Dynamic) => ctl.start(threadId, opts)),
     "startViewed" -> js.Any.fromFunction0(() => ctl.startViewed()),
     "stop"        -> js.Any.fromFunction0(() => ctl.stop()),
+    "togglePause" -> js.Any.fromFunction0(() => ctl.togglePause()),
     "teardown"    -> js.Any.fromFunction0(() => ctl.teardown()),
     "previewCue"  -> js.Any.fromFunction1((settingKey: String) => ctl.previewCue(settingKey)),
     "auditionCue" -> js.Any.fromFunction2((settingKey: String, config: js.Dynamic) => ctl.auditionCue(settingKey, config)),
