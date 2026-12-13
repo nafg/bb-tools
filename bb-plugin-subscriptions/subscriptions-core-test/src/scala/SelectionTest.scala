@@ -42,11 +42,14 @@ class SelectionTest extends munit.FunSuite:
     assert(filter("""{"not": {"exact": {"missing": "x"}}}""").matches(attributes))
     assert(filter("""{"any": [{"exact": {"author": "bob"}}, {"prefix": {"files": "src/"}}]}""").matches(attributes))
     assert(!filter("""{"all": [{"exact": {"author": "alice"}}, {"prefix": {"files": "test/"}}]}""").matches(attributes))
+    assert(filter("""{"exists": ["author", "files"]}""").matches(attributes))
+    assert(!filter("""{"exists": ["files"]}""").matches(Map("files" -> Many(Nil))))
+    assert(!filter("""{"exists": ["missing"]}""").matches(attributes))
 
   test("filters are JSON objects with one dialect, and a malformed one is refused with what is wrong"):
-    val written = """{"all":[{"exact":{"author":"alice"}},{"not":{"contains":{"body":"wip"}}}]}"""
+    val written = """{"all":[{"exact":{"author":"alice"}},{"not":{"contains":{"body":"wip"}}},{"exists":["files"]}]}"""
     assertEquals(Filter.toJson(filter(written)).render(), written)
-    assertEquals(filter(written).attributeNames, Set("author", "body"))
+    assertEquals(filter(written).attributeNames, Set("author", "body", "files"))
     def refused(json: String) = Filter.fromJson(ujson.read(json)).left.toOption.getOrElse(fail(s"accepted $json"))
     assert(refused("""{"like": {"body": "x"}}""").startsWith("like is not a filter dialect"))
     assert(refused("""{"exact": {"a": "x"}, "not": {"exact": {"a": "y"}}}""").startsWith("a filter is an object with one key"))

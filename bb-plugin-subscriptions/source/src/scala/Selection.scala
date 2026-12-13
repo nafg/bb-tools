@@ -18,11 +18,13 @@ final case class Selection(types: List[String], filters: Map[String, Filter] = M
   def normalized: Selection =
     copy(types = types.distinct.filterNot(t => types.exists(other => other != t && EventType.covers(other, t))).sorted)
 
-/** A test of an event's attributes. The dialects are named after CloudEvents' filter dialects, with `contains` added.
-  * Comparisons are case-sensitive. An attribute with several values passes a test when one of them does; one the event
-  * lacks fails every test, so `not` passes it.
+/** A test of an event's attributes. The dialects are named after CloudEvents' filter dialects, with `contains` and
+  * `exists` added. Comparisons are case-sensitive. An attribute with several values passes a test when one of them
+  * does; one the event lacks fails every test, so `not` passes it.
   */
 enum Filter:
+  /** Each attribute named has a value: one the event lacks, or an empty list, fails. */
+  case Exists(names: List[String])
   /** Each attribute named equals its value. */
   case Exact(values: Map[String, String])
   /** Each attribute named starts with its value. */
@@ -39,6 +41,7 @@ enum Filter:
     def each(values: Map[String, String])(passes: (String, String) => Boolean) =
       values.forall((name, value) => attributes.get(name).exists(_.all.exists(passes(_, value))))
     this match
+      case Exists(names)    => names.forall(name => attributes.get(name).exists(_.all.nonEmpty))
       case Exact(values)    => each(values)(_ == _)
       case Prefix(values)   => each(values)(_.startsWith(_))
       case Suffix(values)   => each(values)(_.endsWith(_))
@@ -49,6 +52,7 @@ enum Filter:
 
   /** Every attribute this filter tests. */
   def attributeNames: Set[String] = this match
+    case Exists(names)    => names.toSet
     case Exact(values)    => values.keySet
     case Prefix(values)   => values.keySet
     case Suffix(values)   => values.keySet
@@ -58,12 +62,15 @@ enum Filter:
     case Not(filter)      => filter.attributeNames
 
 /** Filters are written as JSON objects with one key, the dialect: `{"exact": {"author": "alice"}}`,
-  * `{"any": [filter, …]}`, `{"not": filter}`.
+  * `{"exists": ["files"]}`, `{"any": [filter, …]}`, `{"not": filter}`.
   */
 object Filter:
-  private val Dialects = "exact, prefix, suffix, contains, all, any or not"
+  private val Dialects = "exists, exact, prefix, suffix, contains, all, any or not"
 
   def fromJson(json: ujson.Value): Either[String, Filter] =
+    def names(dialect: String, value: ujson.Value) = value match
+      case ujson.Arr(items) if items.nonEmpty && items.forall(_.strOpt.isDefined) => Right(items.map(_.str).toList)
+      case other => Left(s"$dialect takes a non-empty array of attribute names, not ${other.render()}")
     def values(dialect: String, value: ujson.Value) = value match
       case ujson.Obj(fields) if fields.nonEmpty && fields.values.forall(_.strOpt.isDefined) =>
         Right(fields.view.mapValues(_.str).toMap)
@@ -77,6 +84,7 @@ object Filter:
       case ujson.Obj(fields) if fields.size == 1 =>
         val (dialect, value) = fields.head
         dialect match
+          case "exists"   => names(dialect, value).map(Exists(_))
           case "exact"    => values(dialect, value).map(Exact(_))
           case "prefix"   => values(dialect, value).map(Prefix(_))
           case "suffix"   => values(dialect, value).map(Suffix(_))
@@ -90,6 +98,7 @@ object Filter:
   def toJson(filter: Filter): ujson.Value =
     def values(map: Map[String, String]) = ujson.Obj.from(map.view.mapValues(ujson.Str(_)))
     filter match
+      case Exists(ns)  => ujson.Obj("exists" -> ujson.Arr.from(ns.map(ujson.Str(_))))
       case Exact(v)    => ujson.Obj("exact" -> values(v))
       case Prefix(v)   => ujson.Obj("prefix" -> values(v))
       case Suffix(v)   => ujson.Obj("suffix" -> values(v))

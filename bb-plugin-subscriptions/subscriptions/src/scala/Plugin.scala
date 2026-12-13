@@ -332,8 +332,9 @@ private val SubjectKinds =
     "its last reply."
 
 private val FiltersHelp =
-  "A filter is one of {\"exact\"|\"prefix\"|\"suffix\"|\"contains\": {attribute: value, …}} (each attribute named " +
-    "must match, case-sensitively; an attribute with several values matches when one does), {\"all\": [filter, …]}, " +
+  "A filter is one of {\"exists\": [attribute, …]} (each attribute named has a value; an empty list has none), " +
+    "{\"exact\"|\"prefix\"|\"suffix\"|\"contains\": {attribute: value, …}} (each attribute named must match, " +
+    "case-sensitively; an attribute with several values matches when one does), {\"all\": [filter, …]}, " +
     "{\"any\": [filter, …]} or {\"not\": filter}."
 
 private def textResult(text: String, isError: Boolean = false): js.Dynamic =

@@ -18,8 +18,8 @@ A subscription is to **event types** of one **subject**, optionally narrowed by 
   the subject and how, so nothing has to guess from the subject's shape.
 - A filter is keyed by an event type and tests the attributes of that type's events and those of the types below it,
   such as a comment's author or text. Its dialects are named after CloudEvents' filter dialects (`exact`, `prefix`,
-  `suffix`, `all`, `any`, `not`), with `contains` added. An attribute can hold several values, such as a list of
-  files, and passes a test when one of them does.
+  `suffix`, `all`, `any`, `not`), with `contains` and `exists` added. An attribute can hold several values, such as a
+  list of files, and passes a test when one of them does.
 
 | Source plugin | Kinds of subject |
 |---|---|

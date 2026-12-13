@@ -54,6 +54,7 @@ pull request, but of comments only those that mention deploying:
 
 A filter is one of:
 
+- `{"exists": ["<attribute>", …]}`: each attribute named has a value. An empty list has none.
 - `{"exact": {"<attribute>": "<value>", …}}`, and likewise `prefix`, `suffix` and `contains`: each attribute named
   equals, starts with, ends with or contains its value, case-sensitively.
 - `{"all": [<filter>, …]}`, `{"any": [<filter>, …]}` or `{"not": <filter>}`.
