@@ -104,33 +104,40 @@ final class TimeStretch private (
 
   /** Of the starts within `tolerance` of `nominal`, the one whose first half
     * best matches the input from `target` on: the most correlated once
-    * loudness is set aside.
+    * loudness is set aside. Every [[CoarseStep]]th start is scored on every
+    * [[CoarseStep]]th sample, and the starts around the best of those on
+    * every sample, which costs about a tenth of scoring them all.
     */
   private def bestStart(nominal: Long, target: Long, sample: Long => Float): Long =
+    import TimeStretch.CoarseStep
+    val first     = (nominal - tolerance).max(0)
+    val last      = nominal + tolerance
     val reference = Array.tabulate(hop)(i => sample(target + i))
-    var best      = (nominal - tolerance).max(0)
-    var bestScore = Double.NegativeInfinity
-    var start     = best
-    while start <= nominal + tolerance do
+    val region    = Array.tabulate((last - first).toInt + hop)(i => sample(first + i))
+    def score(offset: Int, step: Int): Double =
       var dot    = 0.0
       var energy = 0.0
       var i      = 0
       while i < hop do
-        val s = sample(start + i)
+        val s = region(offset + i)
         dot += s * reference(i)
         energy += s * s
-        i += 1
-      val score = if energy == 0 then 0.0 else dot / math.sqrt(energy)
-      if score > bestScore then
-        bestScore = score
-        best = start
-      start += 1
-    best
+        i += step
+      if energy == 0 then 0.0 else dot / math.sqrt(energy)
+    def best(offsets: Range, step: Int): Int = offsets.maxBy(score(_, step))
+    val span   = (last - first).toInt
+    val coarse = best(0 to span by CoarseStep, CoarseStep)
+    first + best((coarse - CoarseStep + 1).max(0) to (coarse + CoarseStep - 1).min(span), 1)
 
 object TimeStretch:
   /** The slowest and fastest speeds it takes. */
   val MinSpeed = 0.5
   val MaxSpeed = 2.0
+
+  /** The spacing of starts, and of samples, in the first, coarse search for
+    * where to take a frame from.
+    */
+  private val CoarseStep = 4
 
   /** A stretch of `channels` channels of audio at `sampleRate` to play at
     * `speed` times its natural pace, which is kept within [[MinSpeed]] and
