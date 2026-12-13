@@ -183,6 +183,12 @@ milliseconds from `speech_start_at`. The audio begins 1 s before
   speaking" when it is its own, otherwise "Speaking:" and the thread, which
   opens it. The banner has the controls to go back, pause, go forward and skip
   the rest of the reply.
+- The sentence being spoken is highlighted in its message, wherever that
+  message is on screen (a reply read with "Speak this message" too). Each
+  spoken sentence carries its text as the message shows it, before it was
+  reworded to be spoken, and that is what is looked for in the message; where
+  it is not found (a code block, say), nothing is highlighted. A message
+  scrolled off screen is highlighted once it is back.
 - A reply is spoken a message at a time, each as the agent finishes it (up
   to about a second later), so text it writes between tool calls is heard
   while it works. A message is never spoken partway through being written.

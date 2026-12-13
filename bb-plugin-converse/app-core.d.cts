@@ -28,6 +28,13 @@ export interface ConverseSnapshot {
   speakingThread: string | null;
   /** Human-readable name of the thread whose reply is being spoken aloud. */
   speakingThreadDisplayName: string | null;
+  /**
+   * The message whose text is being spoken, as the page can find it: an agent message's item id (the end of its
+   * timeline row id) or a timeline row id. Null when nothing is spoken, or it is not known.
+   */
+  speakingMessage: string | null;
+  /** The sentence being spoken as the message shows it (no markdown, numbers as written); null when none. */
+  speakingSentence: string | null;
   /** The New thread screen is in view, so speech starts a thread instead. */
   composeSurface: boolean;
   /** Project a spoken new thread would be created in now; null when speech would not start one. */
@@ -128,7 +135,13 @@ export interface ConverseController {
   /** Store the effective settings used by startViewed. */
   configure(opts: ConverseStartOptions): void;
   /** Speak text without starting or advancing a voice session. */
-  replay(text: string, sourceThreadId: string): Promise<void>;
+  /** `messageRowId` is the timeline row of the message on the page, whose spoken sentence is then highlighted. */
+  replay(text: string, sourceThreadId: string, messageRowId?: string): Promise<void>;
+  /**
+   * Where `sentence` is in `page` (the text of a message on the page): [start, end) offsets, the first at or after
+   * `from`, else the first anywhere; letters and digits compared, case set aside. Null when it is not there.
+   */
+  findShownSentence(page: string, sentence: string, from: number): [number, number] | null;
   handleSignal(payload: unknown): void;
   /** Report the thread in view (the focused split pane's, else the route's); utterances route here. */
   noteViewed(threadId: string): void;

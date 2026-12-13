@@ -3,9 +3,11 @@ package conversecore
 /** A sentence-or-list-item-sized piece of speakable text with the pause to
   * insert after speaking it. In `text`, a word the agent marked to be stressed
   * is still between *asterisks*, as a voice that can stress a word reads it;
-  * [[withoutStressMarks]] is the same text for one that cannot.
+  * [[withoutStressMarks]] is the same text for one that cannot. `shown` is the
+  * sentence it speaks as the reader sees it, before it was reworded to be
+  * spoken: without markdown or stress marks, its numbers and names as written.
   */
-final case class SpeechChunk(text: String, pauseSeconds: Double):
+final case class SpeechChunk(text: String, pauseSeconds: Double, shown: String):
   def withoutStressMarks: String = Speech.withoutStressMarks(text)
 
 /** Markdown cleanup and sentence chunking for TTS, ported from
@@ -187,6 +189,7 @@ object Speech:
     * middle, so the pieces come out even. No cut falls between the asterisks
     * of a stress mark. Every piece but the last is followed by no pause, as
     * the voice ends each with its own silence; the last keeps the chunk's.
+    * Each piece keeps the whole chunk's `shown` sentence.
     */
   def withinWords(chunk: SpeechChunk, maxWords: Int): List[SpeechChunk] =
     require(maxWords > 0, s"maxWords must be positive, not $maxWords")
@@ -213,7 +216,11 @@ object Speech:
     if pieces.length == 1 then List(chunk)
     else
       pieces.zipWithIndex.map { case ((from, until), i) =>
-        SpeechChunk(words.slice(from, until).mkString(" "), if i == pieces.length - 1 then chunk.pauseSeconds else 0)
+        SpeechChunk(
+          words.slice(from, until).mkString(" "),
+          if i == pieces.length - 1 then chunk.pauseSeconds else 0,
+          chunk.shown
+        )
       }
 
   private val ClauseEnding = ".*[,;:]\\W*".r
@@ -237,13 +244,13 @@ object Speech:
         if isList then
           for line <- lines do
             val clean = stripMarkdown(line).trim
-            if clean.nonEmpty then chunks += SpeechChunk(speakable(clean), SentencePause)
+            if clean.nonEmpty then chunks += SpeechChunk(speakable(clean), SentencePause, withoutStressMarks(clean))
         else
           val clean    = stripMarkdown(paragraph)
           val fullText = clean.split("\n").map(_.trim).filter(_.nonEmpty).mkString(" ")
           for sentence <- splitSentences(fullText) do
             val trimmed = sentence.trim
-            if trimmed.nonEmpty then chunks += SpeechChunk(speakable(trimmed), SentencePause)
+            if trimmed.nonEmpty then chunks += SpeechChunk(speakable(trimmed), SentencePause, withoutStressMarks(trimmed))
         if paragraphIndex < paragraphs.length - 1 && chunks.nonEmpty then
           chunks(chunks.length - 1) = chunks.last.copy(pauseSeconds = ParagraphPause)
       if chunks.nonEmpty then chunks(chunks.length - 1) = chunks.last.copy(pauseSeconds = 0)

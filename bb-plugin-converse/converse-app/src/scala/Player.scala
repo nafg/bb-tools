@@ -26,6 +26,8 @@ final class Player(
   private final case class QueuedSpeech(
       text: String,
       sourceThread: String,
+      // The message on the page it comes from, as the caller names it, or null.
+      message: String,
       source: ActivitySource,
       settled: Promise[Boolean]
   )
@@ -41,7 +43,8 @@ final class Player(
   private var held: Boolean              = false
   private var currentThread: String      = null
   private var currentVoice: String       = null
-  private var currentSentence: String    = null
+  private var currentMessage: String     = null
+  private var currentPiece: SpeechChunk  = null
   private var generation: Int            = 0
   private var currentAudio: js.Dynamic   = null
   private var currentStream: StreamedSpeech = null
@@ -131,10 +134,21 @@ final class Player(
   /** The thread whose text is playing, or null when nothing is. */
   def speakingThread: String = currentThread
 
+  /** The message on the page the speech playing comes from, as whoever asked
+    * for the speech named it, or null when nothing is playing or it was not
+    * named.
+    */
+  def speakingMessage: String = if currentThread == null then null else currentMessage
+
   /** The chunk of the reply being spoken right now, without stress marks, or
     * null when nothing is.
     */
-  def speakingSentence: String = currentSentence
+  def speakingSentence: String = if currentPiece == null then null else currentPiece.withoutStressMarks
+
+  /** The sentence being spoken right now as the message shows it, or null
+    * when nothing is.
+    */
+  def speakingShownSentence: String = if currentPiece == null then null else currentPiece.shown
 
   /** The concrete persisted voice used by the current response, or null when
     * browser speech/default provider playback is active.
@@ -144,19 +158,19 @@ final class Player(
   /** Adds speech to the tab-wide FIFO queue. The future resolves when this
     * particular response finishes, or false if stop()/play() clears it.
     */
-  def enqueue(text: String, sourceThread: String): Future[Boolean] =
-    enqueueAs(text, sourceThread, ActivitySource.Session)
+  def enqueue(text: String, sourceThread: String, message: String): Future[Boolean] =
+    enqueueAs(text, sourceThread, message, ActivitySource.Session)
 
   /** Explicit replay is immediate: it clears queued agent speech first. */
-  def play(text: String, sourceThread: String): Future[Boolean] =
+  def play(text: String, sourceThread: String, message: String): Future[Boolean] =
     stop()
-    enqueueAs(text, sourceThread, ActivitySource.Replay)
+    enqueueAs(text, sourceThread, message, ActivitySource.Replay)
 
-  private def enqueueAs(text: String, sourceThread: String, source: ActivitySource): Future[Boolean] =
+  private def enqueueAs(text: String, sourceThread: String, message: String, source: ActivitySource): Future[Boolean] =
     if Speech.splitSpeechChunks(text).isEmpty then Future.successful(true)
     else
       val settled = Promise[Boolean]()
-      queuedSpeech.enqueue(QueuedSpeech(text, sourceThread, source, settled))
+      queuedSpeech.enqueue(QueuedSpeech(text, sourceThread, message, source, settled))
       startNextQueuedSpeech()
       settled.future
 
@@ -185,6 +199,7 @@ final class Player(
       val gen = generation
       speakingActive = true
       currentThread = item.sourceThread
+      currentMessage = item.message
       currentVoice = null
       currentSettled = item.settled
       heardTime = HeardTime.start
@@ -219,7 +234,7 @@ final class Player(
           speakingActive = false
           currentThread = null
           currentVoice = null
-          currentSentence = null
+          currentPiece = null
           if currentSettled eq item.settled then currentSettled = null
           if queuedSpeech.nonEmpty then startNextQueuedSpeech() else onChange()
           val _ = item.settled.trySuccess(true)
@@ -230,7 +245,7 @@ final class Player(
           speakingActive = false
           currentThread = null
           currentVoice = null
-          currentSentence = null
+          currentPiece = null
           if currentSettled eq item.settled then currentSettled = null
           if queuedSpeech.nonEmpty then startNextQueuedSpeech() else onChange()
           val _ = item.settled.tryFailure(e)
@@ -249,7 +264,7 @@ final class Player(
     speakingActive = false
     currentThread = null
     currentVoice = null
-    currentSentence = null
+    currentPiece = null
     if abortCtl != null then { val _ = abortCtl.abort(); abortCtl = null }
     if !js.isUndefined(js.Dynamic.global.speechSynthesis) then { val _ = js.Dynamic.global.speechSynthesis.cancel() }
     if currentStream != null then
@@ -283,7 +298,8 @@ final class Player(
         voices.find(v => v.voiceURI.asInstanceOf[String] == voice || v.name.asInstanceOf[String] == voice)
           .foreach(v => utterance.voice = v)
       utterance.rate = browserVoiceSpeed
-      currentSentence = chunk.withoutStressMarks
+      currentPiece = chunk
+      onChange()
       utterance.onstart = js.Any.fromFunction1((_: js.Any) => markPlaying(gen))
       utterance.onend = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
       utterance.onerror = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
@@ -501,7 +517,8 @@ final class Player(
                 if i + 1 < all.length then
                   audio.arrived.transformWith(_ => if generation == gen then request(i + 1) else Future.never)
                 else null
-              currentSentence = all(i).withoutStressMarks
+              currentPiece = all(i)
+              onChange()
               pieceStartedAt = js.Date.now()
               val played = audio match
                 case ChunkAudio.Streamed(speech) => playStreamed(gen, speech)

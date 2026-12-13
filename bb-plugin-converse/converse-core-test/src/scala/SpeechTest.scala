@@ -15,6 +15,10 @@ class SpeechTest extends munit.FunSuite:
     assertEquals(chunks.map(_.text), List("I didn't say he *stole* it, I said he borrowed it."))
     assertEquals(chunks.map(_.withoutStressMarks), List("I didn't say he stole it, I said he borrowed it."))
 
+  test("each chunk shows its sentence as written: no markdown or stress marks, numbers and names unspoken"):
+    val chunks = Speech.splitSpeechChunks("He *stole* **3754** of `smsChat`'s files. Then he left.\n\n- Item #233 here")
+    assertEquals(chunks.map(_.shown), List("He stole 3754 of smsChat's files.", "Then he left.", "Item #233 here"))
+
   test("removes stress marks but not a lone asterisk"):
     assertEquals(Speech.withoutStressMarks("He *stole* it, *not once* but 2 * 3 times."), "He stole it, not once but 2 * 3 times.")
 
@@ -102,32 +106,38 @@ class SpeechTest extends munit.FunSuite:
 
   private def words(n: Int, from: Int = 1) = (from until from + n).map(i => s"w$i").mkString(" ")
 
+  private def chunk(text: String, pause: Double) = SpeechChunk(text, pause, Speech.withoutStressMarks(text))
+
   test("leaves a chunk within the word limit whole"):
-    val chunk = SpeechChunk("A short sentence,  with two spaces.", 0.25)
-    assertEquals(Speech.withinWords(chunk, 6), List(chunk))
+    val whole = chunk("A short sentence,  with two spaces.", 0.25)
+    assertEquals(Speech.withinWords(whole, 6), List(whole))
 
   test("cuts a long chunk where a clause ends nearest its middle, and keeps its pause for the last piece"):
     val text   = s"${words(4)}, ${words(9, 5)}; ${words(7, 14)} — ${words(4, 21)}."
-    val pieces = Speech.withinWords(SpeechChunk(text, 0.45), 15)
+    val pieces = Speech.withinWords(chunk(text, 0.45), 15)
     assertEquals(pieces.map(_.text), List(s"${words(4)}, ${words(9, 5)};", s"${words(7, 14)} — ${words(4, 21)}."))
     assertEquals(pieces.map(_.pauseSeconds), List(0.0, 0.45))
 
+  test("every piece of a cut chunk shows the whole sentence"):
+    val text = s"${words(6)} — ${words(6, 7)}"
+    assertEquals(Speech.withinWords(chunk(text, 0), 8).map(_.shown), List(text, text))
+
   test("cuts at a dash standing as a word"):
-    val pieces = Speech.withinWords(SpeechChunk(s"${words(6)} — ${words(6, 7)}", 0), 8)
+    val pieces = Speech.withinWords(chunk(s"${words(6)} — ${words(6, 7)}", 0), 8)
     assertEquals(pieces.map(_.text), List(words(6), s"— ${words(6, 7)}"))
 
   test("cuts between words when no clause end leaves as few pieces"):
     // The only comma would leave a piece of 2 words and one of 18, which needs cutting again.
-    val pieces = Speech.withinWords(SpeechChunk(s"${words(2)}, ${words(18, 3)}", 0), 12)
+    val pieces = Speech.withinWords(chunk(s"${words(2)}, ${words(18, 3)}", 0), 12)
     assertEquals(pieces.map(_.text), List(s"${words(2)}, ${words(8, 3)}", words(10, 11)))
 
   test("cuts as few pieces as the limit allows, none over it"):
     for n <- 1 to 90; limit <- List(1, 7, 25, 35) do
-      val pieces = Speech.withinWords(SpeechChunk(words(n), 0), limit)
+      val pieces = Speech.withinWords(chunk(words(n), 0), limit)
       assertEquals(pieces.length, (n + limit - 1) / limit, s"$n words, limit $limit")
       assert(pieces.forall(_.text.split(" ").length <= limit), s"$n words, limit $limit")
       assertEquals(pieces.map(_.text).mkString(" "), words(n))
 
   test("does not cut between the asterisks of a stress mark"):
-    val pieces = Speech.withinWords(SpeechChunk("w1 w2 *w3 w4 w5* w6", 0), 4)
+    val pieces = Speech.withinWords(chunk("w1 w2 *w3 w4 w5* w6", 0), 4)
     assertEquals(pieces.map(_.text), List("w1 w2", "*w3 w4 w5* w6"))

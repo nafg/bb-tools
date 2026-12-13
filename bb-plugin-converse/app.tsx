@@ -225,7 +225,81 @@ const paneSwitchTiming = (() => {
 // draws the ring with `outline`, which bb leaves unused there; if bb's markup
 // changes, the ring simply stops showing.
 type VoiceRing = "listening" | "recording";
+// Highlights the sentence being spoken in the message it comes from, where
+// that message is on the page (bb draws a message only while it is on
+// screen). A CSS Custom Highlight marks the text, so bb's markup is never
+// changed. Returns a disposer.
+function highlightSpokenSentence(ctl: ConverseController): () => void {
+  if (typeof CSS === "undefined" || !("highlights" in CSS) || typeof Highlight === "undefined") return () => {};
+  const name = "converse-speaking";
+  let message: string | null = null;
+  let sentence: string | null = null;
+  // A sentence is looked for from where the one before it was found, so one
+  // that occurs twice in a message is found where the reading has got to.
+  let searchFrom = 0;
+  let foundEnd = 0;
+  const rowsOf = (id: string) =>
+    document.querySelectorAll<HTMLElement>(
+      `[data-timeline-row-id="${CSS.escape(id)}"], [data-timeline-row-id$="${CSS.escape(`|item:${id}`)}"]`,
+    );
+  const mark = () => {
+    if (message === null || sentence === null) {
+      CSS.highlights.delete(name);
+      return;
+    }
+    const ranges: Range[] = [];
+    for (const row of rowsOf(message)) {
+      const nodes: Text[] = [];
+      const starts: number[] = [];
+      let text = "";
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        nodes.push(node as Text);
+        starts.push(text.length);
+        text += (node as Text).data;
+      }
+      const span = ctl.findShownSentence(text, sentence, searchFrom);
+      if (span === null) continue;
+      // The text node an offset falls in, and the offset within it.
+      const at = (offset: number, isEnd: boolean): [Text, number] => {
+        let i = starts.length - 1;
+        while (i > 0 && (isEnd ? starts[i] >= offset : starts[i] > offset)) i--;
+        return [nodes[i], offset - starts[i]];
+      };
+      const range = document.createRange();
+      range.setStart(...at(span[0], false));
+      range.setEnd(...at(span[1], true));
+      ranges.push(range);
+      foundEnd = span[1];
+    }
+    if (ranges.length > 0) CSS.highlights.set(name, new Highlight(...ranges));
+    else CSS.highlights.delete(name);
+  };
+  const unsubscribe = ctl.subscribe(() => {
+    const snap = ctl.getSnapshot();
+    if (snap.speakingMessage === message && snap.speakingSentence === sentence) return;
+    if (snap.speakingMessage !== message) {
+      foundEnd = 0;
+      message = snap.speakingMessage;
+    }
+    searchFrom = foundEnd;
+    sentence = snap.speakingSentence;
+    mark();
+  });
+  // bb redraws a message's text, as when it scrolls back on screen, which
+  // leaves the highlight's ranges empty; marking again finds the new text.
+  const timer = setInterval(mark, 1000);
+  return () => {
+    unsubscribe();
+    clearInterval(timer);
+    CSS.highlights.delete(name);
+  };
+}
+
 const voiceRingCss = `
+::highlight(converse-speaking) {
+  background-color: rgb(250 204 21 / 0.35);
+}
 form[data-promptbox][data-converse-voice] {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -1567,6 +1641,7 @@ export default definePluginApp((app) => {
       voiceRingStyle.textContent = voiceRingCss;
       document.head.append(voiceRingStyle);
       ctl.resumeInterruptedSession();
+      const stopHighlighting = highlightSpokenSentence(ctl);
       // Badge the routing target's sidebar row while a session is active
       // (feature-detected: older bb clients lack the setter).
       // Two independent badges: a mic on the routing target, and a speaker on
@@ -1600,6 +1675,7 @@ export default definePluginApp((app) => {
         unsubscribe();
         if (experimental_setThreadRowStatus)
           for (const id of marked.keys()) experimental_setThreadRowStatus(id, null);
+        stopHighlighting();
         controller?.teardown();
         controller = null;
       };
@@ -1654,6 +1730,6 @@ export default definePluginApp((app) => {
     title: "Speak this message",
     icon: "Play",
     run: ({ threadId, message, selectedText }) =>
-      getController().replay(selectedText ?? message.text, threadId),
+      getController().replay(selectedText ?? message.text, threadId, message.id),
   });
 });

@@ -229,6 +229,11 @@ private final case class ActiveSession(sessionId: String, threadId: String)
   */
 private final case class AwaitingReply(sessionId: String, heardThroughSeq: Long)
 
+/** A message the main agent finished, as the thread event that finished it
+  * says: that event's seq, the message's item id, and its text.
+  */
+private final case class FinishedMessage(seq: Long, itemId: String, text: String)
+
 /** The threads whose next reply is to be read aloud, by thread, for the
   * session that will speak it. Kept in the database as well, so a backend
   * reload does not forget a reply it was waiting for.
@@ -1389,12 +1394,12 @@ def plugin(bb: BbApi): Unit =
       .toFuture
 
   /** The thread events after `afterSeq` that finished a message of the main
-    * agent's (not a subagent's) with something to say, as each event's seq and
-    * the message's text; and the last event read, if any came.
+    * agent's (not a subagent's) with something to say; and the last event
+    * read, if any came.
     */
-  def finishedMessagesAfter(threadId: String, afterSeq: Long): Future[(Vector[(Long, String)], Option[Long])] =
+  def finishedMessagesAfter(threadId: String, afterSeq: Long): Future[(Vector[FinishedMessage], Option[Long])] =
     val PageSize = 100
-    def page(after: Long, found: Vector[(Long, String)]): Future[(Vector[(Long, String)], Option[Long])] =
+    def page(after: Long, found: Vector[FinishedMessage]): Future[(Vector[FinishedMessage], Option[Long])] =
       bb.sdk.threads.events
         .list(
           js.Dynamic.literal(
@@ -1412,7 +1417,7 @@ def plugin(bb: BbApi): Unit =
             case (seq, row)
                 if str(row.data.item.`type`) == "agentMessage" && str(row.scope.kind) == "turn" &&
                   js.isUndefined(row.data.item.parentToolCallId) && str(row.data.item.text).trim.nonEmpty =>
-              (seq, str(row.data.item.text))
+              FinishedMessage(seq, str(row.data.item.id), str(row.data.item.text))
           }
           val last = events.lastOption.map(_._1)
           if events.length < PageSize then Future.successful((found ++ messages, last))
@@ -1433,9 +1438,8 @@ def plugin(bb: BbApi): Unit =
           // The reply may have been let go and another awaited since the read
           // began, from later on.
           awaitingReplies.get(threadId).foreach { current =>
-            messages.collect {
-              case (seq, text) if seq > current.heardThroughSeq =>
-                publishSignal("speak", current.sessionId, threadId, "text" -> text)
+            messages.filter(_.seq > current.heardThroughSeq).foreach { message =>
+              publishSignal("speak", current.sessionId, threadId, "text" -> message.text, "itemId" -> message.itemId)
             }
             lastRead.filter(_ > current.heardThroughSeq).foreach { seq =>
               awaitingReplies.put(threadId, current.copy(heardThroughSeq = seq))

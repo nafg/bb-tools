@@ -270,6 +270,8 @@ final class Controller(
       "newThreadProjectId"        -> newThreadProject,
       "newThreadProjectDisplayName" -> projectDisplayName(newThreadProject),
       "speakingThread"            -> player.speakingThread,
+      "speakingMessage"           -> player.speakingMessage,
+      "speakingSentence"          -> player.speakingShownSentence,
       "speakingThreadDisplayName" -> threadDisplayName(player.speakingThread),
       "speakingVoice"             -> player.speakingVoice,
       "notice"                    -> notice,
@@ -1234,7 +1236,8 @@ final class Controller(
             // A message the agent finished; its turn may go on.
             val text = p.text.asInstanceOf[js.UndefOr[String]].getOrElse("")
             debug(s"speak signal (${text.length} chars)")
-            if text.trim.nonEmpty then speakText(text, signalThread)
+            val itemId = p.itemId.asInstanceOf[js.UndefOr[String]].getOrElse(null)
+            if text.trim.nonEmpty then speakText(text, signalThread, itemId)
           case "utterance-processed" =>
             applyOutcome(p)
           case "status" =>
@@ -1284,12 +1287,14 @@ final class Controller(
 
   // --------------------------------------------------------------- playback
 
-  /** Speak message text without starting or advancing a voice session. */
-  def replay(text: String, sourceThread: String): Future[Unit] =
+  /** Speak message text without starting or advancing a voice session.
+    * `message` is the timeline row of the message on the page, or null.
+    */
+  def replay(text: String, sourceThread: String, message: String): Future[Unit] =
     if Speech.splitSpeechChunks(text).isEmpty then Future.unit
     else
       ensureAudioContext()
-      player.play(text, sourceThread).map(_ => ())
+      player.play(text, sourceThread, message).map(_ => ())
 
   // Threads whose messages were spoken in full since the reply-finished cue
   // last played for them: the cue marks the end of a turn's reply, not of each
@@ -1307,9 +1312,9 @@ final class Controller(
         val _ = cues.play(SoundCue.ReplyFinished)
     }
 
-  private def speakText(text: String, sourceThread: String): Unit =
+  private def speakText(text: String, sourceThread: String, message: String): Unit =
     if player.isHeld then debug("reply held until the current utterance is stored")
-    player.enqueue(text, sourceThread).onComplete {
+    player.enqueue(text, sourceThread, message).onComplete {
       case Success(completed) =>
         if completed then replyFinishedCueOwed += sourceThread else replyFinishedCueOwed -= sourceThread
         playReplyFinishedCueIfDone()
@@ -1345,7 +1350,12 @@ def createController(deps: js.Dynamic): js.Dynamic =
     }.toJSArray,
     "resumeInterruptedSession" -> js.Any.fromFunction0(() => ctl.resumeInterruptedSession()),
     "configure"   -> js.Any.fromFunction1((opts: js.Dynamic) => ctl.configure(opts)),
-    "replay"      -> js.Any.fromFunction2((text: String, threadId: String) => ctl.replay(text, threadId).toJSPromise),
+    "replay" -> js.Any.fromFunction3((text: String, threadId: String, message: js.UndefOr[String]) =>
+      ctl.replay(text, threadId, message.getOrElse(null)).toJSPromise
+    ),
+    "findShownSentence" -> js.Any.fromFunction3((page: String, sentence: String, from: Int) =>
+      ShownSentence.find(page, sentence, from).fold(null: js.Any)((start, end) => js.Array(start, end))
+    ),
     "handleSignal" -> js.Any.fromFunction1((p: js.Any) => ctl.handleSignal(p)),
     "noteViewed" -> js.Any.fromFunction1((tid: String) => ctl.noteViewed(tid)),
     "setThreadDisplayNames" -> js.Any.fromFunction1(
