@@ -168,6 +168,11 @@ milliseconds from `speech_start_at`. The audio begins 1 s before
   utterance keeps the thread it began in even if you switch mid-sentence.
   The message box of the thread speech goes to has a ring, red while you are
   being recorded, and the sidebar widget names that thread.
+- While a reply is spoken, the thread in view (with splits open, the focused
+  pane's) says above its message box whose reply it is: "This thread is
+  speaking" when it is its own, otherwise "Speaking:" and the thread, which
+  opens it. The banner has the controls to go back, pause, go forward and skip
+  the rest of the reply.
 - A reply is spoken a message at a time, each as the agent finishes it (up
   to about a second later), so text it writes between tool calls is heard
   while it works. A message is never spoken partway through being written.

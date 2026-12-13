@@ -348,6 +348,55 @@ function PendingVoiceTranscript() {
   );
 }
 
+// While a reply is spoken, the thread in view (the focused pane's, with
+// splits open) says whose it is: that it is its own, or which thread's,
+// linked; with the controls to pause it and move through it.
+function SpeakingBanner() {
+  const view = useComposer();
+  const ctl = getController();
+  const navigate = useBbNavigate();
+  const state = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot);
+  if (view.scope.kind !== "thread" || state.speakingThread === null || view.scope.threadId !== state.viewed)
+    return null;
+  const speaking = state.speakingThread;
+  const paused = state.phase === "paused";
+  const control = (label: string, onClick: () => void, glyph: string) => (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      className="rounded px-1.5 py-0.5 hover:bg-muted"
+    >
+      {glyph}
+    </button>
+  );
+  return (
+    <div className="flex w-full min-w-0 items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
+      <AudioLines className="h-3.5 w-3.5 shrink-0" />
+      <span className="min-w-0 truncate">
+        {speaking === view.scope.threadId ? (
+          "This thread is speaking"
+        ) : (
+          <>
+            Speaking:{" "}
+            <button type="button" className="underline" onClick={() => navigate.toThread(speaking)}>
+              {state.speakingThreadDisplayName ?? speaking}
+            </button>
+          </>
+        )}
+        {paused && " (paused)"}
+      </span>
+      <span className="ml-auto flex shrink-0 items-center">
+        {control("Back a sentence", () => ctl.skipBack(), "⏮")}
+        {state.on && control(paused ? "Resume" : "Pause", () => ctl.togglePause(), paused ? "▶" : "⏸")}
+        {control("Forward a sentence", () => ctl.skipForward(), "⏭")}
+        {control("Skip the rest of this reply", () => ctl.skipReply(), "⏹")}
+      </span>
+    </div>
+  );
+}
+
 // Banner on the New thread composer, where there is no thread to route to.
 // While mounted it tells the controller to start a new thread in the
 // composer's selected project from the next utterance, and it hosts the live
@@ -1473,6 +1522,7 @@ export default definePluginApp((app) => {
     banners: [
       { id: "bridge", chrome: "bare", component: VoiceBridge },
       { id: "pending-transcript", chrome: "bare", component: PendingVoiceTranscript },
+      { id: "speaking", chrome: "bare", component: SpeakingBanner },
     ],
   });
   app.composer.customize({
