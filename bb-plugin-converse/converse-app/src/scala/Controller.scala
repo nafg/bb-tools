@@ -1208,12 +1208,10 @@ final class Controller(
         val signalThread = p.threadId.asInstanceOf[js.UndefOr[String]].getOrElse("")
         p.`type`.asInstanceOf[js.UndefOr[String]].getOrElse("") match
           case "speak" =>
+            // A message the agent finished; its turn may go on.
             val text = p.text.asInstanceOf[js.UndefOr[String]].getOrElse("")
             debug(s"speak signal (${text.length} chars)")
-            // Queued before the thread counts as answered, so the session
-            // goes from waiting to speaking without passing through listening.
             if text.trim.nonEmpty then speakText(text, signalThread)
-            update(_.replyCame(signalThread))
           case "utterance-processed" =>
             applyOutcome(p)
           case "status" =>
@@ -1222,11 +1220,15 @@ final class Controller(
             progressText = p.text.asInstanceOf[js.UndefOr[String]].filter(_.nonEmpty).orNull
             refreshSnapshot()
           case "turn-ended" =>
-            // The agent ended its turn without a reply to read aloud, which
-            // it may do on purpose (when the user is clearly mid-thought).
+            // The agent's turn ended with the user's messages answered. Its
+            // messages were sent to be spoken before this, so a reply still
+            // playing goes on from waiting to speaking without passing
+            // through listening.
             update(_.replyCame(signalThread))
+            playReplyFinishedCueIfDone()
           case "agent-failed" =>
             notice = p.error.asInstanceOf[js.UndefOr[String]].getOrElse("the agent failed")
+            replyFinishedCueOwed -= signalThread
             update(_.replyCame(signalThread))
           case "activity" =>
             val next = AgentActivity.fromSignalName(p.activity.asInstanceOf[js.UndefOr[String]].getOrElse(""))
@@ -1266,16 +1268,32 @@ final class Controller(
       ensureAudioContext()
       player.play(text, sourceThread).map(_ => ())
 
+  // Threads whose messages were spoken in full since the reply-finished cue
+  // last played for them: the cue marks the end of a turn's reply, not of each
+  // message in it.
+  private var replyFinishedCueOwed = Set.empty[String]
+
+  /** Plays the reply-finished cue once nothing is playing, if a thread whose
+    * messages were spoken no longer owes a reply.
+    */
+  private def playReplyFinishedCueIfDone(): Unit =
+    session.filter(_ => !player.isSpeaking).foreach { running =>
+      val finished = replyFinishedCueOwed.filterNot(running.awaitingReplies.contains)
+      if finished.nonEmpty then
+        replyFinishedCueOwed --= finished
+        val _ = cues.play(SoundCue.ReplyFinished)
+    }
+
   private def speakText(text: String, sourceThread: String): Unit =
     if player.isHeld then debug("reply held until the current utterance is stored")
     player.enqueue(text, sourceThread).onComplete {
-      case Success(completed) if completed && !player.isSpeaking && session.isDefined =>
-        val _ = cues.play(SoundCue.ReplyFinished)
+      case Success(completed) =>
+        if completed then replyFinishedCueOwed += sourceThread else replyFinishedCueOwed -= sourceThread
+        playReplyFinishedCueIfDone()
       case Failure(e) =>
         debug(s"speech failed: ${e.getMessage}")
         notice = s"speech failed: ${e.getMessage}"
         refreshSnapshot()
-      case _ => ()
     }
 
 @JSExportTopLevel("createController")

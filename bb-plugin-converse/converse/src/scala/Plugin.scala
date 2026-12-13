@@ -10,8 +10,6 @@ import conversecore.{
   RetryBackoff,
   TranscriptSegment,
   TranscriptSegments,
-  AssistantMessage,
-  AssistantReply,
   CharacterTally,
   GoogleCloudVoices,
   IdleOutcome,
@@ -223,7 +221,11 @@ private val TtsProviders = js.Array(
 private val GoogleCharactersKey = "tts.google.characters"
 
 private final case class ActiveSession(sessionId: String, threadId: String)
-private final case class AwaitingReply(sessionId: String, previousAssistantMessageId: Option[String])
+/** A reply a thread owes the session `sessionId`. The agent's messages are read
+  * aloud as each is finished; `heardThroughSeq` is the thread event through
+  * which they have been, or which they come after.
+  */
+private final case class AwaitingReply(sessionId: String, heardThroughSeq: Long)
 
 /** The threads whose next reply is to be read aloud, by thread, for the
   * session that will speak it. Kept in the database as well, so a backend
@@ -231,11 +233,8 @@ private final case class AwaitingReply(sessionId: String, previousAssistantMessa
   */
 private final class AwaitingReplies(db: SqliteDb):
   private val byThread = mutable.Map.empty[String, AwaitingReply]
-  db.prepare("SELECT thread_id, session_id, previous_assistant_message_id FROM awaiting_replies").all().foreach { row =>
-    byThread.update(
-      str(row.thread_id),
-      AwaitingReply(str(row.session_id), Option(str(row.previous_assistant_message_id)).filter(_.nonEmpty))
-    )
+  db.prepare("SELECT thread_id, session_id, heard_through_seq FROM awaiting_replies").all().foreach { row =>
+    byThread.update(str(row.thread_id), AwaitingReply(str(row.session_id), str(row.heard_through_seq).toDouble.toLong))
   }
 
   def get(threadId: String): Option[AwaitingReply] = byThread.get(threadId)
@@ -247,9 +246,9 @@ private final class AwaitingReplies(db: SqliteDb):
     byThread.update(threadId, reply)
     val _ = db
       .prepare(
-        "INSERT OR REPLACE INTO awaiting_replies (thread_id, session_id, previous_assistant_message_id) VALUES (?, ?, ?)"
+        "INSERT OR REPLACE INTO awaiting_replies (thread_id, session_id, heard_through_seq) VALUES (?, ?, ?)"
       )
-      .run(threadId, reply.sessionId, reply.previousAssistantMessageId.orNull)
+      .run(threadId, reply.sessionId, reply.heardThroughSeq.toDouble)
 
   def remove(threadId: String): Option[AwaitingReply] =
     val removed = byThread.remove(threadId)
@@ -331,6 +330,9 @@ private final class State:
   var voiceProfileBuild: Option[Future[Either[String, js.Dynamic]]] = None
   // Why the last voice profile build failed, until one succeeds.
   var voiceProfileError: Option[String] = None
+  // Each thread's latest read of the messages its agent has finished, so the
+  // next read starts after it and no message is read aloud twice.
+  val messageReads: mutable.Map[String, Future[Unit]] = mutable.Map.empty
   private var eventCounter              = 0
   def nextEventId(): String =
     eventCounter += 1
@@ -476,7 +478,17 @@ def plugin(bb: BbApi): Unit =
       """INSERT OR REPLACE INTO activity_spans (id, kind, source, thread_id, start_at, end_at, session_id)
         |SELECT id, kind, source, thread_id, start_at, 1795767266215, session_id
         |FROM activity_spans
-        |WHERE id = 'fd8c2945-2916-44d9-8e09-46fa28cfa3e3'""".stripMargin
+        |WHERE id = 'fd8c2945-2916-44d9-8e09-46fa28cfa3e3'""".stripMargin,
+      // Replies were awaited from the message before them, and are now from
+      // how far they have been read aloud, which those rows cannot tell; a
+      // reply awaited across this change is let go, and the page drops it at
+      // its next sync.
+      "DROP TABLE awaiting_replies",
+      """CREATE TABLE awaiting_replies (
+        |  thread_id TEXT PRIMARY KEY,
+        |  session_id TEXT NOT NULL,
+        |  heard_through_seq INTEGER NOT NULL
+        |)""".stripMargin
     )
   )
   val awaitingReplies = AwaitingReplies(db)
@@ -1248,10 +1260,8 @@ def plugin(bb: BbApi): Unit =
 
   def rowSeq(row: js.Dynamic): Long = str(row.sourceSeqEnd).toDoubleOption.fold(0L)(_.toLong)
 
-  def assistantMessagesFromTimeline(timeline: js.Dynamic): Vector[AssistantMessage] =
-    conversationRows(timeline)
-      .filter(row => str(row.role) == "assistant" && str(row.id).nonEmpty)
-      .map(row => AssistantMessage(str(row.id), str(row.text), rowSeq(row)))
+  def latestAssistantMessageSeq(timeline: js.Dynamic): Option[Long] =
+    conversationRows(timeline).filter(row => str(row.role) == "assistant").map(rowSeq).maxOption
 
   def latestUserMessageSeq(timeline: js.Dynamic): Option[Long] =
     conversationRows(timeline).filter(row => str(row.role) == "user").map(rowSeq).maxOption
@@ -1281,8 +1291,64 @@ def plugin(bb: BbApi): Unit =
       )
       .toFuture
 
-  def latestAssistantMessage(threadId: String): Future[Option[AssistantMessage]] =
-    recentTimeline(threadId).map(timeline => AssistantReply.freshSince(None, assistantMessagesFromTimeline(timeline)))
+  /** The thread events after `afterSeq` that finished a message of the main
+    * agent's (not a subagent's) with something to say, as each event's seq and
+    * the message's text; and the last event read, if any came.
+    */
+  def finishedMessagesAfter(threadId: String, afterSeq: Long): Future[(Vector[(Long, String)], Option[Long])] =
+    val PageSize = 100
+    def page(after: Long, found: Vector[(Long, String)]): Future[(Vector[(Long, String)], Option[Long])] =
+      bb.sdk.threads.events
+        .list(
+          js.Dynamic.literal(
+            "threadId" -> threadId,
+            "types"    -> js.Array("item/completed"),
+            "afterSeq" -> after.toString,
+            "order"    -> "asc",
+            "limit"    -> PageSize.toString
+          )
+        )
+        .toFuture
+        .flatMap { rows =>
+          val events = rows.toVector.map(row => (str(row.seq).toDouble.toLong, row))
+          val messages = events.collect {
+            case (seq, row)
+                if str(row.data.item.`type`) == "agentMessage" && str(row.scope.kind) == "turn" &&
+                  js.isUndefined(row.data.item.parentToolCallId) && str(row.data.item.text).trim.nonEmpty =>
+              (seq, str(row.data.item.text))
+          }
+          val last = events.lastOption.map(_._1)
+          if events.length < PageSize then Future.successful((found ++ messages, last))
+          else page(last.get, found ++ messages).map((all, later) => (all, later.orElse(last)))
+        }
+    page(afterSeq, Vector.empty)
+
+  /** Reads aloud, in order, the messages the agent has finished since those
+    * last read aloud for the reply its thread owes. Reads of a thread run one
+    * after another, so the returned read covers every message finished before
+    * it was asked for.
+    */
+  def speakFinishedMessages(threadId: String): Future[Unit] =
+    def read(): Future[Unit] = awaitingReplies.get(threadId) match
+      case None => Future.unit
+      case Some(awaited) =>
+        finishedMessagesAfter(threadId, awaited.heardThroughSeq).map { (messages, lastRead) =>
+          // The reply may have been let go and another awaited since the read
+          // began, from later on.
+          awaitingReplies.get(threadId).foreach { current =>
+            messages.collect {
+              case (seq, text) if seq > current.heardThroughSeq =>
+                publishSignal("speak", current.sessionId, threadId, "text" -> text)
+            }
+            lastRead.filter(_ > current.heardThroughSeq).foreach { seq =>
+              awaitingReplies.put(threadId, current.copy(heardThroughSeq = seq))
+            }
+          }
+        }
+    val next = state.messageReads.getOrElse(threadId, Future.unit).transformWith(_ => read())
+    state.messageReads(threadId) = next
+    next.onComplete(_ => if state.messageReads.get(threadId).contains(next) then state.messageReads.remove(threadId))
+    next
 
   def audioFile(mimeType: String, audioBase64: String): js.Dynamic =
     val bytes = js.Dynamic.global.Buffer.from(audioBase64, "base64")
@@ -2116,7 +2182,7 @@ def plugin(bb: BbApi): Unit =
           bb.log.info(s"started thread $newThreadId in project $projectId by voice")
           setRecordingThread(id, newThreadId)
           if state.active.exists(_.sessionId == sessionId) then activate(state.active.map(_.copy(threadId = newThreadId)))
-          awaitingReplies.put(newThreadId, AwaitingReply(sessionId, None))
+          awaitingReplies.put(newThreadId, AwaitingReply(sessionId, 0L))
           Some(newThreadId)
         }
     else
@@ -2130,15 +2196,15 @@ def plugin(bb: BbApi): Unit =
         bb.sdk.threads
           .send(js.Dynamic.literal("threadId" -> threadId, "mode" -> mode, "input" -> heardInput(text, notesToSend)))
           .toFuture
-      latestAssistantMessage(threadId).flatMap { previousAssistantMessage =>
+      recentTimeline(threadId).map(latestAssistantMessageSeq).flatMap { previousMessageSeq =>
         // An utterance sent while an earlier one still awaits its reply keeps
-        // the earlier baseline: the reply already written to the earlier one
-        // has not been read aloud yet, and must not count as old.
+        // the earlier reply's progress: what was written to the earlier one
+        // and not yet read aloud must not count as old.
         awaitingReplies.put(
           threadId,
           awaitingReplies.get(threadId) match
             case Some(earlier) => earlier.copy(sessionId = sessionId)
-            case None          => AwaitingReply(sessionId, previousAssistantMessage.map(_.id))
+            case None          => AwaitingReply(sessionId, previousMessageSeq.getOrElse(0L))
         )
         send("steer-if-active")
           .recoverWith {
@@ -2756,42 +2822,43 @@ def plugin(bb: BbApi): Unit =
     }
   )
 
+  // Messages are read aloud as the agent finishes them, not only once its
+  // turn ends.
+  bb.events.on(
+    "experimental_thread.events",
+    { payload =>
+      val threadId = str(payload.thread.id)
+      if awaitingReplies.contains(threadId) then
+        speakFinishedMessages(threadId).failed.foreach { error =>
+          bb.log.warn(s"could not read the messages of thread $threadId: ${error.getMessage}")
+        }
+      ()
+    }
+  )
+
   /** Handles the end of a thread's turn for a reply the user is waiting for:
-    * reads aloud what it wrote, or waits for the turn that answers them.
+    * reads aloud what it wrote and has not been read aloud yet, then ends the
+    * reply, or waits for the turn that answers the user's latest message.
     */
   def replyOnceIdle(threadId: String): Unit =
-      awaitingReplies.get(threadId).foreach { awaitedReply =>
-        def finish(error: String): Unit =
-          awaitingReplies.remove(threadId)
-          publishSignal("agent-failed", awaitedReply.sessionId, threadId, "error" -> error)
-        recentTimeline(threadId).onComplete {
-          // Another check of the same turn's end got there first.
-          case _ if !awaitingReplies.get(threadId).contains(awaitedReply) => ()
-          case scala.util.Success(timeline) =>
-            AssistantReply.afterIdle(
-              awaitedReply.previousAssistantMessageId,
-              assistantMessagesFromTimeline(timeline),
-              latestUserMessageSeq(timeline)
-            ) match
-              case IdleOutcome.Reply(reply, latestUnanswered) =>
-                if latestUnanswered then
-                  // The reply is heard now; the user's later message is
-                  // answered in a turn of its own, awaited from this reply on.
-                  val next = awaitedReply.copy(previousAssistantMessageId = Some(reply.id))
-                  awaitingReplies.put(threadId, next)
-                  expectFollowUpTurn(threadId, next)
-                else awaitingReplies.remove(threadId)
-                publishSignal("speak", awaitedReply.sessionId, threadId, "text" -> reply.text)
+    if awaitingReplies.contains(threadId) then
+      speakFinishedMessages(threadId).flatMap(_ => recentTimeline(threadId)).onComplete {
+        case scala.util.Success(timeline) =>
+          // Another check of the same turn's end may have got there first.
+          awaitingReplies.get(threadId).foreach { awaitedReply =>
+            IdleOutcome.of(latestAssistantMessageSeq(timeline), latestUserMessageSeq(timeline)) match
               case IdleOutcome.Unanswered => expectFollowUpTurn(threadId, awaitedReply)
-              case IdleOutcome.NoReply =>
-                // The agent may end a turn silently on purpose, so this is
-                // not reported as a failure.
+              case IdleOutcome.Answered =>
+                // Whether or not the agent wrote anything: it may end a turn
+                // silently on purpose.
                 awaitingReplies.remove(threadId)
                 publishSignal("turn-ended", awaitedReply.sessionId, threadId)
-          case scala.util.Failure(error) =>
-            bb.log.error(s"could not read the assistant reply for thread $threadId: ${error.getMessage}")
-            finish("could not read the agent response")
-        }
+          }
+        case scala.util.Failure(error) =>
+          bb.log.error(s"could not read the reply of thread $threadId: ${error.getMessage}")
+          awaitingReplies.remove(threadId).foreach { awaitedReply =>
+            publishSignal("agent-failed", awaitedReply.sessionId, threadId, "error" -> "could not read the agent response")
+          }
       }
 
   /** A message of the user's was left unanswered when the turn ended; the

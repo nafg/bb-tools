@@ -4,7 +4,7 @@ Two-way voice conversations with bb agent threads. A mic toggle in the
 sidebar starts a voice session: the browser listens continuously, detects
 utterances with Silero V5 speech detection, transcribes them through bb's voice
 transcription, sends the text into the thread (steering the agent if it is
-mid-turn), and speaks the agent's reply when the thread goes idle. Speaking
+mid-turn), and speaks each of the agent's messages as it finishes one. Speaking
 over the reply (barge-in) pauses playback at once.
 
 The conversation logic is a port of
@@ -15,8 +15,9 @@ onto browser audio APIs and the bb plugin SDK.
 ## Layout
 
 - `converse/` — plugin backend (Scala.js): RPC (session lease, utterance
-  transcription + delivery), `thread.idle`/`thread.failed` handlers that
-  publish speak signals, and an optional server-side TTS proxy route.
+  transcription + delivery), thread event handlers that publish a speak
+  signal for each message the agent finishes and end the reply when its turn
+  ends or fails, and an optional server-side TTS proxy route.
 - `converse-app/` — frontend core (Scala.js): microphone/audio-graph
   ownership, Silero VAD driving, preview capture, upload, playback queue with
   prefetch, and barge-in. Exports `createController` consumed by `app.tsx`.
@@ -130,8 +131,11 @@ milliseconds from `speech_start_at`. The audio begins 1 s before
   utterance keeps the thread it began in even if you switch mid-sentence.
   The message box of the thread speech goes to has a ring, red while you are
   being recorded, and the sidebar widget names that thread.
-- Replies are spoken only when the thread reaches idle (no incremental
-  speech), matching how Converse's Claude/Pi adapters behave.
+- A reply is spoken a message at a time, each as the agent finishes it (up
+  to about a second later), so text it writes between tool calls is heard
+  while it works. A message is never spoken partway through being written.
+  The reply-finished chime plays once the turn has ended and its messages
+  have been spoken. Subagents' messages are not spoken.
 - The speech model's state is reset after each utterance and then every
   second until the next. Left running for a whole session, it came to score
   speech lower than the same model starting fresh, low enough to end an
