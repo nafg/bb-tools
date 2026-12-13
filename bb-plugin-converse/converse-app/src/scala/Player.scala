@@ -274,25 +274,37 @@ final class Player(
       p.future
 
   private def speakBrowser(gen: Int, chunks: List[SpeechChunk], voice: String): Future[Unit] =
-    chunks.foldLeft(Future.unit) { (acc, chunk) =>
-      acc.flatMap { _ =>
-        if generation != gen then Future.unit
-        else
-          val p         = Promise[Unit]()
-          val utterance = js.Dynamic.newInstance(js.Dynamic.global.SpeechSynthesisUtterance)(chunk.withoutStressMarks)
-          if voice != null then
-            val voices = js.Dynamic.global.speechSynthesis.getVoices().asInstanceOf[js.Array[js.Dynamic]]
-            voices.find(v => v.voiceURI.asInstanceOf[String] == voice || v.name.asInstanceOf[String] == voice)
-              .foreach(v => utterance.voice = v)
-          utterance.rate = browserVoiceSpeed
-          currentSentence = chunk.withoutStressMarks
-          utterance.onstart = js.Any.fromFunction1((_: js.Any) => markPlaying(gen))
-          utterance.onend = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
-          utterance.onerror = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
-          val _ = js.Dynamic.global.speechSynthesis.speak(utterance)
-          p.future.flatMap(_ => delay(chunk.pauseSeconds))
-      }
-    }
+    val all = chunks.toVector
+    def speak(chunk: SpeechChunk): Future[Unit] =
+      val p         = Promise[Unit]()
+      val utterance = js.Dynamic.newInstance(js.Dynamic.global.SpeechSynthesisUtterance)(chunk.withoutStressMarks)
+      if voice != null then
+        val voices = js.Dynamic.global.speechSynthesis.getVoices().asInstanceOf[js.Array[js.Dynamic]]
+        voices.find(v => v.voiceURI.asInstanceOf[String] == voice || v.name.asInstanceOf[String] == voice)
+          .foreach(v => utterance.voice = v)
+      utterance.rate = browserVoiceSpeed
+      currentSentence = chunk.withoutStressMarks
+      utterance.onstart = js.Any.fromFunction1((_: js.Any) => markPlaying(gen))
+      utterance.onend = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
+      utterance.onerror = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
+      val _ = js.Dynamic.global.speechSynthesis.speak(utterance)
+      p.future
+    def go(i: Int): Future[Unit] =
+      if generation != gen || i >= all.length then Future.unit
+      else
+        takeMove(i, all.length, playing = false) match
+          case Some(target) => go(target)
+          case None =>
+            pieceStartedAt = js.Date.now()
+            speak(all(i)).flatMap { _ =>
+              val moved = takeMove(i, all.length, playing = true)
+              pieceStartedAt = Double.NaN
+              moved match
+                case Some(target) => go(target)
+                // A move between pieces is from the one about to play.
+                case None => delay(all(i).pauseSeconds).flatMap(_ => go(i + 1))
+            }
+    go(0).andThen { case _ => requestedMove = None }
 
   private def resolveThreadVoice(threadId: String): Future[String] =
     rpcCall("resolveThreadVoice", js.Dynamic.literal("threadId" -> threadId))
@@ -431,32 +443,83 @@ final class Player(
     * that one plays. A chunk goes with its stress marks; the route drops them
     * for a voice that cannot stress a word.
     */
+  // A move the user asked for within the reply playing, not yet made.
+  private var requestedMove: Option[ReplyMove] = None
+  // When the piece of the reply playing began, or NaN between pieces.
+  private var pieceStartedAt: Double = Double.NaN
+
+  /** Moves within the reply playing: the piece playing stops at once and
+    * playback goes on from where the move leads; between pieces, the move is
+    * made before the next one plays. Paused, the reply stays paused there.
+    */
+  def move(requested: ReplyMove): Unit =
+    if speakingActive then
+      requestedMove = Some(requested)
+      if currentStream != null then currentStream.stop()
+      if currentAudio != null then
+        try { val _ = currentAudio.stop() }
+        catch { case _: Throwable => () }
+      if ttsMode != "server" && !js.isUndefined(js.Dynamic.global.speechSynthesis) then
+        val _ = js.Dynamic.global.speechSynthesis.cancel()
+
+  /** The piece to go on from after a move asked for while piece `current` of
+    * `pieces` was playing (`playing`) or about to; None when none was asked.
+    */
+  private def takeMove(current: Int, pieces: Int, playing: Boolean): Option[Int] =
+    requestedMove.map { requested =>
+      requestedMove = None
+      val playedMs = Option.when(playing && !pieceStartedAt.isNaN)(js.Date.now() - pieceStartedAt)
+      ReplyMove.target(requested, current, pieces, playedMs)
+    }
+
   private def speakServer(gen: Int, chunks: List[SpeechChunk], voice: String): Future[Unit] =
     val ctl = js.Dynamic.newInstance(js.Dynamic.global.AbortController)()
     abortCtl = ctl
     val all = chunks.toVector
     def request(i: Int): Future[ChunkAudio] = requestChunk(all(i).text, voice, ctl.signal)
+    def discard(audio: ChunkAudio): Unit = audio match
+      case ChunkAudio.Streamed(speech) => speech.stop()
+      case ChunkAudio.Whole(_)         => ()
+    // Goes on from piece `target`, using the audio already asked for when it
+    // is the next one.
+    def goOn(target: Int, i: Int, next: Future[ChunkAudio]): Future[Unit] =
+      if next != null && target != i + 1 then next.foreach(discard)
+      if generation != gen || target >= all.length then Future.unit
+      else go(target, if target == i + 1 && next != null then next else request(target))
     def go(i: Int, requested: Future[ChunkAudio]): Future[Unit] =
       requested.flatMap { audio =>
         if generation != gen then
-          audio match
-            case ChunkAudio.Streamed(speech) => speech.stop()
-            case ChunkAudio.Whole(_)         => ()
+          discard(audio)
           Future.unit
         else
-          val next =
-            if i + 1 < all.length then
-              audio.arrived.transformWith(_ => if generation == gen then request(i + 1) else Future.never)
-            else null
-          currentSentence = all(i).withoutStressMarks
-          val played = audio match
-            case ChunkAudio.Streamed(speech) => playStreamed(gen, speech)
-            case ChunkAudio.Whole(blob)      => playBlob(gen, blob)
-          played
-            .flatMap(_ => delay(all(i).pauseSeconds))
-            .flatMap { _ =>
-              if next == null || generation != gen then Future.unit else go(i + 1, next)
-            }
+          takeMove(i, all.length, playing = false) match
+            case Some(target) =>
+              discard(audio)
+              goOn(target, i, null)
+            case None =>
+              val next =
+                if i + 1 < all.length then
+                  audio.arrived.transformWith(_ => if generation == gen then request(i + 1) else Future.never)
+                else null
+              currentSentence = all(i).withoutStressMarks
+              pieceStartedAt = js.Date.now()
+              val played = audio match
+                case ChunkAudio.Streamed(speech) => playStreamed(gen, speech)
+                case ChunkAudio.Whole(blob)      => playBlob(gen, blob)
+              played.flatMap { _ =>
+                val moved = takeMove(i, all.length, playing = true)
+                pieceStartedAt = Double.NaN
+                moved match
+                  case Some(target) => goOn(target, i, next)
+                  case None =>
+                    // A move between pieces is from the one about to play.
+                    delay(all(i).pauseSeconds).flatMap { _ =>
+                      goOn(takeMove(i + 1, all.length, playing = false).getOrElse(i + 1), i, next)
+                    }
+              }
       }
     val result = if all.isEmpty then Future.unit else go(0, request(0))
-    result.andThen { case _ => if abortCtl eq ctl then abortCtl = null }
+    result.andThen { case _ =>
+      requestedMove = None
+      if abortCtl eq ctl then abortCtl = null
+    }

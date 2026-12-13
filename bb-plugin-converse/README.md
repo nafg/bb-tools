@@ -17,9 +17,22 @@ on with the reply from there and listens again. Messages the agent finishes
 while paused are spoken once resumed, and a recording already finished before
 the pause is still sent.
 
+While a reply is spoken, playing or paused, the widget's back and forward
+buttons, or these commands, move through it a sentence at a time (a long
+sentence the speech provider takes in parts counts each part):
+
+- **Converse: back a sentence** (Ctrl+Alt+←) starts the sentence over, or goes
+  to the one before when it has played under 2 seconds or none is playing, so
+  pressing it again keeps going back;
+- **Converse: forward a sentence** (Ctrl+Alt+→) skips to the next one;
+- **Converse: skip the rest of this reply** (Ctrl+Alt+↓) goes on to the next
+  reply waiting, if any.
+
+Moved while paused, the reply stays paused at the new place.
+
 **Converse: turn voice conversation on or off** (Ctrl+Alt+V; ⌘⌥V) starts a
-session for the thread in view, or ends the running one. Both commands are in
-bb's command palette, where their keys can be changed.
+session for the thread in view, or ends the running one. All these commands
+are in bb's command palette, where their keys can be changed.
 
 The conversation logic is a port of
 [claude-converse](https://github.com/nafg/claude-converse)'s core (sentence

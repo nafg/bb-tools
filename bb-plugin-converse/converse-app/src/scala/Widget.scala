@@ -26,6 +26,16 @@ object Widget:
       | stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       |<polygon points="6 3 20 12 6 21 6 3"/></svg>""".stripMargin
 
+  private val BackSvg =
+    """<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      | stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      |<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></svg>""".stripMargin
+
+  private val ForwardSvg =
+    """<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      | stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      |<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>""".stripMargin
+
   private val Muted   = "var(--muted-foreground, #888)"
   private val Success = "var(--success, #22c55e)"
   private val Alert   = "var(--destructive, #ef4444)"
@@ -88,6 +98,21 @@ object Widget:
     pauseButton.style.cssText = button.style.cssText
     pauseButton.onclick = js.Any.fromFunction1((_: js.Any) => ctl.togglePause())
     val _ = row.appendChild(pauseButton)
+
+    // Shown while a reply is being spoken, to move through it.
+    def moveButton(svg: String, title: String, move: ReplyMove): js.Dynamic =
+      val moveButton = document.createElement("button")
+      moveButton.setAttribute("type", "button")
+      moveButton.style.cssText = button.style.cssText
+      moveButton.innerHTML = svg
+      moveButton.setAttribute("title", title)
+      moveButton.setAttribute("aria-label", title)
+      moveButton.onclick = js.Any.fromFunction1((_: js.Any) => ctl.moveInReply(move))
+      val _ = row.appendChild(moveButton)
+      moveButton
+    val backButton =
+      moveButton(BackSvg, "Back: start this sentence over, or the one before if it has just started", ReplyMove.Back)
+    val forwardButton = moveButton(ForwardSvg, "Forward: skip to the next sentence", ReplyMove.Forward)
 
     val label = document.createElement("span")
     label.style.cssText = "white-space:nowrap;"
@@ -172,6 +197,9 @@ object Widget:
         else "Pause: record nothing and hold replies until you resume"
       )
       pauseButton.setAttribute("aria-label", pauseButton.getAttribute("title").asInstanceOf[String])
+      for moveButton <- List(backButton, forwardButton) do
+        moveButton.style.display = if active && ctl.replyPlaying then "flex" else "none"
+        moveButton.style.color = tint
 
       label.style.color = tint
       label.textContent = state match

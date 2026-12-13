@@ -395,6 +395,14 @@ final class Controller(
         update(_.pausedNow(true))
     }
 
+  /** Moves within the reply being spoken; see [[ReplyMove]]. */
+  def moveInReply(move: ReplyMove): Unit =
+    debug(s"move in reply: $move")
+    player.move(move)
+
+  /** Whether a reply is being spoken, playing or paused, to move within. */
+  def replyPlaying: Boolean = player.isSpeaking
+
   private def syncReplyHold(): Unit =
     val hold = session.exists(_.holdsReplies)
     if hold != player.isHeld then player.setHeld(hold)
@@ -1331,6 +1339,9 @@ def createController(deps: js.Dynamic): js.Dynamic =
     "startViewed" -> js.Any.fromFunction0(() => ctl.startViewed()),
     "stop"        -> js.Any.fromFunction0(() => ctl.stop()),
     "togglePause" -> js.Any.fromFunction0(() => ctl.togglePause()),
+    "skipBack"    -> js.Any.fromFunction0(() => ctl.moveInReply(ReplyMove.Back)),
+    "skipForward" -> js.Any.fromFunction0(() => ctl.moveInReply(ReplyMove.Forward)),
+    "skipReply"   -> js.Any.fromFunction0(() => ctl.moveInReply(ReplyMove.NextReply)),
     "teardown"    -> js.Any.fromFunction0(() => ctl.teardown()),
     "previewCue"  -> js.Any.fromFunction1((settingKey: String) => ctl.previewCue(settingKey)),
     "auditionCue" -> js.Any.fromFunction2((settingKey: String, config: js.Dynamic) => ctl.auditionCue(settingKey, config)),

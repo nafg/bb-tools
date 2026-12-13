@@ -105,6 +105,12 @@ export interface ConverseController {
   stop(): void;
   /** Pause the running session (it records nothing and holds replies), or resume it when paused. */
   togglePause(): void;
+  /** Start the sentence being spoken over, or go back to the one before when it has only just started. */
+  skipBack(): void;
+  /** Skip to the next sentence of the reply being spoken. */
+  skipForward(): void;
+  /** Skip the rest of the reply being spoken, on to the next one waiting. */
+  skipReply(): void;
   /** Play one cue's configured sound on demand, ignoring whether it is enabled. */
   previewCue(settingKey: string): void;
   /**

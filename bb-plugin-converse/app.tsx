@@ -1333,6 +1333,35 @@ export default definePluginApp((app) => {
       getController().togglePause();
     },
   });
+  // speakingThread is set while a reply plays or is paused partway.
+  const replyBeingSpoken = () => getController().getSnapshot().speakingThread !== null;
+  app.commands.register({
+    id: "skip-back",
+    title: "Converse: back a sentence",
+    defaultShortcut: { key: "ArrowLeft", mod: true, alt: true },
+    isAvailable: replyBeingSpoken,
+    run() {
+      getController().skipBack();
+    },
+  });
+  app.commands.register({
+    id: "skip-forward",
+    title: "Converse: forward a sentence",
+    defaultShortcut: { key: "ArrowRight", mod: true, alt: true },
+    isAvailable: replyBeingSpoken,
+    run() {
+      getController().skipForward();
+    },
+  });
+  app.commands.register({
+    id: "skip-reply",
+    title: "Converse: skip the rest of this reply",
+    defaultShortcut: { key: "ArrowDown", mod: true, alt: true },
+    isAvailable: replyBeingSpoken,
+    run() {
+      getController().skipReply();
+    },
+  });
   app.slots.settingsSection({
     id: "tts-provider",
     title: "Text-to-speech providers",
