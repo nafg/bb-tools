@@ -41,12 +41,32 @@ class SubscriptionsCoreTest extends munit.FunSuite:
     // A turn whose end never got recorded is followed by the next one's start.
     assertEquals(finished(List(start(1), start(3), end(4))), List(Turn(30, 40, 4)))
 
-  test("a turn that changed no files doesn't pass a filter that its files exist"):
-    val changedFiles = Selection(List(ThreadTypes.turnEnded), Map(ThreadTypes.turnEnded -> Filter.Exists(List("files"))))
-    def turn(files: List[String]) = ThreadWatch.turnEnded("thr_x1", "T", "/repo", "start", "end", files)
-    assert(changedFiles.delivers(turn(List("src/A.scala"))))
-    assert(!changedFiles.delivers(turn(Nil)))
-    assert(threads.validate(changedFiles).isRight)
+  test("a turn passes a filter that its files or commits exist only when it changed files or moved its branch"):
+    val changedSomething = Selection(
+      List(ThreadTypes.turnEnded),
+      Map(ThreadTypes.turnEnded -> Filter.AnyOf(List(Filter.Exists(List("files")), Filter.Exists(List("commits")))))
+    )
+    val commit = BranchLog.Move(at = 0, commit = "0123456789abcdef", how = "commit: Add a thing")
+    def turn(files: List[String], moves: List[BranchLog.Move]) =
+      ThreadWatch.turnEnded("thr_x1", "T", "/repo", "start", "end", files, moves)
+    assert(changedSomething.delivers(turn(List("src/A.scala"), Nil)))
+    assert(changedSomething.delivers(turn(Nil, List(commit))))
+    assert(!changedSomething.delivers(turn(Nil, Nil)))
+    assert(threads.validate(changedSomething).isRight)
+
+  test("a branch's moves are read from git's log of it, whatever spaces the committer's name has"):
+    val log = List(
+      "0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 Ada M. Lovelace <ada@example.com> 1797160196 -0500\tbranch: Created from master",
+      "not a reflog line",
+      "1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 Ada M. Lovelace <ada@example.com> 1797160235 +0000\tcommit (amend): Fix: the thing"
+    ).mkString("\n")
+    assertEquals(
+      BranchLog.moves(log),
+      List(
+        BranchLog.Move(1797160196, "1111111111111111111111111111111111111111", "branch: Created from master"),
+        BranchLog.Move(1797160235, "2222222222222222222222222222222222222222", "commit (amend): Fix: the thing")
+      )
+    )
 
   private val result = CheckResult("state", "o/r#1", "merged", "https://forge/o/r/pull/1", Nil, finished = false)
   private def item(text: String) = Event("forge.request.comment", text, heading = Some("New on o/r#1:"))

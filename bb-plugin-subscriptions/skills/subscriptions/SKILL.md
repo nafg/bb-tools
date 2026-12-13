@@ -22,12 +22,13 @@ written as that kind writes it:
 | `maven_central.artifact` | `group:artifact`, or its page on central.sonatype.com, repo1.maven.org or mvnrepository.com | `published`: Maven Central lists a new version | never |
 | `maven_central.version` | `group:artifact:version`, or its page | `resolvable` | when it can be resolved |
 | `git.branch` | a local branch, `/absolute/path/to/repo#branch` | `moved` (`forward`, `rewritten`) | never |
-| `bb.thread` | a thread's id, `thr_…` | `ended` (`archived`, `deleted`), with its title and last reply; `turn.ended`, with when the turn started and ended and the files in the thread's folder that changed meanwhile | when archived or deleted |
+| `bb.thread` | a thread's id, `thr_…` | `ended` (`archived`, `deleted`), with its title and last reply; `turn.ended`, with when the turn started and ended, the files in the thread's folder that changed meanwhile, and how its branch moved | when archived or deleted |
 
 For example: everything about a pull request is types `["github.pull_request"]` with its URL; only its merging and
 failing CI is `["github.pull_request.merged", "github.pull_request.ci.failed"]`; waiting for another thread to finish is
-`["bb.thread.ended"]` with its id; hearing each time a thread finishes a turn that changed files is
-`["bb.thread.turn.ended"]` with its id and the filter `{"bb.thread.turn.ended": {"exists": ["files"]}}`.
+`["bb.thread.ended"]` with its id; hearing each time a thread finishes a turn that changed files or commits is
+`["bb.thread.turn.ended"]` with its id and the filter
+`{"bb.thread.turn.ended": {"any": [{"exists": ["files"]}, {"exists": ["commits"]}]}}`.
 `subscriptions_types` lists every installed type, with the attributes each type's
 events carry.
 
@@ -37,7 +38,8 @@ narrower types, such as `review.approved`, doesn't hear of it.
 
 A thread can subscribe to its own turns, but not to its own ending. Every turn ends, including the one a message
 starts, so a thread subscribed to its own turns needs a filter that the turns it takes in answer will fail, such as
-`exists` on `files` when it answers by changing files only where needed. Otherwise it never stops.
+`exists` on `files` and `commits` when it answers by changing files or commits only where needed. Otherwise it never
+stops.
 
 To wait on work another thread is doing, subscribe to that thread, or, if the wait is for one piece of its work,
 to a sub-thread doing that piece. Combined with parking the waiting thread in the sidebar, the message brings it
@@ -68,7 +70,7 @@ A filter is one of:
 An attribute with several values passes when one of them does. An event without the attribute fails the test, so
 `not` passes it. A filter can test only the attributes every event of its type carries, such as `author` and `body`
 for reviews and comments, `path` for inline comments, `sha` for CI, `from` and `to` for pushes and moves, `name` for
-tags, `version` for new Maven versions, `title` for threads and `files` for a thread's turns; `subscriptions_types`
+tags, `version` for new Maven versions, `title` for threads and `files` and `commits` for a thread's turns; `subscriptions_types`
 lists them.
 
 ## Tools and commands
@@ -124,7 +126,9 @@ ended, comes without the prompt.
   are included. Files git ignores are left out, and so is anything outside that folder. A path ending in `/` is a
   folder that something was added to or removed from: that is the only sign of a deleted file, but it can also be a
   build writing ignored files. A file changed during the turn and again before the check is missing from the list,
-  since only its last change can be seen. Each turn is told on its own, even while the next is under way.
+  since only its last change can be seen. Also each move of the thread's branch during the turn, as git logged it:
+  the commit it moved to, and how (commit, amend, rebase, reset). Each turn is told on its own, even while the next is
+  under way.
 - Checking failed twice in a row (a failed check is retried once, a few seconds later), with the error, and later
   that checking works again. A failed check is never treated as "nothing changed".
 

@@ -91,13 +91,17 @@ final class ThreadSource(bb: BbApi) extends Source:
       case Nil => Future.successful((Nil, Some(seq)))
       case turns =>
         for
-          folder  <- EnvironmentFolder.of(bb, environmentId)
-          changes <- folder.lastChanges()
+          folder    <- EnvironmentFolder.of(bb, environmentId)
+          changes   <- folder.lastChanges()
+          branchLog <- folder.branchLog()
         yield
           def time(at: Long) = new js.Date(at.toDouble).toISOString()
+          val moves = BranchLog.moves(branchLog)
           val events = turns.map { turn =>
             val modified = changes.collect { case (path, at) if at >= turn.startedAt && at <= turn.endedAt => path }
-            ThreadWatch.turnEnded(threadId, title, folder.path, time(turn.startedAt), time(turn.endedAt), modified.toList)
+            // Git logs moves to the second.
+            val moved = moves.filter(m => m.at >= turn.startedAt / 1000 && m.at <= turn.endedAt / 1000)
+            ThreadWatch.turnEnded(threadId, title, folder.path, time(turn.startedAt), time(turn.endedAt), modified.toList, moved)
           }
           (events, Some(turns.last.endSeq))
     }
@@ -380,7 +384,7 @@ private val SubjectKinds =
     "maven_central.version (group:artifact:version; ends when it can be resolved): resolvable. " +
     "git.branch (a local branch, /absolute/path/to/repo#branch): moved (forward or rewritten). " +
     "bb.thread (a thread's id, thr_…; ends when it is archived or deleted): ended (archived or deleted), with its " +
-    "last reply; turn.ended, with the files in its folder that changed during the turn."
+    "last reply; turn.ended, with the files in its folder that changed and the moves of its branch during the turn."
 
 private val FiltersHelp =
   "A filter is one of {\"exists\": [attribute, …]} (each attribute named has a value; an empty list has none), " +

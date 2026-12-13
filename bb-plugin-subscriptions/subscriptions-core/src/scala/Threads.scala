@@ -32,13 +32,19 @@ object ThreadTypes:
             children = List(
               EventType(
                 turnEnded,
-                "it finishes a turn, with when the turn started and ended and the files in its folder modified meanwhile",
+                "it finishes a turn, with when the turn started and ended, and the files in its folder and the moves of " +
+                  "its branch meanwhile",
                 attributes = List(
                   Attribute(
                     "files",
                     "the files and folders in the thread's folder, other than what git ignores, that changed between " +
                       "the turn's start and end, by whoever changed them; a folder ends in /, and is listed when " +
                       "something in it was added or removed"
+                  ),
+                  Attribute(
+                    "commits",
+                    "each move of the thread's branch between the turn's start and end, as git logged it: the commit " +
+                      "it moved to and how, such as a commit, amend, rebase or reset"
                   )
                 )
               )
@@ -85,6 +91,18 @@ object Turns:
       ._2
       .reverse
 
+/** Git's log of where a branch has pointed: its reflog. */
+object BranchLog:
+  /** One move of the branch: when, in epoch seconds, the commit it moved to, and git's note of how. */
+  final case class Move(at: Long, commit: String, how: String)
+
+  // <old> <new> <committer name> <<email>> <seconds> <zone>\t<note>
+  private val Line = """^[0-9a-f]+ ([0-9a-f]+) .*> (\d+) [+-]\d{4}\t(.*)$""".r
+
+  /** The moves in a reflog file's text, oldest first; a line that isn't one is left out. */
+  def moves(reflog: String): List[Move] =
+    reflog.linesIterator.collect { case Line(commit, at, how) => Move(at.toLong, commit, how) }.toList
+
 object ThreadWatch:
   private val MaxFilesListed = 100
 
@@ -105,18 +123,32 @@ object ThreadWatch:
       case _ => unreadable
 
   /** The event of thread `threadId`'s turn ending, where `modified` are the paths in `folder` that changed during it,
-    * and `started` and `ended` say when the turn did.
+    * `moves` how its branch moved during it, and `started` and `ended` say when the turn did.
     */
-  def turnEnded(threadId: String, title: String, folder: String, started: String, ended: String, modified: List[String]): Event =
+  def turnEnded(
+      threadId: String,
+      title: String,
+      folder: String,
+      started: String,
+      ended: String,
+      modified: List[String],
+      moves: List[BranchLog.Move]
+  ): Event =
     val shown = modified.take(MaxFilesListed).map("\n  " + _).mkString
     val more  = if modified.size > MaxFilesListed then s"\n  and ${modified.size - MaxFilesListed} more" else ""
     val files =
       if modified.isEmpty then s"Nothing in $folder changed during it."
       else s"Changed in $folder during it:$shown$more"
+    val commits = moves.map(m => s"${m.commit.take(10)} ${m.how}")
+    val branch  = if commits.isEmpty then "" else "\nIts branch moved:" + commits.map("\n  " + _).mkString
     Event(
       ThreadTypes.turnEnded,
-      s"@thread:$threadId finished a turn that started at $started and ended at $ended. $files",
-      Map("title" -> AttributeValue.One(title), "files" -> AttributeValue.Many(modified))
+      s"@thread:$threadId finished a turn that started at $started and ended at $ended. $files$branch",
+      Map(
+        "title"   -> AttributeValue.One(title),
+        "files"   -> AttributeValue.Many(modified),
+        "commits" -> AttributeValue.Many(commits)
+      )
     )
 
   /** What happened to thread `threadId` since `previous`, and what to remember. `title` and `lastReply` are the
