@@ -1,25 +1,55 @@
 package mavencore
 
-import subscriptionsource.{CheckResult, Recognition}
+import subscriptionsource.*
 
-/** A Maven Central artifact: with a version, that version becoming resolvable; without one, each new version. */
+/** The event types of Maven Central, with its kinds of subject: an artifact, and one version of an artifact. */
+object MavenTypes:
+  val artifact   = "maven_central.artifact"
+  val published  = "maven_central.artifact.published"
+  val version    = "maven_central.version"
+  val resolvable = "maven_central.version.resolvable"
+
+  private val pages = "or its page on central.sonatype.com, mvnrepository.com or repo1.maven.org"
+
+  /** How a subject of `kind` is written. */
+  def written(kind: String): String =
+    if kind == artifact then s"group:artifact, $pages"
+    else if kind == version then s"group:artifact:version, $pages"
+    else s"$artifact or $version, not $kind"
+
+  val root: EventType = EventType(
+    "maven_central",
+    "Maven Central, read from its repository directly rather than its search site, which lags behind",
+    children = List(
+      EventType(
+        artifact,
+        "a new version of it is published",
+        subject = Some(SubjectKind(written(artifact))),
+        children = List(
+          EventType(published, "Maven Central lists a new version of it", attributes = List(Attribute("version", "the new version")))
+        )
+      ),
+      EventType(
+        version,
+        "it can be resolved",
+        subject = Some(SubjectKind(written(version), endsWhen = Some("it can be resolved"))),
+        children = List(EventType(resolvable, "a build can resolve it from Maven Central"))
+      )
+    )
+  )
+
+/** A Maven Central artifact, or with `version` one version of it. */
 final case class MavenArtifact(group: String, artifact: String, version: Option[String]):
   def url: String   = s"https://central.sonatype.com/artifact/$group/$artifact" + version.fold("")("/" + _)
   def label: String = s"$group:$artifact" + version.fold("")(":" + _)
 
 object MavenArtifact:
-  /** `maven:group:artifact[:version]`. The scheme keeps coordinates from being read as some other URL. */
-  private val Coordinates = """^maven:([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::([A-Za-z0-9_.+-]+))?$""".r
-  private val BareCoords  = """^([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::([A-Za-z0-9_.+-]+))?$""".r
+  private val Coordinates = """^([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::([A-Za-z0-9_.+-]+))?$""".r
   private val Url         = """^https?://([^/?#]+)(/[^?#]*)?(?:[?#].*)?$""".r
   private val Segment     = """[A-Za-z0-9_.+-]+"""
   /** central.sonatype.com and mvnrepository.com share this path shape. */
   private val ArtifactPage = s"""^/artifact/($Segment)/($Segment)(?:/($Segment))?$$""".r
   private val RepoPath     = s"""^/maven2/(.+)/($Segment)(?:/($Segment))?$$""".r
-
-  val supported =
-    "a Maven Central artifact as maven:group:artifact[:version], or its central.sonatype.com, repo1.maven.org or " +
-      "mvnrepository.com URL"
 
   private def of(group: String, artifact: String, version: String | Null) =
     MavenArtifact(group, artifact, Option(version).map(_.nn))
@@ -37,8 +67,8 @@ object MavenArtifact:
           MavenArtifact(parts.init.mkString("."), parts.last, Some(last2))
         else MavenArtifact(groupPath.replace('/', '.'), last2, None)
 
-  /** The artifact `input` names, if it names one in a form this source accepts. */
-  def parse(input: String): Option[MavenArtifact] = input.trim match
+  /** The artifact or version `input` names, in any form [[MavenTypes.written]] gives. */
+  private def read(input: String): Option[MavenArtifact] = input.trim match
     case Coordinates(g, a, v) => Some(of(g, a, v))
     case Url(host, rawPath) if host == "central.sonatype.com" || host == "mvnrepository.com" =>
       Option(rawPath).getOrElse("").stripSuffix("/") match
@@ -50,15 +80,16 @@ object MavenArtifact:
         case _                         => None
     case _ => None
 
-  def recognize(input: String): Recognition = parse(input) match
-    case Some(a) => Recognition.Recognized(a.url, a.label)
-    case None =>
-      input.trim match
-        // Bare coordinates could be another URL scheme (http:foo), so they need the maven: scheme spelled out.
-        case BareCoords(g, a, v) => Recognition.Invalid(s"for a Maven artifact, write maven:$g:$a${Option(v).fold("")(":" + _)}")
-        case Url(host, _) if Set("central.sonatype.com", "mvnrepository.com", "repo1.maven.org", "repo.maven.apache.org")(host) =>
-          Recognition.Invalid(s"not a Maven Central artifact URL: $input")
-        case _ => Recognition.NotMine
+  /** Reads `input` as a subject of `kind`: an artifact for [[MavenTypes.artifact]], a version for
+    * [[MavenTypes.version]].
+    */
+  def parse(kind: String, input: String): Either[String, MavenArtifact] =
+    read(input) match
+      case Some(a @ MavenArtifact(_, _, None)) if kind == MavenTypes.artifact   => Right(a)
+      case Some(a @ MavenArtifact(_, _, Some(_))) if kind == MavenTypes.version => Right(a)
+      case Some(MavenArtifact(_, _, Some(v))) if kind == MavenTypes.artifact =>
+        Left(s"$input names version $v; a ${MavenTypes.artifact} is ${MavenTypes.written(kind)}, and one version is a ${MavenTypes.version}")
+      case _ => Left(s"can't read $input as a $kind: write ${MavenTypes.written(kind)}")
 
 /** What the plugin remembers of an artifact between checks. Stored as one line. */
 enum MavenState:
@@ -85,29 +116,23 @@ object MavenWatch:
       if versions.isEmpty then "no versions on Maven Central"
       else s"latest versions ${versions.takeRight(3).reverse.mkString(", ")}"
 
-  def promise(artifact: MavenArtifact): String = artifact.version match
-    case Some(_) => "This thread will get a message when the version can be resolved from Maven Central; then the subscription ends."
-    case None    => "This thread will get a message each time Maven Central lists a new version."
-
-  /** What to tell a subscriber since `previous`, and what to remember. A first check (`previous` empty) reports
+  /** What happened to `artifact` since `previous`, and what to remember. A first check (`previous` empty) reports
     * nothing.
     */
   def check(artifact: MavenArtifact, previous: Option[MavenState], now: MavenState): CheckResult =
-    val messages = (previous, now) match
+    val events = (previous, now) match
       case (Some(MavenState.Version(false)), MavenState.Version(true)) =>
-        List(s"${artifact.label} is now on Maven Central and can be resolved.")
+        List(Event(MavenTypes.resolvable, s"${artifact.label} is now on Maven Central and can be resolved."))
       case (Some(MavenState.Versions(before)), MavenState.Versions(after)) =>
-        val added = after.filterNot(before.toSet)
-        val noun  = if added.size == 1 then "version" else "versions"
-        if added.isEmpty then Nil
-        else List(s"New $noun of ${artifact.group}:${artifact.artifact} on Maven Central: ${added.mkString(", ")}.")
+        after.filterNot(before.toSet).map { v =>
+          Event(MavenTypes.published, s"New version of ${artifact.label} on Maven Central: $v.", Map("version" -> AttributeValue.One(v)))
+        }
       case _ => Nil
     CheckResult(
       state = now.encode,
       label = artifact.label,
       summary = describe(now),
-      promise = promise(artifact),
       link = artifact.url,
-      messages = messages,
+      events = events,
       finished = now == MavenState.Version(true)
     )

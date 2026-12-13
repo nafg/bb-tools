@@ -1,42 +1,64 @@
 package subscriptionsource
 
-/** What a subscription source made of a target string a thread wants to subscribe to. */
-enum Recognition:
-  /** The source watches this target. `url` is its canonical form, stored and handed back to every check; `label` is
-    * how messages name it.
-    */
-  case Recognized(url: String, label: String)
-  /** The string is this source's kind of target but isn't valid, for example a thread with no event named. */
-  case Invalid(reason: String)
-  case NotMine
+import upickle.default.*
 
-/** One check of a subscribed target. `previous` is the state the last check returned, or `None` when the thread is
-  * subscribing; a first check reports nothing, it only records where things stand. `force` asks the source to also
-  * read what it normally reads only when something has changed.
+/** A subject a thread wants to subscribe to, written as subjects of `kind` are: `kind` is the name of the event type
+  * that is a kind of subject (see [[EventType.subject]]).
   */
-final case class CheckRequest(url: String, previous: Option[String], subscriberThreadId: String, force: Boolean)
+final case class ResolveRequest(kind: String, subject: String) derives ReadWriter
+
+/** What a source made of a subject written for one of its kinds. Written as JSON `{"subject": …, "label": …}` or
+  * `{"invalid": reason}`.
+  */
+enum Resolution:
+  /** `subject` is its canonical form, stored and handed to every check; `label` is how messages name it. */
+  case Resolved(subject: String, label: String)
+  case Invalid(reason: String)
+
+object Resolution:
+  given ReadWriter[Resolution] = readwriter[ujson.Value].bimap(
+    {
+      case Resolved(subject, label) => ujson.Obj("subject" -> subject, "label" -> label)
+      case Invalid(reason)          => ujson.Obj("invalid" -> reason)
+    },
+    json =>
+      json.obj.get("invalid") match
+        case Some(reason) => Invalid(reason.str)
+        case None         => Resolved(json("subject").str, json("label").str)
+  )
+
+/** One check of a subscribed subject of `kind`, as the source resolved it. `types` are the event types the subscriber
+  * wants; a source may leave unread what none of them needs. `previous` is the state the last check returned, or
+  * `None` when the thread is subscribing; a first check reports nothing, it only records where things stand. `force`
+  * asks the source to also read what it normally reads only when something has changed.
+  */
+final case class CheckRequest(kind: String, subject: String, types: List[String], previous: Option[String], force: Boolean)
+    derives ReadWriter
 
 /** The result of a check.
   *
-  * `state` is opaque to the broker: stored and passed back as the next check's `previous`. `messages` are the
-  * paragraphs to send the subscriber, in order, none on a first check. `summary` describes where the target stands
-  * now; `promise` says what a subscriber will hear about. `finished` means nothing more will happen, which ends the
-  * subscription. `link` is how a message points at the target.
+  * `state` is opaque to the broker: stored and passed back as the next check's `previous`. `events` are what happened
+  * since then, in order, none on a first check; the broker delivers those the subscription selects. `summary`
+  * describes where the subject stands now. `finished` means nothing more will happen to it, which ends the
+  * subscription. `link` is how a message points at the subject.
   */
 final case class CheckResult(
     state: String,
     label: String,
     summary: String,
-    promise: String,
     link: String,
-    messages: List[String],
+    events: List[Event],
     finished: Boolean
-)
+) derives ReadWriter
 
 /** The RPC method names a source plugin registers, discoverable, for the subscriptions plugin to find and call. */
 object SourceMethods:
-  val Recognize = "subscriptionsRecognize"
-  val Check     = "subscriptionsCheck"
+  /** Takes nothing; answers `{"eventTypes": [EventType, …]}`, the roots of the source's types. */
+  val EventTypes = "subscriptionsEventTypes"
+  /** Takes a [[ResolveRequest]]; answers a [[Resolution]]. */
+  val Resolve = "subscriptionsResolve"
+  /** Takes a [[CheckRequest]]; answers a [[CheckResult]], or fails with a message saying why the check failed. */
+  val Check = "subscriptionsCheck"
 
 /** Text helpers for quoting what people wrote. */
 object Text:

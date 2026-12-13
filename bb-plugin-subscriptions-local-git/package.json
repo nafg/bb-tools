@@ -10,7 +10,7 @@
   },
   "bb": {
     "name": "Local git (subscriptions source)",
-    "description": "Lets threads subscribe to a local git branch, as git:/path/to/repo#branch, through the subscriptions plugin, and hear of its new commits.",
+    "description": "Lets threads subscribe to a local git branch, as /path/to/repo#branch, through the subscriptions plugin, and hear of its new commits.",
     "branding": { "icon": "GitBranch" },
     "server": "./server.js"
   }

@@ -16,8 +16,10 @@ Tools around [bb](https://github.com/get-bb/bb).
   conversations with agent threads: continuous listening with VAD,
   transcription into the thread, and spoken replies with barge-in.
 - `bb-plugin-subscriptions/` — bb plugin (written in Scala.js) that lets a
-  thread subscribe to something and get a message when it changes. It stores and
-  delivers; source plugins check the targets. Threads are its own source.
+  thread subscribe to event types of one subject, such as CI failing on a pull
+  request, optionally filtered, and get a message when they happen. It stores
+  and delivers; source plugins describe their event types and check the
+  subjects. Threads are its own source.
 - `bb-plugin-subscriptions-github/`, `bb-plugin-subscriptions-gitlab/` — subscription sources
   for GitHub pull requests and GitLab merge requests, branches and tags, read
   through `gh` and `glab`; their shared code is in `bb-plugin-subscriptions-forge-shared/`.

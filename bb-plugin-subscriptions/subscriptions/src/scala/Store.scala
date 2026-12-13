@@ -1,45 +1,56 @@
 package subscriptions
 
 import bbplugin.*
-import subscriptionscore.ThreadArchived
-import subscriptionsource.CheckResult
+import subscriptionscore.ThreadTypes
+import subscriptionsource.{CheckResult, Filter, Selection}
+import upickle.default.{read, write}
 
 import scala.scalajs.js
 
-/** One thread's subscription to a target, with what the plugin last told it.
+/** One thread's subscription to events of a subject, with what the plugin last told it.
   *
-  * `source` is the plugin that checks the target (this plugin for threads), `url` the target's canonical form and
-  * `state` that source's record of what it saw last, opaque here. `label` and `summary` come from the last check;
-  * before the first check after they were added, `label` falls back to the URL.
+  * `source` is the plugin that checks the subject (this plugin for threads). `kind` is the event type that is the
+  * subject's kind, and `subject` the subject as that source resolved it. `state` is the source's record of what it saw
+  * last, opaque here. `label` and `summary` come from the last check; before the first check after they were added,
+  * `label` falls back to the subject.
   */
 final case class Subscription(
     id: Int,
     threadId: String,
     source: String,
-    url: String,
+    kind: String,
+    subject: String,
+    selection: Selection,
     label: String,
     summary: Option[String],
     state: String,
     /** Set while checking fails; cleared when a check succeeds again. */
     checkError: Option[String],
-    /** The subscriber's own text, sent with everything this subscription reports. */
+    /** The subscriber's own text, sent with the events this subscription reports. */
     prompt: Option[String]
-)
+):
+  /** Whether this subscription waits for its subject, a thread, to be archived or deleted. */
+  def waitsForThreadEnd: Boolean = kind == ThreadTypes.thread && selection.overlaps(ThreadTypes.ended)
 
-/** A thread that subscribed to a target; `since` is when it last subscribed, in Unix seconds. */
+/** A thread that subscribed to a subject; `since` is when it last subscribed, in Unix seconds. */
 final case class Subscriber(threadId: String, since: Long, active: Boolean)
 
 final class Store(db: SqliteDb):
   private def opt(v: js.Dynamic): Option[String] = Option(v.asInstanceOf[String | Null]).map(_.nn)
 
   private def toSubscription(row: js.Dynamic): Subscription =
-    val url = row.url.asInstanceOf[String]
+    val subject = row.subject.asInstanceOf[String]
     Subscription(
       id = row.id.asInstanceOf[Double].toInt,
       threadId = row.thread_id.asInstanceOf[String],
-      source = opt(row.source).getOrElse(""),
-      url = url,
-      label = opt(row.label).getOrElse(url),
+      source = row.source.asInstanceOf[String],
+      kind = row.kind.asInstanceOf[String],
+      subject = subject,
+      selection = Selection(
+        read[List[String]](row.types.asInstanceOf[String]),
+        opt(row.filters).fold(Map.empty)(read[Map[String, Filter]](_))
+      ),
+      label = opt(row.label).getOrElse(subject),
       summary = opt(row.summary),
       state = opt(row.state).getOrElse(""),
       checkError = opt(row.check_error),
@@ -53,30 +64,46 @@ final class Store(db: SqliteDb):
     db.prepare("SELECT * FROM subscriptions WHERE ended_at IS NULL AND thread_id = ? ORDER BY id")
       .all(threadId).toSeq.map(toSubscription)
 
-  /** Every active subscription to another thread being archived, as (subscribing thread, watched thread). */
-  def threadWaits(): Seq[(String, String)] =
-    active().flatMap(s => ThreadArchived.parse(s.url).map(t => s.threadId -> t.threadId))
+  /** Every active subscription of one thread waiting for another to be archived or deleted, as (subscribing thread,
+    * watched thread).
+    */
+  def threadWaits(): Seq[(String, String)] = active().filter(_.waitsForThreadEnd).map(s => s.threadId -> s.subject)
 
-  def find(threadId: String, url: String): Option[Subscription] = activeFor(threadId).find(_.url == url)
+  /** `threadId`'s active subscriptions that wait for thread `target` to be archived or deleted. */
+  def waitsOn(threadId: String, target: String): Seq[Subscription] =
+    activeFor(threadId).filter(s => s.waitsForThreadEnd && s.subject == target)
+
+  def find(threadId: String, kind: String, subject: String, selection: Selection): Option[Subscription] =
+    activeFor(threadId).find(s => s.kind == kind && s.subject == subject && s.selection == selection)
 
   def get(id: Int): Option[Subscription] =
     db.prepare("SELECT * FROM subscriptions WHERE id = ? AND ended_at IS NULL").get(id).toOption.map(toSubscription)
 
-  /** Every thread that has subscribed to `url`, current subscriptions first, newest first within each. */
-  def subscribersOf(url: String): Seq[Subscriber] =
+  /** Every thread that has subscribed to `subject`, current subscriptions first, newest first within each. */
+  def subscribersOf(kind: String, subject: String): Seq[Subscriber] =
     db.prepare(
       """SELECT thread_id, max(created_at) AS since, max(ended_at IS NULL) AS active FROM subscriptions
-        |WHERE url = ? GROUP BY thread_id ORDER BY active DESC, since DESC""".stripMargin
-    ).all(url).toSeq.map { row =>
+        |WHERE kind = ? AND subject = ? GROUP BY thread_id ORDER BY active DESC, since DESC""".stripMargin
+    ).all(kind, subject).toSeq.map { row =>
       Subscriber(row.thread_id.asInstanceOf[String], row.since.asInstanceOf[Double].toLong, row.active.asInstanceOf[Double] == 1)
     }
 
-  def add(threadId: String, source: String, url: String, prompt: Option[String], first: CheckResult): Int =
+  def add(
+      threadId: String,
+      source: String,
+      kind: String,
+      subject: String,
+      selection: Selection,
+      prompt: Option[String],
+      first: CheckResult
+  ): Int =
+    val filters = if selection.filters.isEmpty then null else write(selection.filters)
     val result = db
       .prepare(
-        "INSERT INTO subscriptions (thread_id, source, url, prompt, label, summary, state) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        """INSERT INTO subscriptions (thread_id, source, kind, subject, types, filters, prompt, label, summary, state)
+          |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin
       )
-      .run(threadId, source, url, prompt.orNull, first.label, first.summary, first.state)
+      .run(threadId, source, kind, subject, write(selection.types), filters, prompt.orNull, first.label, first.summary, first.state)
     result.lastInsertRowid.asInstanceOf[Double].toInt
 
   def setPrompt(id: Int, prompt: String): Unit =
@@ -139,5 +166,39 @@ object Store:
       |  WHEN 'maven-central' THEN 'subscriptions-maven-central'
       |  WHEN 'local-git' THEN 'subscriptions-local-git'
       |  ELSE source END""".stripMargin,
-    "ALTER TABLE subscriptions ADD COLUMN prompt TEXT"
+    "ALTER TABLE subscriptions ADD COLUMN prompt TEXT",
+    // A subscription is to event types (a JSON array) of one subject, narrowed by filters (a JSON object from event
+    // type to filter). The types name the subject's kind, so the subject is written as that kind's source writes it,
+    // with no scheme or shape to tell sources apart. Each target becomes everything it reported before: a thread's
+    // ending, a repository's new tags, and all the events of anything else.
+    "ALTER TABLE subscriptions RENAME COLUMN url TO subject",
+    "ALTER TABLE subscriptions ADD COLUMN kind TEXT",
+    "ALTER TABLE subscriptions ADD COLUMN types TEXT",
+    "ALTER TABLE subscriptions ADD COLUMN filters TEXT",
+    """UPDATE subscriptions SET kind = CASE
+      |  WHEN source = 'subscriptions' THEN 'bb.thread'
+      |  WHEN source = 'subscriptions-local-git' THEN 'git.branch'
+      |  WHEN source = 'subscriptions-maven-central' AND subject LIKE 'https://central.sonatype.com/artifact/%/%/%'
+      |    THEN 'maven_central.version'
+      |  WHEN source = 'subscriptions-maven-central' THEN 'maven_central.artifact'
+      |  WHEN source = 'subscriptions-github' AND subject LIKE '%/tree/%' THEN 'github.branch'
+      |  WHEN source = 'subscriptions-github' AND subject LIKE '%/tags' THEN 'github.repository'
+      |  WHEN source = 'subscriptions-github' THEN 'github.pull_request'
+      |  WHEN source = 'subscriptions-gitlab' AND subject LIKE '%/-/tree/%' THEN 'gitlab.branch'
+      |  WHEN source = 'subscriptions-gitlab' AND subject LIKE '%/-/tags' THEN 'gitlab.repository'
+      |  WHEN source = 'subscriptions-gitlab' THEN 'gitlab.merge_request'
+      |  END""".stripMargin,
+    """UPDATE subscriptions SET
+      |  types = '["' || CASE kind
+      |    WHEN 'bb.thread' THEN 'bb.thread.ended'
+      |    WHEN 'github.repository' THEN 'github.repository.tag'
+      |    WHEN 'gitlab.repository' THEN 'gitlab.repository.tag'
+      |    ELSE kind END || '"]',
+      |  subject = CASE
+      |    WHEN kind = 'bb.thread' THEN substr(subject, length('bb:thread/') + 1, length(subject) - length('bb:thread//archived'))
+      |    WHEN kind = 'git.branch' THEN substr(subject, length('git:') + 1)
+      |    WHEN kind LIKE 'maven_central.%' THEN replace(substr(subject, length('https://central.sonatype.com/artifact/') + 1), '/', ':')
+      |    WHEN kind = 'github.repository' THEN substr(subject, 1, length(subject) - length('/tags'))
+      |    WHEN kind = 'gitlab.repository' THEN substr(subject, 1, length(subject) - length('/-/tags'))
+      |    ELSE subject END""".stripMargin
   )

@@ -1,27 +1,41 @@
 package subscriptionscore
 
-import subscriptionsource.{CheckResult, Recognition, Text}
+import subscriptionsource.*
 
-/** Another bb thread being archived or deleted. Written `bb:thread/<id>/archived`: bb object type, then id, then the
-  * event, since other bb objects, and other things about a thread, could be watched too.
-  */
-final case class ThreadArchived(threadId: String):
-  def url: String   = s"bb:thread/$threadId/archived"
-  def label: String = s"archiving of @thread:$threadId"
+/** The event types of bb threads, which this plugin checks itself. */
+object ThreadTypes:
+  val thread   = "bb.thread"
+  val ended    = "bb.thread.ended"
+  val archived = "bb.thread.ended.archived"
+  val deleted  = "bb.thread.ended.deleted"
 
-object ThreadArchived:
-  private val BbThread = """^bb:thread/(thr_[a-z0-9]+)(?:/([a-z]+))?$""".r
+  val root: EventType = EventType(
+    "bb",
+    "bb itself",
+    children = List(
+      EventType(
+        thread,
+        "it is archived or deleted",
+        subject = Some(SubjectKind("the thread's id (thr_…)", endsWhen = Some("it is archived or deleted"))),
+        attributes = List(Attribute("title", "the thread's title")),
+        children = List(
+          EventType(
+            ended,
+            "it is archived or deleted, with its last reply",
+            children = List(EventType(archived, "it is archived"), EventType(deleted, "it is deleted"))
+          )
+        )
+      )
+    )
+  )
 
-  val supported = "another bb thread being archived, as bb:thread/thr_…/archived"
+object ThreadSubject:
+  private val Id = """^(?:@thread:)?(thr_[a-z0-9]+)$""".r
 
-  def parse(input: String): Option[ThreadArchived] = input.trim match
-    case BbThread(id, "archived") => Some(ThreadArchived(id))
-    case _                        => None
-
-  def recognize(input: String): Recognition = input.trim match
-    case BbThread(id, "archived") => Recognition.Recognized(ThreadArchived(id).url, ThreadArchived(id).label)
-    case BbThread(id, _)          => Recognition.Invalid(s"bb:thread/$id/archived is the only supported thread event")
-    case _                        => Recognition.NotMine
+  /** A thread is written by its id, with or without the `@thread:` of a thread link. */
+  def resolve(subject: String): Resolution = subject.trim match
+    case Id(id) => Resolution.Resolved(id, s"@thread:$id")
+    case _      => Resolution.Invalid(s"a thread is written by its id, thr_…, not $subject")
 
 /** Whether a bb thread is still open. */
 enum ThreadLife:
@@ -34,32 +48,23 @@ object ThreadWatch:
     case "thread" :: life :: Nil => scala.util.Try(ThreadLife.valueOf(life)).toEither.left.map(_.getMessage)
     case _                       => Left(s"unreadable stored state: $s")
 
-  val promise =
-    "This thread will get a message, with that thread's last reply, when it is archived or deleted; then the " +
-      "subscription ends."
-
-  /** What to tell a subscriber about `target` since `previous`, and what to remember. `title` and `lastReply` are
-    * the watched thread's, for the message that reports it finishing. A first check reports nothing.
+  /** What happened to thread `threadId` since `previous`, and what to remember. `title` and `lastReply` are the
+    * watched thread's, for the event of its ending. A first check reports nothing.
     */
-  def check(
-      target: ThreadArchived,
-      previous: Option[ThreadLife],
-      now: ThreadLife,
-      title: String,
-      lastReply: Option[String]
-  ): CheckResult =
-    val messages = (previous, now) match
-      case (Some(ThreadLife.Open), life) if life != ThreadLife.Open =>
-        val how   = if life == ThreadLife.Deleted then "was deleted" else "was archived"
-        val quote = lastReply.map(Text.excerpt).filter(_.nonEmpty).fold("")(r => "\nIts last reply:\n" + Text.quoted(r))
-        List(s"Thread \"$title\" (@thread:${target.threadId}) $how.$quote")
-      case _ => Nil
+  def check(threadId: String, previous: Option[ThreadLife], now: ThreadLife, title: String, lastReply: Option[String]): CheckResult =
+    val ending = (previous, now) match
+      case (Some(ThreadLife.Open), ThreadLife.Archived) => Some((ThreadTypes.archived, "was archived"))
+      case (Some(ThreadLife.Open), ThreadLife.Deleted)  => Some((ThreadTypes.deleted, "was deleted"))
+      case _                                            => None
+    val events = ending.toList.map { (eventType, how) =>
+      val quote = lastReply.map(Text.excerpt).filter(_.nonEmpty).fold("")(r => "\nIts last reply:\n" + Text.quoted(r))
+      Event(eventType, s"Thread \"$title\" (@thread:$threadId) $how.$quote", Map("title" -> AttributeValue.One(title)))
+    }
     CheckResult(
       state = encode(now),
-      label = target.label,
+      label = s"@thread:$threadId",
       summary = now.toString.toLowerCase,
-      promise = promise,
-      link = s"@thread:${target.threadId}",
-      messages = messages,
+      link = s"@thread:$threadId",
+      events = events,
       finished = now != ThreadLife.Open
     )

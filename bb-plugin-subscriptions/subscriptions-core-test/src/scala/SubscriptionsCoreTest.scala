@@ -1,24 +1,85 @@
 package subscriptionscore
 
-import subscriptionsource.{Recognition, Text}
+import subscriptionsource.*
 
 class SubscriptionsCoreTest extends munit.FunSuite:
-  test("another thread can be watched until it is archived or deleted"):
-    assertEquals(ThreadArchived.parse("bb:thread/thr_abc123/archived"), Some(ThreadArchived("thr_abc123")))
-    assertEquals(ThreadArchived.parse(ThreadArchived("thr_x1").url), Some(ThreadArchived("thr_x1")))
-    // A thread without an event doesn't say what to wait for, so it's refused rather than guessed.
-    assert(ThreadArchived.recognize("bb:thread/thr_abc123").isInstanceOf[Recognition.Invalid])
-    assert(ThreadArchived.recognize("bb:thread/thr_abc123/messages").isInstanceOf[Recognition.Invalid])
-    assertEquals(ThreadArchived.recognize("@thread:thr_abc123/archived"), Recognition.NotMine)
+  private val threads = Catalog(List(ThreadTypes.root))
+
+  test("a thread is written by its id, and its ending is reported once, with its last reply"):
+    assertEquals(ThreadSubject.resolve("thr_abc123"), Resolution.Resolved("thr_abc123", "@thread:thr_abc123"))
+    assertEquals(ThreadSubject.resolve(" @thread:thr_abc123 "), Resolution.Resolved("thr_abc123", "@thread:thr_abc123"))
+    assert(ThreadSubject.resolve("bb:thread/thr_abc123/archived").isInstanceOf[Resolution.Invalid])
     assertEquals(ThreadWatch.decode(ThreadWatch.encode(ThreadLife.Open)), Right(ThreadLife.Open))
-    val target = ThreadArchived("thr_x1")
-    assertEquals(ThreadWatch.check(target, None, ThreadLife.Open, "T", None).messages, Nil)
-    assertEquals(ThreadWatch.check(target, Some(ThreadLife.Open), ThreadLife.Open, "T", None).messages, Nil)
-    val archived = ThreadWatch.check(target, Some(ThreadLife.Open), ThreadLife.Archived, "Port to Slick 4", Some("Done; MR !44 merged."))
+    assertEquals(ThreadWatch.check("thr_x1", None, ThreadLife.Open, "T", None).events, Nil)
+    assertEquals(ThreadWatch.check("thr_x1", Some(ThreadLife.Open), ThreadLife.Open, "T", None).events, Nil)
+    val archived = ThreadWatch.check("thr_x1", Some(ThreadLife.Open), ThreadLife.Archived, "Port to Slick 4", Some("Done; MR !44 merged."))
     assert(archived.finished)
     assertEquals(
-      archived.messages,
-      List("Thread \"Port to Slick 4\" (@thread:thr_x1) was archived.\nIts last reply:\n  Done; MR !44 merged.")
+      archived.events,
+      List(
+        Event(
+          ThreadTypes.archived,
+          "Thread \"Port to Slick 4\" (@thread:thr_x1) was archived.\nIts last reply:\n  Done; MR !44 merged.",
+          Map("title" -> AttributeValue.One("Port to Slick 4"))
+        )
+      )
+    )
+    assertEquals(ThreadWatch.check("thr_x1", Some(ThreadLife.Open), ThreadLife.Deleted, "T", None).events.map(_.eventType), List(ThreadTypes.deleted))
+    assertEquals(ThreadTypes.root.misnamed, Nil)
+    assert(threads.validate(Selection(List(ThreadTypes.ended))).isRight)
+
+  private val result = CheckResult("state", "o/r#1", "merged", "https://forge/o/r/pull/1", Nil, finished = false)
+  private def item(text: String) = Event("forge.request.comment", text, heading = Some("New on o/r#1:"))
+
+  test("a subscriber is told the events it selected but didn't cause, and events sharing a heading are listed under it"):
+    val events = List(
+      Event("forge.request.ci.passed", "CI passed."),
+      item("- by alice"),
+      Event("forge.request.merged", "Merged."),
+      item("- by bob").copy(byThread = Some("thr_me")),
+      item("- by carol")
+    )
+    val delivered = Report.delivered(Selection(List("forge.request.comment", "forge.request.merged")), "thr_me", events)
+    assertEquals(delivered.map(_.text), List("- by alice", "Merged.", "- by carol"))
+    assertEquals(
+      Report.message(7, recovered = false, result, delivered, prompt = None),
+      Some("[bb subscription #7] New on o/r#1:\n- by alice\n- by carol\nMerged.\nhttps://forge/o/r/pull/1")
+    )
+    val many = Report.lines((1 to 12).map(i => item(s"- $i")).toList, result.link)
+    assertEquals(many.takeRight(2), List("- 10", "…and 2 more on https://forge/o/r/pull/1"))
+
+  test("the prompt comes with events, and not with news of checking or of the subscription ending alone"):
+    val event = Event("forge.request.merged", "Merged.")
+    assertEquals(Report.message(7, recovered = false, result, Nil, Some("Wrap up.")), None)
+    assertEquals(
+      Report.message(7, recovered = true, result, List(event), Some("Wrap up.")),
+      Some("[bb subscription #7] Checking o/r#1 works again.\nMerged.\nhttps://forge/o/r/pull/1\n\nWrap up.")
+    )
+    assertEquals(
+      Report.message(7, recovered = false, result.copy(finished = true), Nil, Some("Wrap up.")),
+      Some("[bb subscription #7] This subscription has ended: o/r#1 is now merged.\nhttps://forge/o/r/pull/1")
+    )
+
+  test("a new subscriber is told what it will hear of, from the descriptions of the types it named, and when it ends"):
+    val kind = threads.get(ThreadTypes.thread).get
+    assertEquals(
+      Describe.promise(threads, kind, Selection(List(ThreadTypes.archived))),
+      "This thread will get a message when it is archived. The subscription ends when it is archived or deleted."
+    )
+    val filtered = Selection(List(ThreadTypes.ended), Map(ThreadTypes.thread -> Filter.Prefix(Map("title" -> "Port"))))
+    assertEquals(
+      Describe.promise(threads, kind, filtered),
+      "This thread will get a message when it is archived or deleted, with its last reply. Of bb.thread events, only " +
+        "those that pass the filter given for it are sent. The subscription ends when it is archived or deleted."
+    )
+    assertEquals(
+      Describe.eventTypes(List(ThreadTypes.root)).linesIterator.take(4).toList,
+      List(
+        "bb: bb itself",
+        "  bb.thread: it is archived or deleted",
+        "    Subject: the thread's id (thr_…). Ends when it is archived or deleted.",
+        "    Attributes: title (the thread's title)."
+      )
     )
 
   test("table padding and inline HTML are dropped from quoted text"):

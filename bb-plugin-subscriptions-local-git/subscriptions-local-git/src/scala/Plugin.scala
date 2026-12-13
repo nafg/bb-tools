@@ -2,7 +2,7 @@ package localgit
 
 import bbplugin.*
 import localgitcore.*
-import subscriptionsource.{CheckRequest, CheckResult}
+import subscriptionsource.{CheckRequest, CheckResult, Resolution}
 
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.scalajs.js
@@ -70,20 +70,23 @@ private object Git:
         )
 
 private def check(request: CheckRequest): Future[CheckResult] =
-  LocalBranch.parse(request.url) match
-    case None => Future.failed(GitException(s"not a local branch: ${request.url}"))
-    case Some(branch) =>
-      request.previous.map(LocalBranchWatch.decode) match
-        case Some(Left(e)) => Future.failed(GitException(e))
-        case stored =>
-          val previous = stored.flatMap(_.toOption)
-          Git.tip(branch).flatMap { now =>
-            val movement = previous match
-              case Some(from) if from != now => Git.movement(branch, from, now)
-              case _                         => Future.successful(None)
-            movement.map(LocalBranchWatch.check(branch, previous, now, _))
-          }
+  (LocalBranch.parse(request.subject), request.previous.map(LocalBranchWatch.decode)) match
+    case (Left(e), _)            => Future.failed(IllegalArgumentException(e))
+    case (_, Some(Left(e)))      => Future.failed(IllegalStateException(e))
+    case (Right(branch), stored) =>
+      val previous = stored.flatMap(_.toOption)
+      Git.tip(branch).flatMap { now =>
+        val movement = previous match
+          case Some(from) if from != now => Git.movement(branch, from, now)
+          case _                         => Future.successful(None)
+        movement.map(LocalBranchWatch.check(branch, previous, now, _))
+      }
 
 @JSExportTopLevel("default")
 def plugin(bb: BbApi): Unit =
-  subscriptionsourcerpc.SourceServer.register(bb, LocalBranch.supported, LocalBranch.recognize, check)
+  subscriptionsourcerpc.SourceServer.register(
+    bb,
+    eventTypes = List(LocalGitTypes.root),
+    resolve = request => LocalBranch.parse(request.subject).fold(Resolution.Invalid(_), b => Resolution.Resolved(b.written, b.label)),
+    check = check
+  )

@@ -12,7 +12,8 @@ enum ItemKind(val code: Char):
 
 /** A review or comment on a pull or merge request.
   *
-  * `location` is `path:line` for an inline comment. `reviewState` is a GitHub review's verdict, such as `APPROVED`.
+  * `path` is the file an inline comment is on, and `line` its line there when the forge gives one. `reviewState` is a
+  * GitHub review's verdict, such as `APPROVED`.
   */
 final case class DiscussionItem(
     kind: ItemKind,
@@ -20,11 +21,15 @@ final case class DiscussionItem(
     author: String,
     body: String,
     url: String,
-    location: Option[String] = None,
+    path: Option[String] = None,
+    line: Option[String] = None,
     reviewState: Option[String] = None
 ):
   /** Unique among one pull or merge request's items. */
   def key: String = s"${kind.code}$id"
+
+  /** `path:line`, or the path alone, for an inline comment. */
+  def location: Option[String] = path.map(p => p + line.fold("")(l => s":$l"))
 
   /** The bb thread that says it posted this, from a [[DiscussionItem.threadMarker]] in the text. */
   def postedByThread: Option[String] = DiscussionItem.MarkerPattern.findFirstMatchIn(body).map(_.group(1))

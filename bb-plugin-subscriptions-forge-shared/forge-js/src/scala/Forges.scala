@@ -3,6 +3,7 @@ package forgejs
 import forgecore.*
 import forgecore.Snapshot.GitHubCheck
 import forgecore.Snapshot.WorkflowRun as GitHubWorkflowRun
+import subscriptionsource.{CheckRequest, CheckResult, Resolution}
 
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.scalajs.js
@@ -54,23 +55,25 @@ object Forges:
   private def ghApi(repo: Repo, args: String*)(using ExecutionContext): Future[js.Dynamic] =
     run("gh", (Seq("api", "--hostname", repo.host) ++ args)*).map(js.JSON.parse(_))
 
-  /** Checks the target. For a pull or merge request, reviews and comments are fetched only when
-    * [[Watch.needsDiscussion]] says so, given what was remembered before (`None` when subscribing).
+  /** Checks the subject. For a pull or merge request, reviews and comments are fetched only when `discussion` says
+    * they are wanted and [[Watch.needsDiscussion]] says so, given what was remembered before (`None` when subscribing).
     */
-  def observe(target: ForgeTarget, before: Option[WatchState], force: Boolean)(using ExecutionContext): Future[Observed] =
-    target match
-      case ForgeTarget.Change(cr) =>
+  def observe(subject: ForgeSubject, before: Option[WatchState], force: Boolean, discussion: Boolean)(using
+      ExecutionContext
+  ): Future[Observed] =
+    subject match
+      case ForgeSubject.Change(cr) =>
         val head = cr.repo.forge match
           case Forge.GitHub => gitHub(cr)
           case Forge.GitLab => gitLab(cr)
         head.flatMap { (snapshot, updatedAt, ciBasis) =>
-          val discussion =
-            if Watch.needsDiscussion(before, updatedAt, force) then discussionOf(cr).map(Some(_))
+          val items =
+            if discussion && Watch.needsDiscussion(before, updatedAt, force) then discussionOf(cr).map(Some(_))
             else Future.successful(None)
-          discussion.map(Observed.Change(snapshot, updatedAt, _, ciBasis))
+          items.map(Observed.Change(snapshot, updatedAt, _, ciBasis))
         }
-      case ForgeTarget.Branch(repo, name) => branchHead(repo, name).map(Observed.Branch(_))
-      case ForgeTarget.Tags(repo)         => newestTags(repo).map(Observed.Tags(_))
+      case ForgeSubject.Branch(repo, name) => branchHead(repo, name).map(Observed.Branch(_))
+      case ForgeSubject.Repository(repo)   => newestTags(repo).map(Observed.Tags(_))
 
   /** Runs a paginated `gh api` call whose jq filter emits one JSON object per line. */
   private def ghLines(repo: Repo, path: String, jq: String)(using ExecutionContext): Future[List[js.Dynamic]] =
@@ -98,8 +101,8 @@ object Forges:
           s"$base/pulls/${cr.number}/comments?per_page=100",
           ".[] | {id, login: .user.login, body, path, line: (.line // .original_line), url: .html_url} | tojson"
         ).map(_.map { c =>
-          val line = if js.isUndefined(c.line) || c.line == null then "" else s":${id(c.line)}"
-          DiscussionItem(ItemKind.InlineComment, id(c.id), s(c.login), s(c.body), s(c.url), location = Some(s(c.path) + line))
+          val line = if js.isUndefined(c.line) || c.line == null then None else Some(id(c.line))
+          DiscussionItem(ItemKind.InlineComment, id(c.id), s(c.login), s(c.body), s(c.url), path = Some(s(c.path)), line = line)
         })
         val comments = ghLines(
           cr.repo,
@@ -127,8 +130,8 @@ object Forges:
               if s(n.`type`) == "DiffNote" && !js.isUndefined(n.position) && n.position != null then
                 val path = str(n.position.new_path).orElse(str(n.position.old_path)).getOrElse("")
                 val line = Seq(n.position.new_line, n.position.old_line)
-                  .collectFirst { case l if !js.isUndefined(l) && l != null => s":${id(l)}" }.getOrElse("")
-                DiscussionItem(ItemKind.InlineComment, id(n.id), author, s(n.body), url, location = Some(path + line))
+                  .collectFirst { case l if !js.isUndefined(l) && l != null => id(l) }
+                DiscussionItem(ItemKind.InlineComment, id(n.id), author, s(n.body), url, path = Some(path), line = line)
               else DiscussionItem(ItemKind.Comment, id(n.id), author, s(n.body), url)
           }
         }
@@ -236,37 +239,39 @@ object Forges:
       )
     }
 
-/** A forge plugin's source: recognizes its forge's targets and checks them for the subscriptions plugin. */
+/** A forge plugin's source: its forge's event types, and the subjects among them, resolved and checked for the
+  * subscriptions plugin.
+  */
 object ForgeSource:
   def register(bb: bbplugin.BbApi, forge: Forge)(using ExecutionContext): Unit =
     subscriptionsourcerpc.SourceServer.register(
       bb,
-      description = ForgeTarget.supported(forge),
-      recognize = ForgeTarget.recognize(_, forge),
-      check = request => check(request)
+      eventTypes = List(forge.types.tree),
+      resolve = request =>
+        ForgeSubject.parse(forge, request.kind, request.subject)
+          .fold(Resolution.Invalid(_), subject => Resolution.Resolved(subject.url, subject.label)),
+      check = check(forge, _)
     )
 
-  private def check(request: subscriptionsource.CheckRequest)(using ExecutionContext): Future[subscriptionsource.CheckResult] =
-    ForgeTarget.parse(request.url) match
-      case None => Future.failed(ForgeCliException(s"not a forge target: ${request.url}"))
-      case Some(target) =>
-        val previous = request.previous match
-          case None    => Right(None)
-          case Some(s) => WatchState.decode(s).map(Some(_))
-        previous match
-          case Left(e) => Future.failed(ForgeCliException(e))
-          case Right(before) =>
-            Forges.observe(target, before, request.force).flatMap { now =>
-              commitsFor(target, before, now).map(Watch.check(target, before, now, request.subscriberThreadId, _))
-            }
+  private def check(forge: Forge, request: CheckRequest)(using ExecutionContext): Future[CheckResult] =
+    val previous = request.previous match
+      case None    => Right(None)
+      case Some(s) => WatchState.decode(s).map(Some(_))
+    (ForgeSubject.parse(forge, request.kind, request.subject), previous) match
+      case (Left(e), _) => Future.failed(IllegalArgumentException(e))
+      case (_, Left(e)) => Future.failed(IllegalStateException(e))
+      case (Right(subject), Right(before)) =>
+        Forges.observe(subject, before, request.force, Watch.wantsDiscussion(forge, request.types)).flatMap { now =>
+          commitsFor(subject, before, now).map(Watch.check(subject, before, now, _))
+        }
 
   /** The commits a branch move brought, when the forge can list them. A failure to list them leaves the message
     * without them rather than failing the check.
     */
-  private def commitsFor(target: ForgeTarget, before: Option[WatchState], now: Observed)(using
+  private def commitsFor(subject: ForgeSubject, before: Option[WatchState], now: Observed)(using
       ExecutionContext
   ): Future[Option[CommitsSummary]] =
-    (target, before, now) match
-      case (ForgeTarget.Branch(repo, _), Some(WatchState.Branch(from)), Observed.Branch(to)) if from != to =>
+    (subject, before, now) match
+      case (ForgeSubject.Branch(repo, _), Some(WatchState.Branch(from)), Observed.Branch(to)) if from != to =>
         Forges.commitsBetween(repo, from, to).map(Some(_)).recover { case _ => None }
       case _ => Future.successful(None)

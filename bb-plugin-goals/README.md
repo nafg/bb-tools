@@ -16,7 +16,7 @@ Four optional keys in the plugin's thread metadata namespace (`goals`):
 
 The threads a thread waits on are not stored here. Each wait is the
 subscriptions plugin's subscription of the blocked thread to the blocker
-being archived (`bb:thread/<id>/archived`), so a blocked thread is always told
+being archived or deleted (`bb.thread.ended`), so a blocked thread is always told
 when its blocker finishes. Goals reads them with that plugin's `threadWaits`
 rpc and changes them with `waitOnThread` and `stopWaitingOnThread`. Without
 the subscriptions plugin no thread waits on any other, and setting a wait

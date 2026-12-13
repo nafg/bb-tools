@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the live subscriptions plugin: that it is running, that what it last told each thread still matches GitHub
 # and GitLab, and that threads got their messages exactly once. Covers PRs and MRs, branches, tags, Maven Central
-# artifacts and other bb threads.
+# artifacts, local branches and other bb threads.
 #
 # Usage: verify.sh [days]   (default 7: how far back to check delivered messages)
 # Needs bb, gh, glab, jq and sqlite3, and network access, so run it outside any sandbox.
@@ -73,13 +73,14 @@ gitlab_change() { # host project-uri number
 
 uri() { jq -rn --arg p "$1" '$p | @uri'; }
 
-live_state() {
-  local url=$1 host path
+# Forge subjects are stored as URLs: a pull or merge request's, a branch's (…/tree/<branch>), or a repository's.
+forge_live() { # kind url
+  local kind=$1 url=$2 host path
   host=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$url")
   path=$(sed -E 's#^https?://[^/]+/##; s#/$##' <<<"$url")
-  case $path in
-    */-/merge_requests/*) gitlab_change "$host" "$(uri "${path%%/-/*}")" "${path##*/}" ;;
-    */pull/*)
+  case $kind in
+    gitlab.merge_request) gitlab_change "$host" "$(uri "${path%%/-/*}")" "${path##*/}" ;;
+    github.pull_request)
       local out ci sha
       out=$(github_change "$url")
       read -r _ _ ci sha <<<"$out"
@@ -92,59 +93,66 @@ live_state() {
         elif [[ $runs == *running* ]]; then out=${out/ $ci / Pending }; fi
       fi
       echo "$out" ;;
-    */-/tree/*)
+    gitlab.branch)
       glab api --hostname "$host" "projects/$(uri "${path%%/-/*}")/repository/branches/$(uri "${path#*/-/tree/}")" |
         jq -r '"branch \(.commit.id)"' ;;
-    */-/tags)
-      glab api --hostname "$host" "projects/$(uri "${path%%/-/*}")/repository/tags?order_by=updated&per_page=100" |
+    gitlab.repository)
+      glab api --hostname "$host" "projects/$(uri "$path")/repository/tags?order_by=updated&per_page=100" |
         jq -r '"tags " + (map(.name) | join(" ")) | rtrimstr(" ")' ;;
-    */tree/*)
+    github.branch)
       local repo=${path%%/tree/*}
       gh api --hostname "$host" "repos/$repo/branches/${path#*/tree/}" --jq '"branch \(.commit.sha)"' ;;
-    */tags)
-      local repo=${path%/tags}
-      gh api --hostname "$host" graphql -F o="${repo%%/*}" -F r="${repo#*/}" -f query='query($o: String!, $r: String!) {
+    github.repository)
+      gh api --hostname "$host" graphql -F o="${path%%/*}" -F r="${path#*/}" -f query='query($o: String!, $r: String!) {
         repository(owner: $o, name: $r) { refs(refPrefix: "refs/tags/", first: 100,
           orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes { name } } } }' \
         --jq '"tags " + ([.data.repository.refs.nodes[].name] | join(" ")) | rtrimstr(" ")' ;;
-    *) echo "Unknown:url" ;;
+    *) echo "Unknown:kind" ;;
   esac
 }
 
-# Maven Central targets are stored by their central.sonatype.com URL.
-# Thread targets are stored as bb:thread/<id>/archived.
+# Thread subjects are stored as the thread's id.
 thread_live() {
-  local id=${1#bb:thread/}
-  id=${id%/archived}
-  bb thread show "$id" --json 2>/dev/null | jq -r '
+  bb thread show "$1" --json 2>/dev/null | jq -r '
     (.thread // .) as $t
     | if $t.deletedAt != null then "thread Deleted" elif $t.archivedAt != null then "thread Archived"
       elif $t.id != null then "thread Open" else "Unknown:thread" end' || echo "Unknown:thread"
 }
 
+# Local branches are stored as /path/to/repo#branch.
+local_live() {
+  local sha
+  sha=$(git -C "${1%%#*}" rev-parse --verify --quiet "refs/heads/${1#*#}^{commit}") && echo "local-branch $sha" ||
+    echo "Unknown:branch"
+}
+
+# Maven Central subjects are stored as group:artifact, or group:artifact:version.
 maven_live() {
-  local rest=${1#https://central.sonatype.com/artifact/} g a v base
-  IFS=/ read -r g a v <<<"$rest"
+  local g a v base
+  IFS=: read -r g a v <<<"$1"
   base="https://repo1.maven.org/maven2/${g//.//}/$a"
   if [[ -n $v ]]; then
     case $(curl -s -o /dev/null -w '%{http_code}' -I "$base/$v/$a-$v.pom?bb=$(date +%s)") in
       200) echo "maven-version available" ;; 404) echo "maven-version pending" ;; *) echo "Unknown:http" ;;
     esac
   else
-    echo "maven-versions $(curl -s "$base/maven-metadata.xml?bb=$(date +%s)" | grep -o '<version>[^<]*</version>' | sed 's/<[^>]*>//g' | tr '\n' ' ' | sed 's/ $//')"
+    local versions
+    versions=$(curl -s "$base/maven-metadata.xml?bb=$(date +%s)" | grep -o '<version>[^<]*</version>' | sed 's/<[^>]*>//g' | tr '\n' ' ' | sed 's/ $//')
+    echo "maven-versions${versions:+ $versions}"
   fi
 }
 
 echo
 echo "== Active subscriptions: stored state against live state"
-active=$(sqlite3 -separator $'\t' "$DB" "SELECT id, thread_id, url, state, ifnull(check_error, '') FROM subscriptions WHERE ended_at IS NULL ORDER BY id")
+active=$(sqlite3 -separator $'\t' "$DB" "SELECT id, thread_id, kind, subject, state, ifnull(check_error, '') FROM subscriptions WHERE ended_at IS NULL ORDER BY id")
 [[ -z $active ]] && echo "  none"
-while IFS=$'\t' read -r id thread url stored check_error; do
+while IFS=$'\t' read -r id thread kind subject stored check_error; do
   [[ -z ${id:-} ]] && continue
-  case $url in
-    https://central.sonatype.com/*) live=$(maven_live "$url" 2>&1) ;;
-    bb:thread/*) live=$(thread_live "$url" 2>&1) ;;
-    *) live=$(live_state "$url" 2>&1) ;;
+  case $kind in
+    maven_central.*) live=$(maven_live "$subject" 2>&1) ;;
+    bb.thread) live=$(thread_live "$subject" 2>&1) ;;
+    git.branch) live=$(local_live "$subject" 2>&1) ;;
+    *) live=$(forge_live "$kind" "$subject" 2>&1) ;;
   esac
   if [[ $stored == change\ * ]]; then
     # The stored form also holds the updated time and the reviews and comments already reported; compare the rest.
@@ -152,7 +160,7 @@ while IFS=$'\t' read -r id thread url stored check_error; do
     stored="$k $l $c $sha"
     seen_count=$([[ $seen == seen:* ]] && tr ',' '\n' <<<"${seen#seen:}" | grep -c . || echo "not yet read")
   fi
-  echo "  #$id $url (thread $thread)"
+  echo "  #$id $kind $subject (thread $thread)"
   [[ $stored == change\ * ]] && echo "    reviews and comments already reported: $seen_count"
   echo "    stored: ${stored:0:160}"
   echo "    live:   ${live:0:160}"
