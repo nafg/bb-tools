@@ -372,17 +372,25 @@ function SpeakingBanner() {
     </button>
   );
   return (
-    <div className="flex w-full min-w-0 items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
-      <AudioLines className="h-3.5 w-3.5 shrink-0" />
-      <span className="min-w-0 truncate">
+    <div className="flex w-full min-w-0 items-start gap-2 px-2 py-1 text-xs text-muted-foreground">
+      <AudioLines className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      {/* Wraps rather than truncating: a link cut short shows nothing of the name. */}
+      <span className="min-w-0 flex-1 break-words">
         {speaking === view.scope.threadId ? (
           "This thread is speaking"
         ) : (
           <>
             Speaking:{" "}
-            <button type="button" className="underline" onClick={() => navigate.toThread(speaking)}>
+            <a
+              href="#"
+              className="underline"
+              onClick={(event) => {
+                event.preventDefault();
+                navigate.toThread(speaking);
+              }}
+            >
               {state.speakingThreadDisplayName ?? speaking}
-            </button>
+            </a>
           </>
         )}
         {paused && " (paused)"}
