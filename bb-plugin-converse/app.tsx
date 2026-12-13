@@ -577,6 +577,9 @@ function TtsProviderCard({
   const [apiKey, setApiKey] = useState("");
   const [newVoice, setNewVoice] = useState("");
   const [open, setOpen] = useState(active);
+  // The settings arrive after the cards mount, and only then is the active
+  // provider known: its card opens then, and a card no longer active closes.
+  useEffect(() => setOpen(active), [active]);
 
   const browserVoices = () =>
     speechSynthesis.getVoices().map((voice) => ({ id: voice.voiceURI || voice.name, label: voice.name }));
@@ -1248,11 +1251,7 @@ function VoiceCheckSection() {
       {!setAside ? null : setAside.length === 0 ? (
         <p className="text-muted-foreground">Nothing set aside in the last week.</p>
       ) : (
-        <div className="space-y-2">
-          {setAside.map((u) => (
-            <UtteranceCard key={u.id} u={u} />
-          ))}
-        </div>
+        <UtteranceList utterances={setAside} />
       )}
     </div>
   );
@@ -1300,11 +1299,25 @@ function RecentUtterancesSection() {
   if (error) return <p className="text-xs text-destructive">{error}</p>;
   if (!utterances) return <div className="text-xs text-muted-foreground">Loading…</div>;
   if (utterances.length === 0) return <div className="text-xs text-muted-foreground">Nothing uploaded in the last week.</div>;
+  return <UtteranceList utterances={utterances} />;
+}
+
+// The latest few recordings, and the rest on request: a week of them runs to
+// hundreds of cards, each with its audio and figures.
+function UtteranceList({ utterances }: { utterances: RecentUtterance[] }) {
+  const Shown = 3;
+  const [all, setAll] = useState(false);
+  const shown = all ? utterances : utterances.slice(0, Shown);
   return (
     <div className="space-y-2">
-      {utterances.map((u) => (
+      {shown.map((u) => (
         <UtteranceCard key={u.id} u={u} />
       ))}
+      {utterances.length > Shown && (
+        <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setAll(!all)}>
+          {all ? "Show only the latest" : `Show all ${utterances.length}`}
+        </button>
+      )}
     </div>
   );
 }

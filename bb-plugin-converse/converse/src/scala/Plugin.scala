@@ -207,15 +207,17 @@ private val ManagedServices =
 private def ttsConfigKey(provider: String): String = s"tts.config.$provider"
 
 /** Every speech synthesis provider, as the settings name them. */
-private val TtsProviders = js.Array(
-  "browser",
-  "pocket-tts",
-  QwenTtsProvider,
-  ChatterboxNanoProvider,
-  GoogleCloudTts.Provider,
-  "kokoro",
-  "openai-compatible"
+/** The speech providers, by settings name, with the names the settings show. */
+private val TtsProviderLabels = Vector(
+  "browser"               -> "Browser speech",
+  "pocket-tts"            -> "Pocket TTS (local)",
+  QwenTtsProvider         -> "Qwen3-TTS (local, GPU)",
+  ChatterboxNanoProvider  -> "Chatterbox Nano (local, GPU)",
+  GoogleCloudTts.Provider -> "Google Cloud Text-to-Speech",
+  "kokoro"                -> "Kokoro",
+  "openai-compatible"     -> "OpenAI-compatible endpoint"
 )
+private val TtsProviders = js.Array(TtsProviderLabels.map(_._1)*)
 
 /** Where the characters sent to Google this month are kept, as
   * `{"month": "2026-10", "characters": 12345}`.
@@ -659,94 +661,116 @@ def plugin(bb: BbApi): Unit =
   def utteranceAudio(id: String): Option[(String, js.Dynamic)] =
     db.prepare("SELECT mime_type, audio FROM utterances WHERE id = ?").get(id).toOption.map(row => (str(row.mime_type), row.audio))
 
+  // bb lists these in this order, without groups, so each label names its
+  // group and the explanation goes in the description.
   val settings = bb.settings.define(
     js.Dynamic.literal(
-      "ttsProvider" -> js.Dynamic.literal(
-        "type"    -> "select",
-        "label"   -> "TEXT-TO-SPEECH PROVIDER",
-        "options" -> TtsProviders,
-        "default" -> "browser"
-      ),
-      "googleCloudProject" -> js.Dynamic.literal(
-        "type"  -> "string",
-        "label" -> ("GOOGLE CLOUD TTS: project whose quota and billing the calls use (empty: the one gcloud recorded " +
-          "with its application default credentials)"),
-        "default" -> ""
-      ),
-      "googleTtsApiKey" -> js.Dynamic.literal(
-        "type"   -> "string",
-        "label"  -> "GOOGLE CLOUD TTS: API key restricted to the Text-to-Speech API (empty: use gcloud's credentials)",
-        "secret" -> true
-      ),
-      "callAudioOutput" -> js.Dynamic.literal(
-        "type"  -> "select",
-        "label" -> ("ANDROID: how replies reach the headset. direct: a media stream into an audio element, whose " +
-          "pitch can drift; webrtc: through a WebRTC connection, which holds pitch but has played nothing until the " +
-          "browser was restarted. Takes effect when the app is next started."),
-        "options" -> js.Array("direct", "webrtc"),
-        "default" -> "direct"
-      ),
       "sttProvider" -> js.Dynamic.literal(
         "type"    -> "select",
-        "label"   -> "SPEECH-TO-TEXT PROVIDER",
-        "options" -> js.Array("bb", "groq", "openai-compatible", "parakeet"),
+        "label"   -> "Speech-to-text provider",
+        "description" -> "What turns your recordings into text.",
+        "options" -> js.Array("bb", "parakeet", "groq", "openai-compatible"),
+        "experimental_optionLabels" -> js.Dynamic.literal(
+          "bb"                -> "bb's voice transcription",
+          "parakeet"          -> "Parakeet (local)",
+          "groq"              -> "Groq",
+          "openai-compatible" -> "OpenAI-compatible endpoint"
+        ),
         "default" -> "bb"
+      ),
+      "sttLanguage" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Speech-to-text language",
+        "description" -> "An ISO code such as en; empty to detect it.",
+        "default"     -> "en"
       ),
       "groqApiKey" -> js.Dynamic.literal(
         "type"   -> "string",
-        "label"  -> "GROQ: API key",
+        "label"  -> "Groq API key",
         "secret" -> true
       ),
       "groqModel" -> js.Dynamic.literal(
         "type"    -> "string",
-        "label"   -> "GROQ: transcription model",
+        "label"   -> "Groq transcription model",
         "default" -> "whisper-large-v3-turbo"
       ),
       "sttCustomUrl" -> js.Dynamic.literal(
-        "type"    -> "string",
-        "label"   -> "CUSTOM STT: OpenAI-compatible transcription endpoint (also covers whisper.cpp, Speaches)",
-        "default" -> ""
+        "type"        -> "string",
+        "label"       -> "OpenAI-compatible transcription endpoint",
+        "description" -> "Also whisper.cpp or Speaches.",
+        "default"     -> ""
       ),
       "sttCustomModel" -> js.Dynamic.literal(
         "type"    -> "string",
-        "label"   -> "CUSTOM STT: model",
+        "label"   -> "OpenAI-compatible transcription model",
         "default" -> ""
       ),
       "sttCustomApiKey" -> js.Dynamic.literal(
-        "type"   -> "string",
-        "label"  -> "CUSTOM STT: API key (Bearer; empty for local services)",
-        "secret" -> true
-      ),
-      "sttLanguage" -> js.Dynamic.literal(
-        "type"    -> "string",
-        "label"   -> "STT: language hint (ISO code like en; empty = auto-detect)",
-        "default" -> "en"
+        "type"        -> "string",
+        "label"       -> "OpenAI-compatible transcription API key",
+        "description" -> "Sent as a bearer token; empty for a local service.",
+        "secret"      -> true
       ),
       "speechProbabilityThreshold" -> js.Dynamic.literal(
-        "type"    -> "string",
-        "label"   -> "MIC: minimum speech probability (0–1; raise if noise triggers it)",
-        "default" -> "0.3"
+        "type"        -> "string",
+        "label"       -> "Microphone: speech probability",
+        "description" -> "From 0 to 1, how sure the detector must be that a sound is speech. Raise it if noise starts recordings.",
+        "default"     -> "0.3"
       ),
       "endOfSpeechSilenceMs" -> js.Dynamic.literal(
-        "type"    -> "string",
-        "label"   -> "MIC: silence before submitting an utterance (milliseconds)",
-        "default" -> "3000"
-      ),
-      "continuationWaitMs" -> js.Dynamic.literal(
-        "type"    -> "string",
-        "label"   -> "AGENT: maximum time to wait for continued speech (milliseconds)",
-        "default" -> "8000"
+        "type"        -> "string",
+        "label"       -> "Microphone: silence that ends an utterance",
+        "description" -> "Milliseconds of quiet before what you said is sent.",
+        "default"     -> "3000"
       ),
       "speakerCheck" -> js.Dynamic.literal(
-        "type"    -> "boolean",
-        "label"   -> "VOICE CHECK: set aside speech that is not in your voice, and cut other voices out of yours",
-        "default" -> true
+        "type"        -> "boolean",
+        "label"       -> "Voice check",
+        "description" -> "Set aside speech that is not in your voice, and cut other voices out of yours.",
+        "default"     -> true
       ),
       "speakerMatchThreshold" -> js.Dynamic.literal(
         "type"  -> "string",
-        "label" -> ("VOICE CHECK: how closely speech must match your voice to count as yours (0–1; lower it if your " +
-          "own speech is set aside, raise it if other voices get through)"),
+        "label" -> "Voice check: match needed",
+        "description" -> ("From 0 to 1, how closely speech must match your voice to count as yours. Lower it if your " +
+          "own speech is set aside; raise it if other voices get through."),
         "default" -> "0.3"
+      ),
+      "continuationWaitMs" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Agent: wait for more speech",
+        "description" -> "The longest, in milliseconds, an agent waits to hear whether you go on.",
+        "default"     -> "8000"
+      ),
+      "ttsProvider" -> js.Dynamic.literal(
+        "type"        -> "select",
+        "label"       -> "Text-to-speech provider",
+        "description" -> "What reads replies aloud. Each provider's voices and speed are set on its card below.",
+        "options"     -> TtsProviders,
+        "experimental_optionLabels" -> js.Dynamic.literal(TtsProviderLabels.map((id, label) => id -> (label: js.Any))*),
+        "default"     -> "browser"
+      ),
+      "googleCloudProject" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Google Cloud TTS project",
+        "description" -> "The project whose quota and billing the calls use; empty for the one gcloud recorded.",
+        "default"     -> ""
+      ),
+      "googleTtsApiKey" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Google Cloud TTS API key",
+        "description" -> "One restricted to the Text-to-Speech API; empty to use gcloud's credentials.",
+        "secret"      -> true
+      ),
+      "callAudioOutput" -> js.Dynamic.literal(
+        "type"  -> "select",
+        "label" -> "Android: how replies reach the headset",
+        "description" -> ("Direct: a media stream into an audio element, whose pitch can drift. WebRTC: through a " +
+          "WebRTC connection, which holds pitch but has played nothing until the browser was restarted. Takes effect " +
+          "when the app is next started."),
+        "options" -> js.Array("direct", "webrtc"),
+        "experimental_optionLabels" -> js.Dynamic.literal("direct" -> "Direct", "webrtc" -> "WebRTC"),
+        "default" -> "direct"
       )
     )
   )
