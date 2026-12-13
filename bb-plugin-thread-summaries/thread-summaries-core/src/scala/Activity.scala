@@ -8,6 +8,8 @@ enum Sender:
   case Thread(id: String)
   /** bb itself: a child's outcome, an automation, a subscription, a nudge. `label` says which, as bb tags it. */
   case Bb(label: String)
+  /** A plugin, which bb names: an email arriving, an automatic review, or something the user did through it. */
+  case Plugin(id: String)
 
 /** One thing an agent did, as much of it as a summary needs. */
 enum Work:
@@ -51,6 +53,7 @@ object Activity:
         case Sender.User       => UserLabel
         case Sender.Thread(id) => s"MESSAGE FROM THREAD $id"
         case Sender.Bb(label)  => s"BB ($label)"
+        case Sender.Plugin(id) => s"MESSAGE FROM PLUGIN $id"
       s"$who:\n${clip(text, 5000)}"
     case Done(_, _, work, nested) =>
       val text = work match

@@ -99,6 +99,7 @@ final class Reader(bb: BbApi, store: Store)(using ExecutionContext):
     val from =
       Option(str(data.senderThreadId)).filter(_.nonEmpty).map(Sender.Thread(_))
         .orElse(Option.when(str(data.initiator) == "system")(Sender.Bb(Option(str(data.systemMessageKind)).filter(_.nonEmpty).getOrElse("system"))))
+        .orElse(Option(str(data.originPluginId)).filter(_.nonEmpty).map(Sender.Plugin(_)))
         .orElse(Option.when(text.startsWith("[bb "))(Sender.Bb(text.drop(4).takeWhile(c => c != ' ' && c != ']'))))
         // The first message of a spawned thread is stamped as the user's; it is the parent's, or the workflow owner's.
         .orElse(Option.when(spawned)(info.contextThreadId.map(Sender.Thread(_))).flatten)

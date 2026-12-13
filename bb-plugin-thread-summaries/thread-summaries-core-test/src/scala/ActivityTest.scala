@@ -5,6 +5,7 @@ class ActivityTest extends munit.FunSuite:
     def rendered(from: Sender) = Activity.render(Activity.Message(1, 0, from, "Fix it"))
     assertEquals(Activity.userText(rendered(Sender.User)), Some("Fix it"))
     assertEquals(Activity.userText(rendered(Sender.Thread("thr_2"))), None)
+    assertEquals(Activity.userText(rendered(Sender.Plugin("agentmail"))), None)
 
   test("who wrote a message is named"):
     assert(Activity.render(Activity.Message(1, 0, Sender.User, "fix it")).startsWith("USER:\nfix it"))
