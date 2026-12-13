@@ -196,6 +196,8 @@ projects:
         extends:
         - template-common
         - template-js
+    dependencies:
+    - com.lihaoyi::upickle:4.4.3
     folder: ./bb-plugin-subscriptions/source
   subscriptions-source-rpc:
     dependsOn:
