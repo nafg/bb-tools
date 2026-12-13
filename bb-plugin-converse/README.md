@@ -8,8 +8,8 @@ transcription, sends the text into the thread (steering the agent if it is
 mid-turn), and speaks each of the agent's messages as it finishes one. Speaking
 over the reply (barge-in) pauses playback at once.
 
-While a session is on, the footer mic is colored by what it is doing (red
-while you are recorded, gray while paused), and the message box speech goes to
+While a session is on, the footer mic is colored by what it is doing (green
+while it listens, red while you are recorded, gray while paused), and the message box speech goes to
 has a thin line above it showing how strongly the microphone hears speech,
 red from where it counts as speech, with a **Stop voice** button that ends the
 session without opening the sidebar. A session that ends on its own (the

@@ -404,7 +404,8 @@ function VoiceSessionLine() {
 }
 
 // The sidebar footer's voice button: a crossed-out mic while off; while on, a
-// mic in the color of what the session is doing.
+// mic that is green while it listens, red while it records the user, and gray
+// while starting or paused. (The theme's primary color can itself be gray.)
 function VoiceToggleIcon({ className }: { className?: string }) {
   const ctl = getController();
   const state = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot);
@@ -412,7 +413,7 @@ function VoiceToggleIcon({ className }: { className?: string }) {
   const color =
     state.phase === "recording" ? "var(--destructive)"
     : state.phase === "paused" || state.phase === "starting" ? "var(--muted-foreground)"
-    : "var(--primary)";
+    : "var(--success, #22c55e)";
   return <Mic className={className} style={{ color }} />;
 }
 
