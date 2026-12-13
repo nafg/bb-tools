@@ -111,12 +111,20 @@ forge_live() { # kind url
   esac
 }
 
-# Thread subjects are stored as the thread's id.
-thread_live() {
-  bb thread show "$1" --json 2>/dev/null | jq -r '
+# Thread subjects are stored as the thread's id. When the thread's turns are watched, the stored state also has where
+# in the thread's log the last turn reported ended.
+thread_live() { # id stored-state
+  local life
+  life=$(bb thread show "$1" --json 2>/dev/null | jq -r '
     (.thread // .) as $t
     | if $t.deletedAt != null then "thread Deleted" elif $t.archivedAt != null then "thread Archived"
-      elif $t.id != null then "thread Open" else "Unknown:thread" end' || echo "Unknown:thread"
+      elif $t.id != null then "thread Open" else "Unknown:thread" end') || life="Unknown:thread"
+  if [[ $2 == *" turn-end "* ]]; then
+    echo "$life turn-end $(bb thread log "$1" --all --json 2>/dev/null |
+      jq -r '[.[] | select(.type == "turn/completed").seq] | max // 0')"
+  else
+    echo "$life"
+  fi
 }
 
 # Local branches are stored as /path/to/repo#branch.
@@ -150,7 +158,7 @@ while IFS=$'\t' read -r id thread kind subject stored check_error; do
   [[ -z ${id:-} ]] && continue
   case $kind in
     maven_central.*) live=$(maven_live "$subject" 2>&1) ;;
-    bb.thread) live=$(thread_live "$subject" 2>&1) ;;
+    bb.thread) live=$(thread_live "$subject" "$stored" 2>&1) ;;
     git.branch) live=$(local_live "$subject" 2>&1) ;;
     *) live=$(forge_live "$kind" "$subject" 2>&1) ;;
   esac
@@ -174,6 +182,8 @@ while IFS=$'\t' read -r id thread kind subject stored check_error; do
       echo "    differs only because CI is running on a newer commit; nothing to deliver yet"
     elif [[ $s_kind == tags ]] && [[ -z $(comm -13 <(tr ' ' '\n' <<<"${stored#tags}" | sort) <(tr ' ' '\n' <<<"${live#tags}" | sort) | grep .) ]]; then
       echo "    differs only by tags that were deleted or pushed out of the newest 100; nothing to deliver"
+    elif [[ $s_kind == thread && $stored == *" turn-end "* && $l_life == "$s_life" ]]; then
+      echo "    a turn ended or is under way since the last check; one that ended is told at the next check"
     else
       echo "    DIFFERS. Expected to be delivered within a minute; rerun in two minutes to confirm."
     fi

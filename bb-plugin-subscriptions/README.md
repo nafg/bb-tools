@@ -23,7 +23,7 @@ A subscription is to **event types** of one **subject**, optionally narrowed by 
 
 | Source plugin | Kinds of subject |
 |---|---|
-| this plugin | `bb.thread`: another bb thread, by its id |
+| this plugin | `bb.thread`: a bb thread, by its id |
 | `subscriptions-github` | `github.pull_request`, `github.branch`, `github.repository` |
 | `subscriptions-gitlab` | `gitlab.merge_request`, `gitlab.branch`, `gitlab.repository` |
 | `subscriptions-maven-central` | `maven_central.artifact` (`group:artifact`), `maven_central.version` (`group:artifact:version`) |

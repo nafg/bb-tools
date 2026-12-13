@@ -4,10 +4,12 @@ import subscriptionsource.*
 
 /** The event types of bb threads, which this plugin checks itself. */
 object ThreadTypes:
-  val thread   = "bb.thread"
-  val ended    = "bb.thread.ended"
-  val archived = "bb.thread.ended.archived"
-  val deleted  = "bb.thread.ended.deleted"
+  val thread    = "bb.thread"
+  val ended     = "bb.thread.ended"
+  val archived  = "bb.thread.ended.archived"
+  val deleted   = "bb.thread.ended.deleted"
+  val turn      = "bb.thread.turn"
+  val turnEnded = "bb.thread.turn.ended"
 
   val root: EventType = EventType(
     "bb",
@@ -15,7 +17,7 @@ object ThreadTypes:
     children = List(
       EventType(
         thread,
-        "it is archived or deleted",
+        "it finishes a turn, or is archived or deleted",
         subject = Some(SubjectKind("the thread's id (thr_…)", endsWhen = Some("it is archived or deleted"))),
         attributes = List(Attribute("title", "the thread's title")),
         children = List(
@@ -23,6 +25,24 @@ object ThreadTypes:
             ended,
             "it is archived or deleted, with its last reply",
             children = List(EventType(archived, "it is archived"), EventType(deleted, "it is deleted"))
+          ),
+          EventType(
+            turn,
+            "it finishes a turn",
+            children = List(
+              EventType(
+                turnEnded,
+                "it finishes a turn, with when the turn started and ended and the files in its folder modified meanwhile",
+                attributes = List(
+                  Attribute(
+                    "files",
+                    "the files and folders in the thread's folder, other than what git ignores, that changed between " +
+                      "the turn's start and end, by whoever changed them; a folder ends in /, and is listed when " +
+                      "something in it was added or removed"
+                  )
+                )
+              )
+            )
           )
         )
       )
@@ -41,30 +61,91 @@ object ThreadSubject:
 enum ThreadLife:
   case Open, Archived, Deleted
 
-object ThreadWatch:
-  def encode(life: ThreadLife): String = s"thread $life"
+/** What is remembered of a watched thread: whether it was open, and, while its turns are watched, where in its log the
+  * last turn already reported ended (0 when none had).
+  */
+final case class ThreadState(life: ThreadLife, lastTurnEnd: Option[Long])
 
-  def decode(s: String): Either[String, ThreadLife] = s.split(' ').toList match
-    case "thread" :: life :: Nil => scala.util.Try(ThreadLife.valueOf(life)).toEither.left.map(_.getMessage)
-    case _                       => Left(s"unreadable stored state: $s")
+/** A thread's turns, as its log records them. */
+object Turns:
+  /** A turn starting or ending: where it is in the thread's log, and when, in epoch milliseconds. */
+  final case class Boundary(seq: Long, at: Long, ended: Boolean)
+
+  /** A turn that has ended: when it started and ended, in epoch milliseconds, and where in the log it ended. */
+  final case class Turn(startedAt: Long, endedAt: Long, endSeq: Long)
+
+  /** The turns that both start and end among `boundaries`, which are in the log's order. */
+  def finished(boundaries: Seq[Boundary]): List[Turn] =
+    boundaries
+      .foldLeft((Option.empty[Boundary], List.empty[Turn])) {
+        case ((_, turns), start) if !start.ended => (Some(start), turns)
+        case ((Some(start), turns), end)         => (None, Turn(start.at, end.at, end.seq) :: turns)
+        case ((None, turns), _)                  => (None, turns)
+      }
+      ._2
+      .reverse
+
+object ThreadWatch:
+  private val MaxFilesListed = 100
+
+  def encode(state: ThreadState): String = s"thread ${state.life}" + state.lastTurnEnd.fold("")(seq => s" turn-end $seq")
+
+  def decode(s: String): Either[String, ThreadState] =
+    val unreadable = Left(s"unreadable stored state: $s")
+    s.split(' ').toList match
+      case "thread" :: life :: rest =>
+        val lastTurnEnd = rest match
+          case Nil                      => Right(None)
+          case "turn-end" :: seq :: Nil => seq.toLongOption.fold(unreadable)(seq => Right(Some(seq)))
+          case _                        => unreadable
+        for
+          life        <- scala.util.Try(ThreadLife.valueOf(life)).toEither.left.map(_.getMessage)
+          lastTurnEnd <- lastTurnEnd
+        yield ThreadState(life, lastTurnEnd)
+      case _ => unreadable
+
+  /** The event of thread `threadId`'s turn ending, where `modified` are the paths in `folder` that changed during it,
+    * and `started` and `ended` say when the turn did.
+    */
+  def turnEnded(threadId: String, title: String, folder: String, started: String, ended: String, modified: List[String]): Event =
+    val shown = modified.take(MaxFilesListed).map("\n  " + _).mkString
+    val more  = if modified.size > MaxFilesListed then s"\n  and ${modified.size - MaxFilesListed} more" else ""
+    val files =
+      if modified.isEmpty then s"Nothing in $folder changed during it."
+      else s"Changed in $folder during it:$shown$more"
+    Event(
+      ThreadTypes.turnEnded,
+      s"@thread:$threadId finished a turn that started at $started and ended at $ended. $files",
+      Map("title" -> AttributeValue.One(title), "files" -> AttributeValue.Many(modified))
+    )
 
   /** What happened to thread `threadId` since `previous`, and what to remember. `title` and `lastReply` are the
-    * watched thread's, for the event of its ending. A first check reports nothing.
+    * watched thread's, for the event of its ending. `turnsEnded` are the events of its turns ending since `previous`,
+    * and `lastTurnEnd` where in its log the last of them ended; both are left out while its turns aren't watched. A
+    * first check reports nothing.
     */
-  def check(threadId: String, previous: Option[ThreadLife], now: ThreadLife, title: String, lastReply: Option[String]): CheckResult =
+  def check(
+      threadId: String,
+      previous: Option[ThreadLife],
+      now: ThreadLife,
+      title: String,
+      lastReply: Option[String],
+      turnsEnded: List[Event] = Nil,
+      lastTurnEnd: Option[Long] = None
+  ): CheckResult =
     val ending = (previous, now) match
       case (Some(ThreadLife.Open), ThreadLife.Archived) => Some((ThreadTypes.archived, "was archived"))
       case (Some(ThreadLife.Open), ThreadLife.Deleted)  => Some((ThreadTypes.deleted, "was deleted"))
       case _                                            => None
-    val events = ending.toList.map { (eventType, how) =>
+    val endingEvents = ending.toList.map { (eventType, how) =>
       val quote = lastReply.map(Text.excerpt).filter(_.nonEmpty).fold("")(r => "\nIts last reply:\n" + Text.quoted(r))
       Event(eventType, s"Thread \"$title\" (@thread:$threadId) $how.$quote", Map("title" -> AttributeValue.One(title)))
     }
     CheckResult(
-      state = encode(now),
+      state = encode(ThreadState(now, lastTurnEnd)),
       label = s"@thread:$threadId",
       summary = now.toString.toLowerCase,
       link = s"@thread:$threadId",
-      events = events,
+      events = turnsEnded ++ endingEvents,
       finished = now != ThreadLife.Open
     )

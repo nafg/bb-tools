@@ -173,6 +173,10 @@ trait BbThreadsArea extends js.Object:
 @js.native
 trait BbEnvironmentsArea extends js.Object:
   def get(args: js.Any): js.Promise[js.Dynamic] = js.native
+  /** args: { environmentId, includeFiles, includeDirectories, folders?, limit? }, all strings; resolves
+    * { paths: [{ path, kind: "file" | "directory" }], truncated }, leaving out what git ignores.
+    */
+  def paths(args: js.Any): js.Promise[js.Dynamic] = js.native
 
 @js.native
 trait BbFilesArea extends js.Object:

@@ -50,8 +50,57 @@ final class ThreadSource(bb: BbApi) extends Source:
             else
               bb.sdk.threads.output(js.Dynamic.literal("threadId" -> request.subject)).toFuture
                 .map(o => present(o.output).map(_.asInstanceOf[String]))
-          reply.map(ThreadWatch.check(request.subject, previous, life, title, _))
+          val turns =
+            if !Selection(request.types).overlaps(ThreadTypes.turnEnded) then Future.successful((Nil, None))
+            else
+              previous.flatMap(_.lastTurnEnd) match
+                case None => lastTurnEnd(request.subject).map(seq => (Nil, Some(seq)))
+                // Once the thread has ended, its folder may be gone.
+                case Some(seq) if life != ThreadLife.Open => Future.successful((Nil, Some(seq)))
+                case Some(seq) =>
+                  val environmentId = present(t.environmentId).map(_.asInstanceOf[String])
+                  turnsEndedAfter(request.subject, title, environmentId, seq)
+          for
+            reply                     <- reply
+            (turnsEnded, lastTurnEnd) <- turns
+          yield ThreadWatch.check(request.subject, previous.map(_.life), life, title, reply, turnsEnded, lastTurnEnd)
         }
+
+  private def turnBoundaries(query: js.Dynamic): Future[Seq[Turns.Boundary]] =
+    bb.sdk.threads.events.list(query).toFuture.map(_.toSeq.flatMap { row =>
+      for
+        seq <- Dyn.number(row.seq)
+        at  <- Dyn.number(row.createdAt)
+      yield Turns.Boundary(seq.toLong, at.toLong, ended = Dyn.str(row.`type`) == "turn/completed")
+    })
+
+  /** Where in the thread's log its last turn ended; 0 when none has. */
+  private def lastTurnEnd(threadId: String): Future[Long] =
+    val query = js.Dynamic.literal("threadId" -> threadId, "types" -> js.Array("turn/completed"), "order" -> "desc", "limit" -> "1")
+    turnBoundaries(query).map(_.headOption.fold(0L)(_.seq))
+
+  /** The events of the thread's turns that ended after `seq` in its log, and where the last of them ended. */
+  private def turnsEndedAfter(
+      threadId: String,
+      title: String,
+      environmentId: Option[String],
+      seq: Long
+  ): Future[(List[Event], Option[Long])] =
+    val query = js.Dynamic.literal("threadId" -> threadId, "types" -> js.Array("turn/started", "turn/completed"), "afterSeq" -> seq.toString)
+    turnBoundaries(query).map(Turns.finished).flatMap {
+      case Nil => Future.successful((Nil, Some(seq)))
+      case turns =>
+        for
+          folder  <- EnvironmentFolder.of(bb, environmentId)
+          changes <- folder.lastChanges()
+        yield
+          def time(at: Long) = new js.Date(at.toDouble).toISOString()
+          val events = turns.map { turn =>
+            val modified = changes.collect { case (path, at) if at >= turn.startedAt && at <= turn.endedAt => path }
+            ThreadWatch.turnEnded(threadId, title, folder.path, time(turn.startedAt), time(turn.endedAt), modified.toList)
+          }
+          (events, Some(turns.last.endSeq))
+    }
 
 object ThreadSource:
   /** The source id stored for thread subscriptions: this plugin's own. */
@@ -273,8 +322,10 @@ final class Actions(bb: BbApi, store: Store, sources: Sources):
   def add(threadId: String, selection: Selection, subject: String, prompt: Option[String]): Future[Either[String, String]] =
     target(selection, subject).flatMap {
       case Left(e) => Future.successful(Left(e))
-      case Right(t) if t.kind.name == ThreadTypes.thread && t.subject == threadId =>
-        Future.successful(Left("A thread can't subscribe to itself."))
+      case Right(t)
+          if t.kind.name == ThreadTypes.thread && t.subject == threadId &&
+            t.selection.types.forall(EventType.covers(ThreadTypes.ended, _)) =>
+        Future.successful(Left("A thread can't wait for its own ending."))
       case Right(t) =>
         store.find(threadId, t.kind.name, t.subject, t.selection) match
           case Some(existing) =>
@@ -328,8 +379,8 @@ private val SubjectKinds =
     "maven_central.artifact (group:artifact): published, a new version. " +
     "maven_central.version (group:artifact:version; ends when it can be resolved): resolvable. " +
     "git.branch (a local branch, /absolute/path/to/repo#branch): moved (forward or rewritten). " +
-    "bb.thread (another thread's id, thr_…; ends when it is archived or deleted): ended (archived or deleted), with " +
-    "its last reply."
+    "bb.thread (a thread's id, thr_…; ends when it is archived or deleted): ended (archived or deleted), with its " +
+    "last reply; turn.ended, with the files in its folder that changed during the turn."
 
 private val FiltersHelp =
   "A filter is one of {\"exists\": [attribute, …]} (each attribute named has a value; an empty list has none), " +

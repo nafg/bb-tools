@@ -9,7 +9,6 @@ class SubscriptionsCoreTest extends munit.FunSuite:
     assertEquals(ThreadSubject.resolve("thr_abc123"), Resolution.Resolved("thr_abc123", "@thread:thr_abc123"))
     assertEquals(ThreadSubject.resolve(" @thread:thr_abc123 "), Resolution.Resolved("thr_abc123", "@thread:thr_abc123"))
     assert(ThreadSubject.resolve("bb:thread/thr_abc123/archived").isInstanceOf[Resolution.Invalid])
-    assertEquals(ThreadWatch.decode(ThreadWatch.encode(ThreadLife.Open)), Right(ThreadLife.Open))
     assertEquals(ThreadWatch.check("thr_x1", None, ThreadLife.Open, "T", None).events, Nil)
     assertEquals(ThreadWatch.check("thr_x1", Some(ThreadLife.Open), ThreadLife.Open, "T", None).events, Nil)
     val archived = ThreadWatch.check("thr_x1", Some(ThreadLife.Open), ThreadLife.Archived, "Port to Slick 4", Some("Done; MR !44 merged."))
@@ -27,6 +26,27 @@ class SubscriptionsCoreTest extends munit.FunSuite:
     assertEquals(ThreadWatch.check("thr_x1", Some(ThreadLife.Open), ThreadLife.Deleted, "T", None).events.map(_.eventType), List(ThreadTypes.deleted))
     assertEquals(ThreadTypes.root.misnamed, Nil)
     assert(threads.validate(Selection(List(ThreadTypes.ended))).isRight)
+
+  test("what is stored for a thread reads back, and a state stored before turns were watched reads as not watching them"):
+    for state <- List(ThreadState(ThreadLife.Open, None), ThreadState(ThreadLife.Archived, Some(42))) do
+      assertEquals(ThreadWatch.decode(ThreadWatch.encode(state)), Right(state))
+    assertEquals(ThreadWatch.decode("thread Open"), Right(ThreadState(ThreadLife.Open, None)))
+
+  test("a turn is the time from its start to its end; a start with no end yet is no turn"):
+    import Turns.{Boundary, Turn, finished}
+    def start(seq: Long) = Boundary(seq, at = seq * 10, ended = false)
+    def end(seq: Long)   = Boundary(seq, at = seq * 10, ended = true)
+    assertEquals(finished(List(start(1), end(2), start(3), end(4))), List(Turn(10, 20, 2), Turn(30, 40, 4)))
+    assertEquals(finished(List(start(1), end(2), start(3))), List(Turn(10, 20, 2)))
+    // A turn whose end never got recorded is followed by the next one's start.
+    assertEquals(finished(List(start(1), start(3), end(4))), List(Turn(30, 40, 4)))
+
+  test("a turn that changed no files doesn't pass a filter that its files exist"):
+    val changedFiles = Selection(List(ThreadTypes.turnEnded), Map(ThreadTypes.turnEnded -> Filter.Exists(List("files"))))
+    def turn(files: List[String]) = ThreadWatch.turnEnded("thr_x1", "T", "/repo", "start", "end", files)
+    assert(changedFiles.delivers(turn(List("src/A.scala"))))
+    assert(!changedFiles.delivers(turn(Nil)))
+    assert(threads.validate(changedFiles).isRight)
 
   private val result = CheckResult("state", "o/r#1", "merged", "https://forge/o/r/pull/1", Nil, finished = false)
   private def item(text: String) = Event("forge.request.comment", text, heading = Some("New on o/r#1:"))
@@ -76,7 +96,7 @@ class SubscriptionsCoreTest extends munit.FunSuite:
       Describe.eventTypes(List(ThreadTypes.root)).linesIterator.take(4).toList,
       List(
         "bb: bb itself",
-        "  bb.thread: it is archived or deleted",
+        "  bb.thread: it finishes a turn, or is archived or deleted",
         "    Subject: the thread's id (thr_…). Ends when it is archived or deleted.",
         "    Attributes: title (the thread's title)."
       )

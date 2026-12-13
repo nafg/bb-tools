@@ -1,6 +1,6 @@
 ---
 name: subscriptions
-description: Wait for a GitHub or GitLab pull/merge request to merge, close or finish CI, for new commits on a branch, for a new tag, for a version to become resolvable on Maven Central, or for another bb thread to be archived, without polling. Use whenever a thread needs to know when one of those happens.
+description: Wait for a GitHub or GitLab pull/merge request to merge, close or finish CI, for new commits on a branch, for a new tag, for a version to become resolvable on Maven Central, for another bb thread to be archived, or for a bb thread to finish a turn, without polling. Use whenever a thread needs to know when one of those happens.
 ---
 
 # Subscriptions
@@ -22,16 +22,22 @@ written as that kind writes it:
 | `maven_central.artifact` | `group:artifact`, or its page on central.sonatype.com, repo1.maven.org or mvnrepository.com | `published`: Maven Central lists a new version | never |
 | `maven_central.version` | `group:artifact:version`, or its page | `resolvable` | when it can be resolved |
 | `git.branch` | a local branch, `/absolute/path/to/repo#branch` | `moved` (`forward`, `rewritten`) | never |
-| `bb.thread` | another thread's id, `thr_…` | `ended` (`archived`, `deleted`), with its title and last reply | when archived or deleted |
+| `bb.thread` | a thread's id, `thr_…` | `ended` (`archived`, `deleted`), with its title and last reply; `turn.ended`, with when the turn started and ended and the files in the thread's folder that changed meanwhile | when archived or deleted |
 
 For example: everything about a pull request is types `["github.pull_request"]` with its URL; only its merging and
 failing CI is `["github.pull_request.merged", "github.pull_request.ci.failed"]`; waiting for another thread to finish is
-`["bb.thread.ended"]` with its id. `subscriptions_types` lists every installed type, with the attributes each type's
+`["bb.thread.ended"]` with its id; hearing each time a thread finishes a turn that changed files is
+`["bb.thread.turn.ended"]` with its id and the filter `{"bb.thread.turn.ended": {"exists": ["files"]}}`.
+`subscriptions_types` lists every installed type, with the attributes each type's
 events carry.
 
 When a source can't tell which narrower type an event is, the event has the broader type: a GitHub review with a
 verdict bb doesn't know is a `review`, and a local branch move git can't describe is a `moved`. A subscription to only
 narrower types, such as `review.approved`, doesn't hear of it.
+
+A thread can subscribe to its own turns, but not to its own ending. Every turn ends, including the one a message
+starts, so a thread subscribed to its own turns needs a filter that the turns it takes in answer will fail, such as
+`exists` on `files` when it answers by changing files only where needed. Otherwise it never stops.
 
 To wait on work another thread is doing, subscribe to that thread, or, if the wait is for one piece of its work,
 to a sub-thread doing that piece. Combined with parking the waiting thread in the sidebar, the message brings it
@@ -62,7 +68,8 @@ A filter is one of:
 An attribute with several values passes when one of them does. An event without the attribute fails the test, so
 `not` passes it. A filter can test only the attributes every event of its type carries, such as `author` and `body`
 for reviews and comments, `path` for inline comments, `sha` for CI, `from` and `to` for pushes and moves, `name` for
-tags, `version` for new Maven versions and `title` for threads; `subscriptions_types` lists them.
+tags, `version` for new Maven versions, `title` for threads and `files` for a thread's turns; `subscriptions_types`
+lists them.
 
 ## Tools and commands
 
@@ -112,6 +119,12 @@ ended, comes without the prompt.
   that no longer has its old commit (a reset, rebase or amend) is reported as rewritten.
 - Each new tag. Deleted tags are not reported. Only the newest 100 tags are compared.
 - A thread was archived or deleted: its title and last reply.
+- A thread finished a turn: when the turn started and ended, and the paths, in the folder the thread works in, of what
+  changed between the two. It doesn't say who changed them, so edits the user or another thread made there meanwhile
+  are included. Files git ignores are left out, and so is anything outside that folder. A path ending in `/` is a
+  folder that something was added to or removed from: that is the only sign of a deleted file, but it can also be a
+  build writing ignored files. A file changed during the turn and again before the check is missing from the list,
+  since only its last change can be seen. Each turn is told on its own, even while the next is under way.
 - Checking failed twice in a row (a failed check is retried once, a few seconds later), with the error, and later
   that checking works again. A failed check is never treated as "nothing changed".
 
@@ -123,6 +136,7 @@ told that checking failed.
 ## Limits
 
 - Checks run every minute, so a message can arrive up to about a minute after the event.
+- A thread's turns can be watched only if its folder is on the machine running bb.
 - Archiving or deleting a thread ends its subscriptions. Unarchiving doesn't restore them; subscribe again.
 - It reads through the `gh` and `glab` logins of the user running bb, so it sees what they can see.
 - Reviews and comments are read when the PR or MR's updated time changes, and every 15 minutes regardless, so one
