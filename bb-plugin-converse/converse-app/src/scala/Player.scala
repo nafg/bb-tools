@@ -60,6 +60,11 @@ final class Player(
 
   def setTtsMode(mode: String): Unit = ttsMode = mode
 
+  /** How fast the browser's own voices speak, as a multiple of their natural
+    * pace. Server providers' speed comes with their audio.
+    */
+  var browserVoiceSpeed: Double = SpeechSpeed.Natural
+
   // The most words one request to the speech provider may hold, if it has a
   // limit; a longer chunk is sent in pieces.
   private var wordsPerRequest: Option[Int] = None
@@ -279,6 +284,7 @@ final class Player(
             val voices = js.Dynamic.global.speechSynthesis.getVoices().asInstanceOf[js.Array[js.Dynamic]]
             voices.find(v => v.voiceURI.asInstanceOf[String] == voice || v.name.asInstanceOf[String] == voice)
               .foreach(v => utterance.voice = v)
+          utterance.rate = browserVoiceSpeed
           currentSentence = chunk.withoutStressMarks
           utterance.onstart = js.Any.fromFunction1((_: js.Any) => markPlaying(gen))
           utterance.onend = js.Any.fromFunction1((_: js.Any) => { val _ = p.success(()) })
@@ -360,7 +366,10 @@ final class Player(
     fetchTts(text, voice, signal).flatMap { response =>
       val contentType = Option(response.headers.get("content-type").asInstanceOf[String]).getOrElse("")
       if WavTypes.exists(contentType.startsWith) && audioContext != null then
-        Future.successful(ChunkAudio.Streamed(StreamedSpeech(audioContext, output.input, response.body)))
+        val playSpeed = Option(response.headers.get(SpeechSpeed.PlaySpeedHeader).asInstanceOf[String])
+          .flatMap(_.toDoubleOption)
+          .getOrElse(SpeechSpeed.Natural)
+        Future.successful(ChunkAudio.Streamed(StreamedSpeech(audioContext, output.input, response.body, playSpeed)))
       else response.blob().asInstanceOf[js.Promise[js.Dynamic]].toFuture.map(ChunkAudio.Whole(_))
     }
 

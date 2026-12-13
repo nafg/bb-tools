@@ -427,6 +427,7 @@ final class Controller(
     startOptions = opts
     player.setTtsMode(opts.ttsMode.asInstanceOf[js.UndefOr[String]].getOrElse("browser"))
     player.setTtsProvider(opts.ttsProvider.asInstanceOf[js.UndefOr[String]].getOrElse(""))
+    player.browserVoiceSpeed = opts.browserVoiceSpeed.asInstanceOf[js.UndefOr[Double]].getOrElse(SpeechSpeed.Natural)
     val transport = CallTransport.fromSetting(opts.callAudioOutput.asInstanceOf[js.UndefOr[String]].getOrElse(""))
     player.callTransport = transport
     cues.callTransport = transport

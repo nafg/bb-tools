@@ -95,6 +95,64 @@ function useSoundCueSettings() {
   return { state, setState, error, setError };
 }
 
+// Each speech provider's speed, by its settings name, refreshed whenever it
+// changes, from a page or from an agent asked to talk faster or slower.
+function useSpeechSpeeds() {
+  const [speeds, setSpeeds] = useState<Record<string, number> | null>(null);
+  const load = () =>
+    rpcCall("speechSpeeds", {})
+      .then((result) => setSpeeds((result as { speeds: Record<string, number> }).speeds))
+      .catch(() => undefined);
+  useEffect(() => {
+    void load();
+  }, []);
+  useRealtime("converse-speech-speeds", () => void load());
+  return speeds;
+}
+
+// How fast a provider speaks, saved when the thumb is let go.
+function SpeechSpeedControl({ provider }: { provider: string }) {
+  const speeds = useSpeechSpeeds();
+  const stored = speeds?.[provider] ?? 1;
+  const [dragged, setDragged] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const shown = dragged ?? stored;
+  const save = (speed: number) => {
+    setError(null);
+    rpcCall("updateSpeechSpeed", { provider, speed })
+      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setDragged(null));
+  };
+  return (
+    <div className="space-y-1 text-xs">
+      <div className="flex justify-between gap-2">
+        <span>Speed</span>
+        <output className="tabular-nums text-muted-foreground">{shown.toFixed(2)}×</output>
+      </div>
+      <RadixSlider.Root
+        aria-label="Speed"
+        min={0.5}
+        max={2}
+        step={0.05}
+        value={[shown]}
+        disabled={speeds === null}
+        onValueChange={([value]) => setDragged(value)}
+        onValueCommit={([value]) => save(value)}
+        className="relative flex w-full touch-none select-none items-center"
+      >
+        <RadixSlider.Track className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-primary/20">
+          <RadixSlider.Range className="absolute h-full bg-primary" />
+        </RadixSlider.Track>
+        <RadixSlider.Thumb className={thumbClass} />
+      </RadixSlider.Root>
+      <p className="text-muted-foreground">
+        1× is the voice's natural pace. An agent you ask to talk faster or slower changes it for the provider in use.
+      </p>
+      {error && <p className="text-destructive">{error}</p>}
+    </div>
+  );
+}
+
 // Measures each switch between split panes: how long after the click in a
 // pane bb's split focus, its route, and the controller's speech routing each
 // name that pane's thread, logged by the backend. It finds the pane through
@@ -194,6 +252,7 @@ function VoiceBridge() {
   const composerThread = view.scope.kind === "thread" ? view.scope.threadId : null;
   const settings = useSettings();
   const soundCues = useSoundCueSettings();
+  const speechSpeeds = useSpeechSpeeds();
   const ctl = getController();
   useHostBridge(ctl);
   const marker = useRef<HTMLSpanElement>(null);
@@ -244,6 +303,7 @@ function VoiceBridge() {
       ttsMode: values.ttsProvider === "browser" || values.ttsProvider === undefined ? "browser" : "server",
       ttsProvider: typeof values.ttsProvider === "string" ? values.ttsProvider : "browser",
       callAudioOutput: values.callAudioOutput === "webrtc" ? "webrtc" : "direct",
+      browserVoiceSpeed: speechSpeeds?.browser ?? 1,
       soundCues: soundCues.state ?? undefined,
       speechProbabilityThreshold:
         Number.isFinite(speechProbabilityThreshold) &&
@@ -256,7 +316,7 @@ function VoiceBridge() {
           ? endOfSpeechSilenceMs
           : 3000,
     });
-  }, [ctl, settings.values, soundCues.state]);
+  }, [ctl, settings.values, soundCues.state, speechSpeeds]);
   return <span ref={marker} aria-hidden="true" style={{ display: "block", height: 0 }} />;
 }
 
@@ -448,6 +508,7 @@ function TtsProviderCard({
         {active && <span className="rounded bg-primary/10 px-2 py-0.5 text-xs text-primary">Active</span>}
       </summary>
       <div className="space-y-4 border-t p-3">
+        <SpeechSpeedControl provider={provider} />
         {provider === "pocket-tts" && (
           <p className="text-xs text-muted-foreground">Converse starts and stops Pocket TTS automatically.</p>
         )}

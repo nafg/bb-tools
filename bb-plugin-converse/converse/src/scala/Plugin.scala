@@ -20,6 +20,7 @@ import conversecore.{
   SoundCue,
   SoundCueSettings,
   SoundCueSettingsJson,
+  SpeechSpeed,
   Span,
   SpeakerCheck,
   SpeakerGate,
@@ -82,6 +83,7 @@ private val PocketEnglishVoices = Vector(
 private val ThreadVoicesEnabledKey = "voices.byThreadEnabled"
 private val EnabledPocketVoicesKey = "voices.pocket.enabled"
 private val SoundCuesKey           = "soundCues"
+private val SpeechSpeedsKey        = "speech.speeds"
 
 /** A local service the plugin starts in a bb terminal when it is first needed
   * and stops once it has gone unused for `idleMinutes`. `key` names its stored
@@ -671,11 +673,6 @@ def plugin(bb: BbApi): Unit =
           "with its application default credentials)"),
         "default" -> ""
       ),
-      "googleSpeakingRate" -> js.Dynamic.literal(
-        "type"    -> "string",
-        "label"   -> "GOOGLE CLOUD TTS: speaking rate (1 is normal; 0.25 to 4)",
-        "default" -> "1"
-      ),
       "googleTtsApiKey" -> js.Dynamic.literal(
         "type"   -> "string",
         "label"  -> "GOOGLE CLOUD TTS: API key restricted to the Text-to-Speech API (empty: use gcloud's credentials)",
@@ -899,7 +896,8 @@ def plugin(bb: BbApi): Unit =
   def synthesizeWithGoogle(
       currentSettings: js.Dynamic,
       ssml: String,
-      voice: String
+      voice: String,
+      speed: Double
   ): Future[Either[SpeechFailure, js.Dynamic]] =
     val chosen = GoogleCloudVoices.byName(voice).getOrElse(GoogleCloudVoices.Default)
     googleAuth(currentSettings).flatMap {
@@ -912,7 +910,7 @@ def plugin(bb: BbApi): Unit =
             js.Dynamic.literal(
               "method"  -> "POST",
               "headers" -> auth.headers,
-              "body"    -> js.JSON.stringify(GoogleCloudTts.synthesizeRequest(ssml, chosen, GoogleCloudTts.speakingRate(str(currentSettings.googleSpeakingRate))))
+              "body"    -> js.JSON.stringify(GoogleCloudTts.synthesizeRequest(ssml, chosen, speed))
             )
           )
           .asInstanceOf[js.Promise[js.Dynamic]]
@@ -1085,6 +1083,44 @@ def plugin(bb: BbApi): Unit =
       soundCueSettingsResponse(settings)
     }
 
+  /** Each speech provider's speed, by its settings name: voices differ in how
+    * fast they speak and in how fast they still sound good. A provider left
+    * out speaks at its natural pace.
+    */
+  def speechSpeeds(): Future[Map[String, Double]] =
+    bb.storage.kv.get(SpeechSpeedsKey).toFuture.map { stored =>
+      stored.asInstanceOf[js.UndefOr[js.Dictionary[Double]]].toOption.fold(Map.empty[String, Double]) { speeds =>
+        speeds.toMap.collect { case (provider, speed) if !speed.isNaN => provider -> SpeechSpeed.within(speed) }
+      }
+    }
+
+  def speechSpeed(provider: String): Future[Double] =
+    speechSpeeds().map(_.getOrElse(provider, SpeechSpeed.Natural))
+
+  /** Stores the speed a request asks for `provider` to speak at and tells
+    * every page; the speed it was and the one it is now, or why the request
+    * asks for none.
+    */
+  def changeSpeechSpeed(
+      provider: String,
+      speed: Option[Double],
+      by: Option[Double]
+  ): Future[Either[String, (Double, Double)]] =
+    speechSpeeds().flatMap { speeds =>
+      val current = speeds.getOrElse(provider, SpeechSpeed.Natural)
+      SpeechSpeed.requested(current, speed, by) match
+        case None => Future.successful(Left("give either a speed or a change to it, as a number"))
+        case Some(next) =>
+          bb.storage.kv.set(SpeechSpeedsKey, js.Dictionary(speeds.updated(provider, next).toSeq*)).toFuture.map { _ =>
+            bb.realtime.publish("converse-speech-speeds", js.Dynamic.literal())
+            Right((current, next))
+          }
+    }
+
+  /** The speech provider replies are spoken with now. */
+  def currentTtsProvider(): Future[String] =
+    settings.get().toFuture.map(s => Option(str(s.ttsProvider)).filter(_.nonEmpty).getOrElse("browser"))
+
   val StoredRecordingWaitMs = 3 * 60_000.0
 
   /** A wait whose tool call can no longer return ends, so the next utterance
@@ -1194,6 +1230,50 @@ def plugin(bb: BbApi): Unit =
     )
   )
 
+  /** What a speed change reports to whoever asked for it. */
+  def speechSpeedChange(speed: Option[Double], by: Option[Double]): Future[Either[String, String]] =
+    currentTtsProvider().flatMap { provider =>
+      changeSpeechSpeed(provider, speed, by).map(_.map { (before, after) =>
+        s"$provider now speaks at ${after}x its natural pace (it was ${before}x), " +
+          s"from the next sentence on; the speed is kept between ${SpeechSpeed.Min}x and ${SpeechSpeed.Max}x."
+      })
+    }
+
+  bb.agents.registerTool(
+    js.Dynamic.literal(
+      "name" -> "converse_set_speech_speed",
+      "description" ->
+        ("Change how fast spoken replies are read aloud, for the speech provider in use: give `speed`, a " +
+          "multiple of the voice's natural pace, or `by`, a change to the current speed."),
+      "instructions" ->
+        ("When the user asks you to talk faster or slower, call converse_set_speech_speed. " +
+          "For a vague ask such as \"a bit faster\", change it `by` 0.1 or -0.1; for \"much faster\", by 0.3."),
+      "presentation" -> js.Dynamic.literal(
+        "label" -> js.Dynamic.literal("pending" -> "Changing the speech speed", "completed" -> "Changed the speech speed")
+      ),
+      "parameters" -> js.Dynamic.literal(
+        "type" -> "object",
+        "properties" -> js.Dynamic.literal(
+          "speed" -> js.Dynamic.literal(
+            "type"        -> "number",
+            "description" -> s"The new speed, from ${SpeechSpeed.Min} to ${SpeechSpeed.Max}; 1 is the voice's natural pace."
+          ),
+          "by" -> js.Dynamic.literal(
+            "type"        -> "number",
+            "description" -> "How much to add to the current speed; negative to slow down."
+          )
+        ),
+        "additionalProperties" -> false
+      ),
+      "execute" -> js.Any.fromFunction2 { (input: js.Dynamic, _: js.Dynamic) =>
+        speechSpeedChange(
+          input.speed.asInstanceOf[js.UndefOr[Double]].toOption,
+          input.by.asInstanceOf[js.UndefOr[Double]].toOption
+        ).map(_.merge).toJSPromise
+      }
+    )
+  )
+
   bb.cli.register(
     js.Dynamic.literal(
       "name"    -> "converse",
@@ -1208,6 +1288,11 @@ def plugin(bb: BbApi): Unit =
           "name"    -> "status",
           "summary" -> "Print the live voice session as JSON: its thread and whether the user is mid-utterance",
           "usage"   -> "bb converse status"
+        ),
+        js.Dynamic.literal(
+          "name"    -> "speed",
+          "summary" -> "Print how fast the speech provider in use speaks, or set it (1.3) or change it (+0.1, -0.1)",
+          "usage"   -> "bb converse speed [<speed> | +<change> | -<change>]"
         )
       ),
       "run" -> js.Any.fromFunction2 { (argv: js.Array[String], context: js.Dynamic) =>
@@ -1237,11 +1322,23 @@ def plugin(bb: BbApi): Unit =
               }
             )
             Future.successful(js.Dynamic.literal("exitCode" -> 0, "stdout" -> js.JSON.stringify(status)))
+          case "speed" :: Nil =>
+            for
+              provider <- currentTtsProvider()
+              speed    <- speechSpeed(provider)
+            yield js.Dynamic.literal("exitCode" -> 0, "stdout" -> s"$provider speaks at ${speed}x its natural pace")
+          case "speed" :: value :: Nil =>
+            val number = value.toDoubleOption
+            val change = if value.startsWith("+") || value.startsWith("-") then number else None
+            speechSpeedChange(number.filter(_ => change.isEmpty), change).map {
+              case Right(report) => js.Dynamic.literal("exitCode" -> 0, "stdout" -> report)
+              case Left(message) => js.Dynamic.literal("exitCode" -> 1, "stderr" -> message)
+            }
           case _ =>
             Future.successful(
               js.Dynamic.literal(
                 "exitCode" -> 1,
-                "stderr"   -> "usage: bb converse wait | bb converse status"
+                "stderr"   -> "usage: bb converse wait | bb converse status | bb converse speed [<speed> | +<change> | -<change>]"
               )
             )
         result.toJSPromise
@@ -2285,6 +2382,8 @@ def plugin(bb: BbApi): Unit =
       ),
       "threadVoiceSettings" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "soundCueSettings" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
+      "speechSpeeds"      -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
+      "updateSpeechSpeed" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "recentUtterances" -> js.Dynamic.literal("input" -> Schema.passthrough, "output" -> Schema.passthrough),
       "retryRecording" -> js.Dynamic.literal("input" -> Schema.strings("id" -> 100), "output" -> Schema.passthrough),
       "sendAnyway" -> js.Dynamic.literal("input" -> Schema.strings("id" -> 100), "output" -> Schema.passthrough),
@@ -2679,6 +2778,17 @@ def plugin(bb: BbApi): Unit =
       "soundCueSettings" -> js.Any.fromFunction1 { (_: js.Dynamic) =>
         soundCueSettings().map(soundCueSettingsResponse).toJSPromise
       },
+      "speechSpeeds" -> js.Any.fromFunction1 { (_: js.Dynamic) =>
+        speechSpeeds().map(speeds => js.Dynamic.literal("speeds" -> js.Dictionary(speeds.toSeq*))).toJSPromise
+      },
+      "updateSpeechSpeed" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
+        changeSpeechSpeed(str(input.provider), input.speed.asInstanceOf[js.UndefOr[Double]].toOption, None)
+          .toJSPromise
+          .`then` {
+            case Left(message)    => rejected(message)
+            case Right((_, next)) => js.Promise.resolve(js.Dynamic.literal("speed" -> next))
+          }
+      },
       "updateSoundCueSettings" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
         SoundCueSettings.fromUnchecked(SoundCueSettingsJson.read(input)) match
           case Left(message)   => rejected(message)
@@ -2918,6 +3028,7 @@ def plugin(bb: BbApi): Unit =
           requestedProvider = str(body.provider)
           provider = if requestedProvider.nonEmpty then requestedProvider else str(s.ttsProvider)
           config <- ttsConfig(provider)
+          speed  <- speechSpeed(provider)
           response <- {
             // The text comes with the agent's stress marks (*word*); a
             // provider that cannot stress a word gets it without them.
@@ -2934,8 +3045,13 @@ def plugin(bb: BbApi): Unit =
                 else str(config.defaultVoice)
               // A provider that answers with the audio itself has it passed on as
               // it is; Google answers with JSON holding it, so its case makes
-              // the Response.
-              def passedOn(request: Future[Either[String, (String, js.Dynamic)]]): Future[Either[SpeechFailure, js.Dynamic]] =
+              // the Response. A provider that cannot speak at the speed asked
+              // for passes it on as `playSpeed`, for the page to play its audio
+              // at, keeping its pitch.
+              def passedOn(
+                  request: Future[Either[String, (String, js.Dynamic)]],
+                  playSpeed: Double = SpeechSpeed.Natural
+              ): Future[Either[SpeechFailure, js.Dynamic]] =
                 request.flatMap {
                   case Left(message) => Future.successful(Left(SpeechFailure.Unconfigured(message)))
                   case Right((url, init)) =>
@@ -2952,15 +3068,15 @@ def plugin(bb: BbApi): Unit =
                           Future.successful(Left(SpeechFailure.Refused(s"TTS provider returned ${str(upstream.status)}")))
                         else
                           val contentType = upstream.headers.get("content-type")
+                          val headers = js.Dynamic.literal(
+                            "content-type" -> (if contentType == null then "audio/mpeg" else contentType)
+                          )
+                          if playSpeed != SpeechSpeed.Natural then
+                            headers.updateDynamic(SpeechSpeed.PlaySpeedHeader)(playSpeed.toString)
                           Future.successful(Right(
                             js.Dynamic.newInstance(js.Dynamic.global.Response)(
                               upstream.body,
-                              js.Dynamic.literal(
-                                "status" -> 200,
-                                "headers" -> js.Dynamic.literal(
-                                  "content-type" -> (if contentType == null then "audio/mpeg" else contentType)
-                                )
-                              )
+                              js.Dynamic.literal("status" -> 200, "headers" -> headers)
                             )
                           ))
                       }
@@ -2972,7 +3088,7 @@ def plugin(bb: BbApi): Unit =
                     val _    = form.set("text", text)
                     if voice.nonEmpty then { val _ = form.set("voice_url", voice) }
                     (url, js.Dynamic.literal("method" -> "POST", "body" -> form))
-                  }))
+                  }), playSpeed = speed)
                 case QwenTtsProvider =>
                   // Stresses a marked word in its own notation, so it gets the marks.
                   passedOn(ensureGpuTts(s, QwenService).map(_.map { url =>
@@ -2988,7 +3104,7 @@ def plugin(bb: BbApi): Unit =
                         "body"    -> js.JSON.stringify(payload)
                       )
                     )
-                  }))
+                  }), playSpeed = speed)
                 case ChatterboxNanoProvider =>
                   def synthesize() = passedOn(ensureGpuTts(s, ChatterboxService).map(_.map { url =>
                     val payload = js.Dynamic.literal(
@@ -3003,7 +3119,7 @@ def plugin(bb: BbApi): Unit =
                         "body"    -> js.JSON.stringify(payload)
                       )
                     )
-                  }))
+                  }), playSpeed = speed)
                   // On the GPU it refuses a request that would leave the card
                   // short of memory, and exits when the desktop takes the card
                   // below its floor during one, which drops the connection. Either
@@ -3020,12 +3136,13 @@ def plugin(bb: BbApi): Unit =
                   }
                 case GoogleCloudTts.Provider =>
                   // Stresses a marked word with SSML's emphasis element.
-                  synthesizeWithGoogle(s, Ssml.withEmphasis(markedText), voice)
+                  synthesizeWithGoogle(s, Ssml.withEmphasis(markedText), voice, speed)
                 case "kokoro" =>
                   val payload = js.Dynamic.literal(
                     "model"           -> "kokoro",
                     "input"           -> text,
-                    "response_format" -> "mp3"
+                    "response_format" -> "mp3",
+                    "speed"           -> speed
                   )
                   if voice.nonEmpty then payload.updateDynamic("voice")(voice)
                   passedOn(Future.successful(Right(
@@ -3046,7 +3163,7 @@ def plugin(bb: BbApi): Unit =
                     val headers = js.Dynamic.literal("content-type" -> "application/json")
                     val apiKey  = str(config.apiKey)
                     if apiKey.nonEmpty then headers.updateDynamic("Authorization")(s"Bearer $apiKey")
-                    val payload = js.Dynamic.literal("input" -> text, "response_format" -> "mp3")
+                    val payload = js.Dynamic.literal("input" -> text, "response_format" -> "mp3", "speed" -> speed)
                     val model   = str(config.model)
                     if model.nonEmpty then payload.updateDynamic("model")(model)
                     if voice.nonEmpty then payload.updateDynamic("voice")(voice)

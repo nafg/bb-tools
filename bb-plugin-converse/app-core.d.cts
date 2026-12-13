@@ -94,6 +94,8 @@ export interface ConverseStartOptions {
   soundCues?: SoundCueSettings;
   /** On Android, how call-style output reaches its audio element. */
   callAudioOutput?: "direct" | "webrtc";
+  /** How fast the browser's own voices speak, as a multiple of their natural pace. */
+  browserVoiceSpeed?: number;
 }
 
 export interface ConverseController {

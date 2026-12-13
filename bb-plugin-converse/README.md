@@ -62,6 +62,16 @@ bb plugin install .    # from this directory
   `http://127.0.0.1:8880/v1/audio/speech`, or `openai-compatible` with an API
   key).
 - **TTS endpoint / model / voice / API key** — used in `server` mode.
+- **Speed** — each provider's own, from 0.5× to 2× its voice's natural pace,
+  on its card under Text-to-speech providers: voices differ in how fast they
+  speak and in how fast they still sound good. Google, Kokoro, an
+  OpenAI-compatible endpoint and the browser's voices speak at that speed
+  themselves; Pocket TTS, Qwen3-TTS and Chatterbox Nano cannot, so the page
+  speeds their audio up or slows it down as it plays, keeping its pitch
+  (waveform-similarity overlap-add). An agent asked to talk faster or slower
+  changes the speed of the provider in use with its
+  `converse_set_speech_speed` tool; `bb converse speed` reads or sets it from a
+  shell. A change applies from the next sentence requested.
 - **Minimum speech probability** — Silero probability from 0 to 1 (default
   `0.3`); raise it if background noise triggers recording.
 - **End-of-speech silence** — milliseconds of quiet before an utterance is

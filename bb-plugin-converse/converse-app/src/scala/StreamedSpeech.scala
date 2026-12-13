@@ -11,13 +11,15 @@ import scala.util.{Failure, Success}
 /** One chunk of speech whose 16-bit PCM WAV audio arrives as a stream. It is
   * read and decoded from the moment it is created, held until `play`, then
   * scheduled piece after piece without gaps as more arrives, so it starts
-  * playing long before it has all been generated.
+  * playing long before it has all been generated. It plays at `playSpeed`
+  * times its natural pace, keeping its pitch.
   */
-final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynamic):
+final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynamic, playSpeed: Double):
   import StreamedSpeech.*
 
   private val reader     = body.getReader()
   private var wav        = WavStream.start
+  private var stretch    = Option.empty[TimeStretch]
   private var resamplers = Vector.empty[StreamResampler]
   // Decoded audio at the context's rate, one buffer per channel, not yet
   // scheduled.
@@ -62,6 +64,7 @@ final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynami
   private def readNext(): Unit =
     val _ = reader.read().asInstanceOf[js.Promise[js.Dynamic]].toFuture.onComplete {
       case Success(result) if result.done.asInstanceOf[Boolean] =>
+        stretch.foreach(s => resample(s.finish))
         resamplers.zipWithIndex.foreach((resampler, channel) => pending(channel) ++= resampler.finish)
         allArrived = true
         arrivedPromise.trySuccess(())
@@ -75,18 +78,29 @@ final class StreamedSpeech(ctx: AudioContext, output: AudioNode, body: js.Dynami
             wav = next
             wav match
               case WavStream.InSamples(format, _) if resamplers.isEmpty =>
+                stretch = Some(TimeStretch(playSpeed, format.sampleRate, format.channels))
                 resamplers = Vector.fill(format.channels)(StreamResampler(format.sampleRate, ctx.sampleRate.toInt))
                 pending = Vector.fill(format.channels)(mutable.ArrayBuffer.empty[Float])
               case _ => ()
             if channels.nonEmpty then
-              resamplers = resamplers.zip(channels).zip(pending).map { case ((resampler, samples), held) =>
-                val (next, resampled) = resampler.feed(samples)
-                held ++= resampled
-                next
+              stretch.foreach { s =>
+                val (next, stretched) = s.feed(channels)
+                stretch = Some(next)
+                resample(stretched)
               }
             scheduleReady()
             readNext()
       case Failure(e) => fail(e)
+    }
+
+  /** Takes stretched samples, one array per channel, to the context's rate
+    * and holds them to be scheduled.
+    */
+  private def resample(channels: IArray[IArray[Float]]): Unit =
+    resamplers = resamplers.zip(channels).zip(pending).map { case ((resampler, samples), held) =>
+      val (next, resampled) = resampler.feed(samples)
+      held ++= resampled
+      next
     }
 
   /** What arrived before the failure still plays; only then does playing
