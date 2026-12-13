@@ -1,15 +1,24 @@
 # bb-plugin-converse
 
-Two-way voice conversations with bb agent threads. A mic toggle in the
-sidebar starts a voice session: the browser listens continuously, detects
+Two-way voice conversations with bb agent threads. The mic button in the
+sidebar's footer, or Ctrl+Alt+V, starts a voice session: the browser listens
+continuously, detects
 utterances with Silero V5 speech detection, transcribes them through bb's voice
 transcription, sends the text into the thread (steering the agent if it is
 mid-turn), and speaks each of the agent's messages as it finishes one. Speaking
 over the reply (barge-in) pauses playback at once.
 
+While a session is on, the footer mic is colored by what it is doing (red
+while you are recorded, gray while paused), and the message box speech goes to
+has a thin line above it showing how strongly the microphone hears speech,
+red from where it counts as speech, with a **Stop voice** button that ends the
+session without opening the sidebar. A session that ends on its own (the
+microphone dropped, another window took over) says why above the message box
+in view, until dismissed.
+
 ## Pausing and keyboard commands
 
-The widget's pause button, or the **Converse: pause or resume** command
+The speaking banner's pause button, or the **Converse: pause or resume** command
 (Ctrl+Alt+P; ⌘⌥P on macOS), pauses a running session without ending it:
 nothing said while paused is recorded (speech being captured at that moment is
 dropped), and replies wait, the one playing stopped where it was. Resuming goes
@@ -17,8 +26,8 @@ on with the reply from there and listens again. Messages the agent finishes
 while paused are spoken once resumed, and a recording already finished before
 the pause is still sent.
 
-While a reply is spoken, playing or paused, the widget's back and forward
-buttons, or these commands, move through it a sentence at a time (a long
+While a reply is spoken, playing or paused, the speaking banner's back and
+forward buttons, or these commands, move through it a sentence at a time (a long
 sentence the speech provider takes in parts counts each part):
 
 - **Converse: back a sentence** (Ctrl+Alt+←) starts the sentence over, or goes
@@ -53,10 +62,11 @@ onto browser audio APIs and the bb plugin SDK.
   voice check's verdicts and voice profile.
 - `converse-core-test/` — munit tests for the pure logic (JVM).
 - `app.tsx` — React shell around the Scala.js controller: composer banners
-  that report the thread in view, show the live transcript and ring the
-  message box of the thread speech goes to; the settings sections; and the
-  content script that mounts the sidebar widget (`Widget.scala`: the voice
-  toggle with a live mic level meter).
+  that report the thread in view, ring the message box of the thread speech
+  goes to and show its live transcript, mic level line and stop button, and
+  say which thread is speaking; the sidebar footer's voice button; the
+  keyboard commands; the settings sections; and the content script that
+  badges the sidebar rows of the threads speech goes to and comes from.
 
 ## Build and install
 
@@ -167,7 +177,7 @@ milliseconds from `speech_start_at`. The audio begins 1 s before
   shows; on the New thread screen, a new thread in the selected project. An
   utterance keeps the thread it began in even if you switch mid-sentence.
   The message box of the thread speech goes to has a ring, red while you are
-  being recorded, and the sidebar widget names that thread.
+  being recorded, and its sidebar row shows a mic.
 - While a reply is spoken, the thread in view (with splits open, the focused
   pane's) says above its message box whose reply it is: "This thread is
   speaking" when it is its own, otherwise "Speaking:" and the thread, which

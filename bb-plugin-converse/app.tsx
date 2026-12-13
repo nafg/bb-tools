@@ -15,7 +15,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { MicVAD, utils } from "@ricky0123/vad-web";
 import * as RadixSlider from "@radix-ui/react-slider";
-import { AudioLines } from "lucide-react";
+import { AudioLines, Mic, MicOff } from "lucide-react";
 import {
   createController,
   type ConverseController,
@@ -346,6 +346,74 @@ function PendingVoiceTranscript() {
       {text}
     </div>
   );
+}
+
+// Above the message box speech goes to, while a session is on: a thin line
+// showing how strongly the microphone hears speech (red from where it counts
+// as speech), and a button that ends the session, so it can be ended without
+// the sidebar. Above the message box in view, after a session ended on its
+// own: why, until dismissed or the next session starts.
+function VoiceSessionLine() {
+  const view = useComposer();
+  const ctl = getController();
+  const state = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot);
+  const [dismissedEnding, setDismissedEnding] = useState<string | null>(null);
+  const composerThread = view.scope.kind === "thread" ? view.scope.threadId : null;
+  const speechGoesHere = state.on && (composerThread === null ? state.composeSurface : composerThread === state.listeningThread);
+  if (speechGoesHere) {
+    const level = Math.min(1, Math.max(0, state.speechProbability));
+    const isSpeech = state.speechProbability >= state.speechProbabilityThreshold;
+    return (
+      <div className="flex w-full items-center gap-2 px-2 py-0.5">
+        <div className="h-1 flex-1 overflow-hidden rounded-full bg-primary/15" aria-hidden="true">
+          <div
+            className="h-full rounded-full"
+            style={{ width: `${level * 100}%`, background: isSpeech ? "var(--destructive)" : "var(--primary)" }}
+          />
+        </div>
+        <button
+          type="button"
+          title="End the voice conversation (Ctrl+Alt+V)"
+          className="flex shrink-0 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground hover:bg-muted"
+          onClick={() => ctl.stop()}
+        >
+          <MicOff className="h-3 w-3" /> Stop voice
+        </button>
+      </div>
+    );
+  }
+  const viewed = composerThread === null ? state.composeSurface : composerThread === state.viewed;
+  if (!state.on && viewed && state.endedBecause !== null && state.endedBecause !== dismissedEnding) {
+    const ending = state.endedBecause;
+    return (
+      <div className="flex w-full items-start gap-2 px-2 py-1 text-xs text-destructive">
+        <span className="min-w-0 flex-1 break-words">Voice conversation ended: {ending}</span>
+        <button
+          type="button"
+          title="Dismiss"
+          aria-label="Dismiss"
+          className="shrink-0 rounded px-1 text-muted-foreground hover:bg-muted"
+          onClick={() => setDismissedEnding(ending)}
+        >
+          ✕
+        </button>
+      </div>
+    );
+  }
+  return null;
+}
+
+// The sidebar footer's voice button: a crossed-out mic while off; while on, a
+// mic in the color of what the session is doing.
+function VoiceToggleIcon({ className }: { className?: string }) {
+  const ctl = getController();
+  const state = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot);
+  if (!state.on) return <MicOff className={className} />;
+  const color =
+    state.phase === "recording" ? "var(--destructive)"
+    : state.phase === "paused" || state.phase === "starting" ? "var(--muted-foreground)"
+    : "var(--primary)";
+  return <Mic className={className} style={{ color }} />;
 }
 
 // While a reply is spoken, the thread in view (the focused pane's, with
@@ -1371,6 +1439,7 @@ export default definePluginApp((app) => {
   // removes masks inside row-status glyphs, leaving a filled square (https://github.com/yusuf8834/bb-sidebar/issues/56).
   // bb takes only a plain function component; lucide-react's icons are forwardRef objects.
   app.experimental_icons.register({ name: "converse/audio-lines", component: ({ className }) => <AudioLines className={className} /> });
+  app.experimental_icons.register({ name: "converse/voice-toggle", component: VoiceToggleIcon });
   app.commands.register({
     id: "toggle-session",
     title: "Converse: turn voice conversation on or off",
@@ -1477,13 +1546,12 @@ export default definePluginApp((app) => {
     },
   });
   app.contentScripts.register({
-    id: "voice-widget",
+    id: "voice-session",
     mount({ experimental_setThreadRowStatus }) {
       const ctl = getController();
       const voiceRingStyle = document.createElement("style");
       voiceRingStyle.textContent = voiceRingCss;
       document.head.append(voiceRingStyle);
-      const unmountWidget = ctl.mountWidget();
       ctl.resumeInterruptedSession();
       // Badge the routing target's sidebar row while a session is active
       // (feature-detected: older bb clients lack the setter).
@@ -1518,7 +1586,6 @@ export default definePluginApp((app) => {
         unsubscribe();
         if (experimental_setThreadRowStatus)
           for (const id of marked.keys()) experimental_setThreadRowStatus(id, null);
-        unmountWidget();
         controller?.teardown();
         controller = null;
       };
@@ -1531,21 +1598,22 @@ export default definePluginApp((app) => {
       { id: "bridge", chrome: "bare", component: VoiceBridge },
       { id: "pending-transcript", chrome: "bare", component: PendingVoiceTranscript },
       { id: "speaking", chrome: "bare", component: SpeakingBanner },
+      { id: "session", chrome: "bare", component: VoiceSessionLine },
     ],
   });
   app.composer.customize({
     id: "new-thread-voice",
     scopes: ["new-thread"],
-    banners: [{ id: "new-thread-voice", chrome: "bare", component: NewThreadVoiceBanner }],
+    banners: [
+      { id: "new-thread-voice", chrome: "bare", component: NewThreadVoiceBanner },
+      { id: "session", chrome: "bare", component: VoiceSessionLine },
+    ],
   });
-  // Native fallback toggle: always registered, but Widget.scala hides it
-  // (matching this title) while the injected widget is anchored, so it only
-  // shows when the widget cannot anchor (e.g. bb's sidebar DOM changes).
   app.experimental_sidebarFooter.register({
     kind: "action",
     id: "voice-toggle",
-    label: "Toggle voice conversation",
-    icon: "Mic",
+    label: "Turn voice conversation on or off (Ctrl+Alt+V)",
+    icon: "converse/voice-toggle",
     onActivate: () => {
       const ctl = getController();
       if (ctl.getSnapshot().on) ctl.stop();

@@ -138,10 +138,8 @@ export interface ConverseController {
   /** Report that the New thread screen is in view with the given project selected. */
   noteComposeSurface(projectId: string | null): void;
   leaveComposeSurface(): void;
-  /** Supply the host's thread navigation so widget thread references can open them. */
+  /** Supply the host's thread navigation, so a thread voice starts is opened. */
   setNavigateToThread(navigate: (threadId: string) => void): void;
-  /** Render the floating chrome widget; returns a disposer. */
-  mountWidget(): () => void;
   subscribe(onChange: () => void): () => void;
   getSnapshot(): ConverseSnapshot;
 }

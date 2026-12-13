@@ -135,8 +135,8 @@ final class Controller(
   // section); utterances then start a new thread instead of going to a thread.
   private var composeSurface: Option[UtteranceRoute.ComposeSurface] = None
   private var projectDisplayNamesById = js.Dictionary.empty[String]
-  // Host navigation, captured from a React slot; the plain-DOM widget has no
-  // hook access. Null until the first thread surface mounts.
+  // Host navigation, captured from a React slot, for opening a thread voice
+  // started. Null until the first thread surface mounts.
   private var navigateToThread: js.Function1[String, Unit] = null
 
   // Latest effective settings, pushed by the React bridge so the chrome-level
@@ -328,9 +328,6 @@ final class Controller(
           .failed
           .foreach(e => warn(s"reportBrowserState failed: ${e.getMessage}"))
 
-  def voiceState: VoiceState                     = state
-  def currentNotice: Option[String]              = Option(notice)
-  def agentActivity: Option[AgentActivity]       = activity
   private def lastEndingMessage: Option[String]  = state match
     case Off(ending) => ending.flatMap(_.message)
     case On(_)       => None
@@ -400,9 +397,6 @@ final class Controller(
     debug(s"move in reply: $move")
     player.move(move)
 
-  /** Whether a reply is being spoken, playing or paused, to move within. */
-  def replyPlaying: Boolean = player.isSpeaking
-
   private def syncReplyHold(): Unit =
     val hold = session.exists(_.holdsReplies)
     if hold != player.isHeld then player.setHeld(hold)
@@ -448,7 +442,7 @@ final class Controller(
   def setNavigateToThread(navigate: js.Function1[String, Unit]): Unit =
     navigateToThread = navigate
 
-  def openThread(tid: String): Unit =
+  private def openThread(tid: String): Unit =
     if navigateToThread != null then navigateToThread(tid)
 
   def configure(opts: js.Dynamic): Unit =
@@ -1365,7 +1359,6 @@ def createController(deps: js.Dynamic): js.Dynamic =
     "setNavigateToThread" -> js.Any.fromFunction1(
       (navigate: js.Function1[String, Unit]) => ctl.setNavigateToThread(navigate)
     ),
-    "mountWidget"  -> js.Any.fromFunction0(() => Widget.mount(ctl)),
     "subscribe"    -> js.Any.fromFunction1((cb: js.Function0[Unit]) => ctl.subscribe(cb)),
     "getSnapshot"  -> js.Any.fromFunction0(() => ctl.getSnapshot())
   )
