@@ -48,11 +48,24 @@ class SubscriptionsCoreTest extends munit.FunSuite:
     )
     val commit = BranchLog.Move(at = 0, commit = "0123456789abcdef", how = "commit: Add a thing")
     def turn(files: List[String], moves: List[BranchLog.Move]) =
-      ThreadWatch.turnEnded("thr_x1", "T", "/repo", "start", "end", files, moves)
+      ThreadWatch.turnEnded("thr_x1", "T", "start", "end", List(FolderChanges("/repo", files, moves)))
     assert(changedSomething.delivers(turn(List("src/A.scala"), Nil)))
     assert(changedSomething.delivers(turn(Nil, List(commit))))
     assert(!changedSomething.delivers(turn(Nil, Nil)))
     assert(threads.validate(changedSomething).isRight)
+
+  test("a turn of a thread that works in several folders tells what changed in each, under that folder"):
+    val commit = BranchLog.Move(at = 0, commit = "0123456789abcdef", how = "commit: Add a thing")
+    val event = ThreadWatch.turnEnded(
+      "thr_x1",
+      "T",
+      "start",
+      "end",
+      List(FolderChanges("/one", List("src/A.scala"), Nil), FolderChanges("/two", List("src/B.scala"), List(commit)))
+    )
+    assert(event.text.contains("Changed in /one during it:\n  src/A.scala\nChanged in /two during it:\n  src/B.scala\n"))
+    assert(event.text.endsWith("Its branch there moved:\n  0123456789 commit: Add a thing"))
+    assertEquals(event.attributes("files"), AttributeValue.Many(List("src/A.scala", "src/B.scala")))
 
   test("a branch's moves are read from git's log of it, whatever spaces the committer's name has"):
     val log = List(

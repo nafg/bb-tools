@@ -58,8 +58,12 @@ final class ThreadSource(bb: BbApi) extends Source:
                 // Once the thread has ended, its folder may be gone.
                 case Some(seq) if life != ThreadLife.Open => Future.successful((Nil, Some(seq)))
                 case Some(seq) =>
-                  val environmentId = present(t.environmentId).map(_.asInstanceOf[String])
-                  turnsEndedAfter(request.subject, title, environmentId, seq)
+                  // A thread that runs in no environment, such as one whose agent runs on the bb server, works in
+                  // the ones it made or attached.
+                  val environmentIds = present(t.environmentId) match
+                    case Some(id) => List(id.asInstanceOf[String])
+                    case None     => present(t.workEnvironmentIds).toList.flatMap(_.asInstanceOf[js.Array[String]])
+                  turnsEndedAfter(request.subject, title, environmentIds, seq)
           for
             reply                     <- reply
             (turnsEnded, lastTurnEnd) <- turns
@@ -83,27 +87,34 @@ final class ThreadSource(bb: BbApi) extends Source:
   private def turnsEndedAfter(
       threadId: String,
       title: String,
-      environmentId: Option[String],
+      environmentIds: List[String],
       seq: Long
   ): Future[(List[Event], Option[Long])] =
     val query = js.Dynamic.literal("threadId" -> threadId, "types" -> js.Array("turn/started", "turn/completed"), "afterSeq" -> seq.toString)
     turnBoundaries(query).map(Turns.finished).flatMap {
       case Nil => Future.successful((Nil, Some(seq)))
+      case _ if environmentIds.isEmpty => Future.failed(IllegalStateException("the thread doesn't work in a folder"))
       case turns =>
-        for
-          folder    <- EnvironmentFolder.of(bb, environmentId)
-          changes   <- folder.lastChanges()
-          branchLog <- folder.branchLog()
-        yield
+        val folders = Future.traverse(environmentIds) { id =>
+          for
+            folder    <- EnvironmentFolder.of(bb, id)
+            changes   <- folder.lastChanges()
+            branchLog <- folder.branchLog()
+          yield (folder.path, changes, BranchLog.moves(branchLog))
+        }
+        folders.map { folders =>
           def time(at: Long) = new js.Date(at.toDouble).toISOString()
-          val moves = BranchLog.moves(branchLog)
           val events = turns.map { turn =>
-            val modified = changes.collect { case (path, at) if at >= turn.startedAt && at <= turn.endedAt => path }
-            // Git logs moves to the second.
-            val moved = moves.filter(m => m.at >= turn.startedAt / 1000 && m.at <= turn.endedAt / 1000)
-            ThreadWatch.turnEnded(threadId, title, folder.path, time(turn.startedAt), time(turn.endedAt), modified.toList, moved)
+            val changed = folders.map { (folder, changes, moves) =>
+              val modified = changes.collect { case (path, at) if at >= turn.startedAt && at <= turn.endedAt => path }
+              // Git logs moves to the second.
+              val moved = moves.filter(m => m.at >= turn.startedAt / 1000 && m.at <= turn.endedAt / 1000)
+              FolderChanges(folder, modified.toList, moved)
+            }
+            ThreadWatch.turnEnded(threadId, title, time(turn.startedAt), time(turn.endedAt), changed)
           }
           (events, Some(turns.last.endSeq))
+        }
     }
 
 object ThreadSource:

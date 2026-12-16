@@ -92,12 +92,9 @@ final class EnvironmentFolder private (bb: BbApi, environmentId: String, val pat
     yield changes.flatten
 
 object EnvironmentFolder:
-  def of(bb: BbApi, environmentId: Option[String]): Future[EnvironmentFolder] =
-    environmentId match
-      case None => Future.failed(IllegalStateException("the thread doesn't work in a folder"))
-      case Some(id) =>
-        bb.sdk.environments.get(js.Dynamic.literal("environmentId" -> id)).toFuture
-          .map { environment =>
-            val branch = Some(Dyn.str(environment.branchName)).filter(_.nonEmpty)
-            EnvironmentFolder(bb, id, Dyn.str(environment.path), branch)
-          }
+  def of(bb: BbApi, environmentId: String): Future[EnvironmentFolder] =
+    bb.sdk.environments.get(js.Dynamic.literal("environmentId" -> environmentId)).toFuture
+      .map { environment =>
+        val branch = Some(Dyn.str(environment.branchName)).filter(_.nonEmpty)
+        EnvironmentFolder(bb, environmentId, Dyn.str(environment.path), branch)
+      }

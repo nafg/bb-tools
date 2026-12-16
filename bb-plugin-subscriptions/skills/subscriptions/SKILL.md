@@ -22,7 +22,7 @@ written as that kind writes it:
 | `maven_central.artifact` | `group:artifact`, or its page on central.sonatype.com, repo1.maven.org or mvnrepository.com | `published`: Maven Central lists a new version | never |
 | `maven_central.version` | `group:artifact:version`, or its page | `resolvable` | when it can be resolved |
 | `git.branch` | a local branch, `/absolute/path/to/repo#branch` | `moved` (`forward`, `rewritten`) | never |
-| `bb.thread` | a thread's id, `thr_…` | `ended` (`archived`, `deleted`), with its title and last reply; `turn.ended`, with when the turn started and ended, the files in the thread's folder that changed meanwhile, and how its branch moved | when archived or deleted |
+| `bb.thread` | a thread's id, `thr_…` | `ended` (`archived`, `deleted`), with its title and last reply; `turn.ended`, with when the turn started and ended, the files in the thread's folders that changed meanwhile, and how their branches moved | when archived or deleted |
 
 For example: everything about a pull request is types `["github.pull_request"]` with its URL; only its merging and
 failing CI is `["github.pull_request.merged", "github.pull_request.ci.failed"]`; waiting for another thread to finish is
@@ -122,13 +122,14 @@ ended, comes without the prompt.
 - Each new tag. Deleted tags are not reported. Only the newest 100 tags are compared.
 - A thread was archived or deleted: its title and last reply.
 - A thread finished a turn: when the turn started and ended, and the paths, in the folder the thread works in, of what
-  changed between the two. It doesn't say who changed them, so edits the user or another thread made there meanwhile
-  are included. Files git ignores are left out, and so is anything outside that folder. A path ending in `/` is a
-  folder that something was added to or removed from: that is the only sign of a deleted file, but it can also be a
-  build writing ignored files. A file changed during the turn and again before the check is missing from the list,
-  since only its last change can be seen. Also each move of the thread's branch during the turn, as git logged it:
-  the commit it moved to, and how (commit, amend, rebase, reset). Each turn is told on its own, even while the next is
-  under way.
+  changed between the two. A thread that runs in no environment of its own, such as one whose agent runs on the bb
+  server, works in the environments it made or attached, and each of their folders is listed with what changed in it.
+  It doesn't say who changed them, so edits the user or another thread made there meanwhile are included. Files git
+  ignores are left out, and so is anything outside those folders. A path ending in `/` is a folder that something was
+  added to or removed from: that is the only sign of a deleted file, but it can also be a build writing ignored files.
+  A file changed during the turn and again before the check is missing from the list, since only its last change can
+  be seen. Also each move of the branch checked out in each folder during the turn, as git logged it: the commit it
+  moved to, and how (commit, amend, rebase, reset). Each turn is told on its own, even while the next is under way.
 - Checking failed twice in a row (a failed check is retried once, a few seconds later), with the error, and later
   that checking works again. A failed check is never treated as "nothing changed".
 
@@ -140,7 +141,7 @@ told that checking failed.
 ## Limits
 
 - Checks run every minute, so a message can arrive up to about a minute after the event.
-- A thread's turns can be watched only if its folder is on the machine running bb.
+- A thread's turns can be watched only if its folders are on the machine running bb.
 - Archiving or deleting a thread ends its subscriptions. Unarchiving doesn't restore them; subscribe again.
 - It reads through the `gh` and `glab` logins of the user running bb, so it sees what they can see.
 - Reviews and comments are read when the PR or MR's updated time changes, and every 15 minutes regardless, so one
