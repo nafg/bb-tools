@@ -167,11 +167,18 @@ final class Summaries(bb: BbApi, store: Store, threadSummaries: ThreadSummaries)
   def available(): Future[Boolean] = threadSummaries.lines(Vector.empty).map(_ => true).recover { case _ => false }
 
   /** What a window says when no model has described it yet: the user's first message in it, else the agent's first
-    * reply, else the thread title.
+    * reply, else the thread title. A long message is cut after a whole word and ends with "…".
     */
   def fallbackWindow(threadTitle: String, messages: Vector[Message]): String =
     messages.find(_.speaker == Speaker.User).orElse(messages.find(_.speaker == Speaker.Agent))
-      .map(m => plain(m.text).take(100)).filter(_.nonEmpty).getOrElse(threadTitle)
+      .map(m => plain(m.text)).filter(_.nonEmpty)
+      .map(text =>
+        if text.length <= 100 then text
+        else
+          val upTo = text.take(99)
+          upTo.take(Some(upTo.lastIndexOf(' ')).filter(_ > 0).getOrElse(99)) + "…"
+      )
+      .getOrElse(threadTitle)
 
   /** A message without the tags bb and converse put in front of it, on one line. */
   private def plain(text: String): String =
