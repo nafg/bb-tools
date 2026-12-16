@@ -34,3 +34,17 @@ class ZohoEntriesTest extends munit.FunSuite:
     val long = "x" * 600
     assertEquals(ZohoEntries.notes(long).length, 500)
     assert(ZohoEntries.notes(long).endsWith("…"))
+
+  test("a day's lines read as sentences, not as sentences joined with semicolons"):
+    assertEquals(
+      ZohoEntries.joinLines(Vector("Drafted the routines.", " Reviewed the release  ", "", "Fixed it!")),
+      "Drafted the routines. Reviewed the release. Fixed it!"
+    )
+
+  test("notes too long for Zoho end with the last whole sentence that fits, never in the middle of one"):
+    val sentence = "Worked on the message delivery fix for the group chat. " // 55 characters
+    val notes    = ZohoEntries.notes(sentence * 12)
+    assertEquals(notes, (sentence * 9).trim)
+    assert(notes.length <= 500)
+    val words = ZohoEntries.notes("word " * 150)
+    assert(words.length <= 500 && words.endsWith("word…"), words)

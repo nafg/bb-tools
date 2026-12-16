@@ -1030,7 +1030,7 @@ final class Service(
                         ).flatten
                         val joined    = dayLines.map(_.summary).distinct match
                           case Vector() => rootTitle
-                          case ls       => ls.mkString("; ").take(500)
+                          case ls       => ZohoEntries.joinLines(ls)
                         EntryLine(
                           day,
                           ms,

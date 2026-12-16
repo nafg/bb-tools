@@ -28,6 +28,21 @@ object ZohoEntries:
 
   def logTime(minutes: Long): String = f"${minutes / 60}%02d:${minutes % 60}%02d"
 
-  def notes(threadTitle: String): String =
-    val trimmed = threadTitle.trim
-    if trimmed.length <= NotesMaxLength then trimmed else trimmed.take(NotesMaxLength - 1) + "…"
+  /** A day's stretch lines as one paragraph of notes, each line a sentence of its own. */
+  def joinLines(lines: Seq[String]): String =
+    lines.map(_.trim).filter(_.nonEmpty).map(l => if ".!?".contains(l.last) then l else l + ".").mkString(" ")
+
+  /** Notes as Zoho takes them, at most [[NotesMaxLength]] characters. Longer notes end with the last whole sentence that
+    * fits, or, when that would drop more than half of what fits, with the last whole word and "…".
+    */
+  def notes(text: String): String =
+    val trimmed = text.trim
+    if trimmed.length <= NotesMaxLength then trimmed
+    else
+      val fits     = trimmed.take(NotesMaxLength)
+      val sentence = Seq(". ", "! ", "? ").map(fits.lastIndexOf).max
+      if sentence >= NotesMaxLength / 2 then fits.take(sentence + 1)
+      else
+        val upToWord = fits.take(NotesMaxLength - 1)
+        val word     = upToWord.lastIndexOf(' ')
+        (if word > 0 then upToWord.take(word) else upToWord) + "…"
