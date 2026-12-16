@@ -652,68 +652,72 @@ object SessionsView:
       )
 
     private def legend: VdomNode =
-      <.div(
-        ^.className := "grid gap-x-6 gap-y-1 text-xs text-muted-foreground sm:grid-cols-2 lg:grid-cols-3",
+      <.details(
+        ^.className := "text-xs text-muted-foreground",
+        <.summary(^.className := "cursor-pointer select-none", "How to read this timeline"),
         <.div(
-          ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1 sm:col-span-2 lg:col-span-3",
-          <.span("Dots on a thread's left edge, when:"),
-          SignalLanes.map((kind, colour, meaning) =>
-            <.span(
-              ^.key       := kind,
-              ^.title     := kind,
-              ^.className := "flex items-center gap-1",
-              <.span(^.className := s"inline-block h-[7px] w-[7px] shrink-0 rounded-full $colour"),
-              meaning
-            )
-          ).toVdomArray
-        ),
-        sample("☑ 5m 22:28 · unbilled", StretchState.Unbilled, ticked = true, "Click to untick. Goes into the next send."),
-        sample("☐ 5m 22:28 · unbilled", StretchState.Unbilled, ticked = false, "Click to tick it."),
-        sample("3 short · 1m · unbilled", StretchState.Unbilled, ticked = true, "Several tiny stretches of one thread as one mark. One click ticks or unticks all of them.", dotted = true),
-        <.div(
-          ^.key       := "not-billable",
-          ^.className := "flex items-center gap-2",
+          ^.className := "mt-1 grid gap-x-6 gap-y-1 sm:grid-cols-2 lg:grid-cols-3",
           <.div(
-            ^.className := "w-40 shrink-0 rounded border border-border bg-background px-1 py-0.5 text-[10px] font-medium leading-tight text-muted-foreground",
-            "5m 22:28 · not billable"
+            ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1 sm:col-span-2 lg:col-span-3",
+            <.span("Dots on a thread's left edge, when:"),
+            SignalLanes.map((kind, colour, meaning) =>
+              <.span(
+                ^.key       := kind,
+                ^.title     := kind,
+                ^.className := "flex items-center gap-1",
+                <.span(^.className := s"inline-block h-[7px] w-[7px] shrink-0 rounded-full $colour"),
+                meaning
+              )
+            ).toVdomArray
           ),
-          <.span("Not billable: a thread with no client. Shown so you can see what you did; nothing to tick.")
-        ),
-        sample("5m 22:28 · left out", StretchState.LeftOut, ticked = false, "Out of every send. \"put back\" undoes it."),
-        sample("5m 22:28 · sent", StretchState.Sent(""), ticked = false, "Already in Zoho."),
-        sample("5m 22:28 · settled", StretchState.Settled(""), ticked = false, "Marked done without billing."),
-        sample("5m 22:28 · in Zoho by hand", StretchState.InZohoByHand(ZohoTrace.TimerLeftRunning(0L, "")), ticked = false, "Entered in Zoho yourself. Click to include it anyway."),
-        sample("5m 22:28 · to Other thread", StretchState.GivenAway(Set.empty), ticked = false, "Shared time you gave wholly to another thread, or to nobody. Nothing to bill here."),
-        <.div(
-          ^.key       := "waiting",
-          ^.className := "flex items-center gap-2",
+          sample("☑ 5m 22:28 · unbilled", StretchState.Unbilled, ticked = true, "Click to untick. Goes into the next send."),
+          sample("☐ 5m 22:28 · unbilled", StretchState.Unbilled, ticked = false, "Click to tick it."),
+          sample("3 short · 1m · unbilled", StretchState.Unbilled, ticked = true, "Several tiny stretches of one thread as one mark. One click ticks or unticks all of them.", dotted = true),
           <.div(
-            ^.className := "w-40 shrink-0 rounded border border-dashed border-amber-500 bg-background px-1 py-0.5 text-[10px] font-medium leading-tight",
-            ^.style     := js.Dynamic.literal("backgroundImage" -> WaitingHatch),
-            "shared: decide 5m 22:28"
+            ^.key       := "not-billable",
+            ^.className := "flex items-center gap-2",
+            <.div(
+              ^.className := "w-40 shrink-0 rounded border border-border bg-background px-1 py-0.5 text-[10px] font-medium leading-tight text-muted-foreground",
+              "5m 22:28 · not billable"
+            ),
+            <.span("Not billable: a thread with no client. Shown so you can see what you did; nothing to tick.")
           ),
-          <.span("Some of its time was shared with another thread and who gets it is not decided. Click it to decide; then it can be ticked.")
-        ),
-        <.div(
-          ^.key       := "shared-strip",
-          ^.className := "flex items-center gap-2 sm:col-span-2 lg:col-span-3",
-          <.div(^.className := "flex w-40 shrink-0 gap-1",
-            <.div(^.className := "h-5 w-[6px] rounded-sm border border-amber-500", ^.style := sharedStyle(Share.Undecided)),
-            <.div(^.className := "h-5 w-[6px] rounded-sm", ^.style := sharedStyle(Share.All)),
-            <.div(^.className := "h-5 w-[6px] rounded-sm", ^.style := sharedStyle(Share.Part)),
-            <.div(^.className := "h-5 w-[6px] rounded-sm", ^.style := sharedStyle(Share.NoneOfIt))
+          sample("5m 22:28 · left out", StretchState.LeftOut, ticked = false, "Out of every send. \"put back\" undoes it."),
+          sample("5m 22:28 · sent", StretchState.Sent(""), ticked = false, "Already in Zoho."),
+          sample("5m 22:28 · settled", StretchState.Settled(""), ticked = false, "Marked done without billing."),
+          sample("5m 22:28 · in Zoho by hand", StretchState.InZohoByHand(ZohoTrace.TimerLeftRunning(0L, "")), ticked = false, "Entered in Zoho yourself. Click to include it anyway."),
+          sample("5m 22:28 · to Other thread", StretchState.GivenAway(Set.empty), ticked = false, "Shared time you gave wholly to another thread, or to nobody. Nothing to bill here."),
+          <.div(
+            ^.key       := "waiting",
+            ^.className := "flex items-center gap-2",
+            <.div(
+              ^.className := "w-40 shrink-0 rounded border border-dashed border-amber-500 bg-background px-1 py-0.5 text-[10px] font-medium leading-tight",
+              ^.style     := js.Dynamic.literal("backgroundImage" -> WaitingHatch),
+              "shared: decide 5m 22:28"
+            ),
+            <.span("Some of its time was shared with another thread and who gets it is not decided. Click it to decide; then it can be ticked.")
           ),
-          <.span("A strip at a thread's right edge: time it shared with another thread. Striped: still to decide; green: this thread got it (paler: part of it); grey: another thread or nobody did. Click a strip to decide or change it.")
-        ),
-        <.div(
-          ^.className := "flex items-center gap-2",
-          <.div(^.className := "h-5 w-40 shrink-0 rounded border border-dashed border-amber-500/70 bg-amber-500/5"),
-          <.span("A thread not yet marked as client work or not. Nothing to tick.")
-        ),
-        <.div(
-          ^.className := "flex items-center gap-2",
-          <.div(^.className := "h-5 w-40 shrink-0 rounded border border-blue-500/70 bg-blue-500/5"),
-          <.span("A client thread's box. Its title is on its first stretch; click the title to open it.")
+          <.div(
+            ^.key       := "shared-strip",
+            ^.className := "flex items-center gap-2 sm:col-span-2 lg:col-span-3",
+            <.div(^.className := "flex w-40 shrink-0 gap-1",
+              <.div(^.className := "h-5 w-[6px] rounded-sm border border-amber-500", ^.style := sharedStyle(Share.Undecided)),
+              <.div(^.className := "h-5 w-[6px] rounded-sm", ^.style := sharedStyle(Share.All)),
+              <.div(^.className := "h-5 w-[6px] rounded-sm", ^.style := sharedStyle(Share.Part)),
+              <.div(^.className := "h-5 w-[6px] rounded-sm", ^.style := sharedStyle(Share.NoneOfIt))
+            ),
+            <.span("A strip at a thread's right edge: time it shared with another thread. Striped: still to decide; green: this thread got it (paler: part of it); grey: another thread or nobody did. Click a strip to decide or change it.")
+          ),
+          <.div(
+            ^.className := "flex items-center gap-2",
+            <.div(^.className := "h-5 w-40 shrink-0 rounded border border-dashed border-amber-500/70 bg-amber-500/5"),
+            <.span("A thread not yet marked as client work or not. Nothing to tick.")
+          ),
+          <.div(
+            ^.className := "flex items-center gap-2",
+            <.div(^.className := "h-5 w-40 shrink-0 rounded border border-blue-500/70 bg-blue-500/5"),
+            <.span("A client thread's box. Its title is on its first stretch; click the title to open it.")
+          )
         )
       )
 
