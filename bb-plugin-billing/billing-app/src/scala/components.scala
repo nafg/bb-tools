@@ -944,7 +944,8 @@ object ReviewPage:
         label
       )
     <.div(
-      ^.className := "h-full overflow-auto p-4 md:p-5",
+      // A size container, so a box inside can be as tall as the part of the page that shows (`100cqh`).
+      ^.className := "h-full overflow-auto p-4 [container-type:size] md:p-5",
       <.div(
         ^.className := (if tab == "sessions" then "w-full space-y-4" else "mx-auto w-full max-w-5xl space-y-4"),
         <.div(

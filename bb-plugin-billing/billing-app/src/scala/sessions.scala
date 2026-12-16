@@ -1602,10 +1602,11 @@ object SessionsView:
                 sentCard(s, tz),
                 sendPanel(s, screen, th)
               ),
-              // The timeline is often wider than the window. It scrolls in its own box, no taller than the window, so the
-              // rest of the page stays put and the box's sticky header and thread names stay in view as it scrolls.
+              // The timeline is often wider than the window. It scrolls in its own box, no taller than the page shows, so
+              // the rest of the page stays put and the box's sticky header and thread names stay in view as it scrolls.
+              // No padding on top: the header sticks below the padding, and what scrolls by would show through it.
               <.div(
-                ^.className := "isolate max-h-[calc(100vh-2rem)] overflow-auto rounded-md border border-border p-2",
+                ^.className := "isolate max-h-[100cqh] overflow-auto rounded-md border border-border px-2 pb-2",
                 timeline(p, s, tz, screen, th)
               )
             )
