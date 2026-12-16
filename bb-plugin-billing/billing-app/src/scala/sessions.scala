@@ -297,26 +297,30 @@ object SessionsView:
 
     private def threadsOf(screen: SessionScreenJs) = new Threads(accounts(screen.threads))
 
-    /** A new screen: the ticks come back from where this session left them, else nothing is ticked. */
+    /** A new screen: the ticks come back from where this session left them, else nothing is ticked. A session just
+      * opened starts the lines of its stretches that have none being written.
+      */
     private def arrive(r: SessionScreenJs): Callback =
       val th        = threadsOf(r)
       val draftable = r.stretches.toVector.filter(l => th.bills(l.threadId) && stateOf(l).draftable).map(_.key).toSet
       val saved     = if r.current >= 0 then savedDrafts.get(r.sessions(r.current).start) else None
-      $.modState(
-        st =>
-          val writing = r.summarizing.toVector.map(root => root -> st.writing.getOrElse(root, js.Date.now())).toMap
-          val sameSession = st.screen.flatMap(sessionRoots).map(_._2.start) == sessionRoots(r).map(_._2.start)
-          st.copy(
-            screen = Some(r),
-            shared = if sameSession then st.shared else None,
-            reading = Reading.Idle,
-            leaving = Set.empty,
-            writing = writing,
-            written = if writing.isEmpty then 0 else st.written,
-            draft = saved.fold(Set.empty[String])(_.intersect(draftable))
-          ),
-        price >> loadShared
-      )
+      $.state.flatMap { before =>
+        val sameSession = before.screen.flatMap(sessionRoots).map(_._2.start) == sessionRoots(r).map(_._2.start)
+        $.modState(
+          st =>
+            val writing = r.summarizing.toVector.map(root => root -> st.writing.getOrElse(root, js.Date.now())).toMap
+            st.copy(
+              screen = Some(r),
+              shared = if sameSession then st.shared else None,
+              reading = Reading.Idle,
+              leaving = Set.empty,
+              writing = writing,
+              written = if writing.isEmpty then 0 else st.written,
+              draft = saved.fold(Set.empty[String])(_.intersect(draftable))
+            ),
+          price >> loadShared >> summarizeSession.unless_(sameSession)
+        )
+      }
 
     private def keysByRoot(screen: SessionScreenJs, draft: Set[String]): Map[String, Vector[String]] =
       val th = threadsOf(screen)
@@ -403,10 +407,15 @@ object SessionsView:
         .filter(l => th.bills(l.threadId) && stateOf(l) == StretchState.Unbilled && !l.fromModel)
         .groupMap(l => th.rootOf(l.threadId))(_.key)
 
+    /** Starts the lines of the session's unbilled stretches that have none being written, for each billing root that
+      * is not being written for already.
+      */
     private def summarizeSession: Callback =
       $.state.flatMap(s =>
         s.screen.fold(Callback.empty)(screen =>
-          Callback.sequence(unsummarized(screen).map((root, keys) => summarize(root, keys)))
+          Callback.sequence(
+            unsummarized(screen).filterNot((root, _) => s.writing.contains(root)).map((root, keys) => summarize(root, keys))
+          )
         )
       )
 
@@ -1415,14 +1424,18 @@ object SessionsView:
                 <.button(
                   ^.`type`    := "button",
                   ^.className := primaryButtonClass,
-                  ^.disabled  := (s.busy || plan.isEmpty || blockers.nonEmpty),
+                  // While lines are being written the notes may still change, and a send refuses notes that changed
+                  // after they were confirmed.
+                  ^.title     := (if s.writing.contains(root) then "Waiting for the lines being written" else ""),
+                  ^.disabled  := (s.busy || plan.isEmpty || blockers.nonEmpty || s.writing.contains(root)),
                   ^.onClick --> send(root, billed = true),
                   "Send to Zoho"
                 ),
                 <.button(
                   ^.`type`    := "button",
                   ^.className := buttonClass,
-                  ^.disabled  := (s.busy || plan.isEmpty),
+                  ^.title     := (if s.writing.contains(root) then "Waiting for the lines being written" else ""),
+                  ^.disabled  := (s.busy || plan.isEmpty || s.writing.contains(root)),
                   ^.onClick --> send(root, billed = false),
                   "Settle without billing"
                 ),

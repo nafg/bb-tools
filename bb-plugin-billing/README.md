@@ -114,14 +114,16 @@ bill first, as a box per thread down a shared time axis:
   with their notes, which can be edited and saved before sending ("Use the
   generated notes" goes back), then "Send to Zoho" or "Settle without
   billing".
-- **Lines and notes.** Until "Write summaries" is pressed a stretch shows your
-  first message in it. The button has the thread-summaries plugin
-  (`bb-plugin-thread-summaries`, which must be installed) write a line per
-  stretch without one, from its summary of what happened in the thread, agent
-  work the stretch set going included, and one paragraph per day from that
-  day's lines; the paragraph is the entry's notes, cached for that exact set
-  of lines. Unbilled client stretches also get their lines, unasked, when
-  their session closes. The run
+- **Lines and notes.** Until it has a line, a stretch shows your first message
+  in it. Opening a session has the thread-summaries plugin
+  (`bb-plugin-thread-summaries`, which must be installed) write a line for
+  each of its unbilled client stretches without one, from its summary of what
+  happened in the thread, agent work the stretch set going included, and one
+  paragraph per day from that day's lines; the paragraph is the entry's notes,
+  cached for that exact set of lines. "Write summaries" starts the same again,
+  and sending waits while lines are being written, since a send refuses notes
+  that changed after you confirmed them. Unbilled client stretches also get
+  their lines, unasked, when their session closes. The run
   can take minutes, so the request only starts it; the plugin publishes a
   `BillingEvent` on the "billing" realtime channel when it ends, and the
   screen reloads or says why it failed. Long stretches are cut at your own
