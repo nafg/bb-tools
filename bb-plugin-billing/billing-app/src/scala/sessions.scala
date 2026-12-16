@@ -23,18 +23,18 @@ object SessionsView:
     event: RealtimeEventJs | Null,
     at: Option[Long],
     goTo: String => Callback)
-  /** `draft` is the set of ticked stretch keys; `plans` the server's pricing of the ticked stretches per billing root;
-    * `shared` the session's shared stretches, decided or not, by billing root, read whatever is ticked (None until
-    * read).
+  /** `draft` is the set of ticked stretch keys; `plans` how far the server has priced the ticked stretches, per billing
+    * root that has any; `shared` the session's shared stretches, decided or not, by billing root, read whatever is
+    * ticked (None until read).
     */
   final case class State(
     screen: Option[SessionScreenJs],
     reading: Reading,
     error: Option[String],
     draft: Set[String],
-    plans: Map[String, PlanJs],
+    plans: Map[String, Pricing],
     shared: Option[Vector[(String, Vector[SharedBlock])]],
-    busy: Boolean,
+    saving: Saving,
     /** The keys of the mark the pointer is over, whose full detail shows in the card at the corner. */
     hover: Option[Vector[String]],
     /** Where the hover card goes, in window pixels: inside the Sessions panel, on the side away from the pointer. */
@@ -43,8 +43,6 @@ object SessionsView:
     writing: Map[String, Double],
     /** How many summary runs have ended since summaries last started being written, while others still run. */
     written: Int,
-    /** How far the save under way has got, when it is made of steps that can be counted. */
-    saving: Option[Count],
     /** When each `Busy` activity under way began, by its id. */
     since: Map[String, Double],
     /** The time the busy indicator's clocks read, advanced every second while anything is under way. */
@@ -66,6 +64,25 @@ object SessionsView:
     /** Entry notes being edited and not saved yet, by billing root and day. */
     notes: Map[(String, String), String]):
     def loading: Boolean = reading != Reading.Idle
+
+    /** While a save runs, nothing else that changes billing is offered. */
+    def busy: Boolean = saving != Saving.Idle
+
+    /** The priced plan of a billing root's ticked stretches, once it has come. */
+    def planOf(root: String): Option[PlanJs] = plans.get(root).collect { case Pricing.Priced(plan) => plan }
+
+  /** Whether a change the page asked for is being saved; one at a time. */
+  enum Saving:
+    case Idle
+
+    /** `progress` is how far it has got, when it is made of steps that can be counted. */
+    case Running(progress: Option[Count])
+
+  /** Where the pricing of a billing root's ticked stretches stands. */
+  enum Pricing:
+    case Pending
+    case Priced(plan: PlanJs)
+    case Failed(why: String)
 
   /** Which session screen to read. */
   enum Read:
@@ -311,12 +328,15 @@ object SessionsView:
         s.screen.fold(Callback.empty) { screen =>
           if screen.current >= 0 then savedDrafts(screen.sessions(screen.current).start) = s.draft
           val byRoot = keysByRoot(screen, s.draft)
-          $.modState(_.copy(plans = Map.empty)) >>
+          // A reply for ticks that have changed since is dropped: the pricing of the new ticks is on its way.
+          def priced(root: String, pricing: Pricing): Callback =
+            $.modState(st => if st.draft == s.draft then st.copy(plans = st.plans + (root -> pricing)) else st)
+          $.modState(_.copy(plans = byRoot.keys.map(_ -> Pricing.Pending).toMap)) >>
             Callback.sequence(byRoot.toVector.map { (root, keys) =>
               Callback.future(
                 rpc(p.call, BillingRpc.Draft(root, subthreads = true, DraftPick.Keys(keys.toSet)))
-                  .map(plan => $.modState(st => if st.draft == s.draft then st.copy(plans = st.plans + (root -> plan)) else st))
-                  .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
+                  .map(plan => priced(root, Pricing.Priced(plan)))
+                  .recover { case e => priced(root, Pricing.Failed(errorMessage(e))) }
               )
             })
         }
@@ -361,10 +381,10 @@ object SessionsView:
     private def saveDecisions(calls: Vector[RpcCall => scala.concurrent.Future[Any]]): Callback =
       $.props.flatMap { p =>
         val all = calls.foldLeft(scala.concurrent.Future.unit)((done, call) => done.flatMap(_ => call(p.call).map(_ => ())))
-        $.modState(_.copy(busy = true)) >>
+        $.modState(_.copy(saving = Saving.Running(None))) >>
           Callback.future(
-            all.map(_ => $.modState(_.copy(busy = false)) >> reloadCurrent)
-              .recover { case e => $.modState(_.copy(busy = false, error = Some(errorMessage(e)))) }
+            all.map(_ => $.modState(_.copy(saving = Saving.Idle)) >> reloadCurrent)
+              .recover { case e => $.modState(_.copy(saving = Saving.Idle, error = Some(errorMessage(e)))) }
           )
       }
 
@@ -459,21 +479,22 @@ object SessionsView:
       $.props.flatMap { p =>
         val keys                     = stretches.map(_.key)
         def from(i: Int): Callback =
-          if i == keys.length then $.modState(_.copy(busy = false, saving = None)) >> reloadCurrent
+          if i == keys.length then $.modState(_.copy(saving = Saving.Idle)) >> reloadCurrent
           else
             Callback.future(
               rpc(p.call, BillingRpc.SetExcluded(stretches(i), out))
-                .map(_ => $.modState(st => st.copy(saving = st.saving.map(_.copy(done = i + 1)))) >> from(i + 1))
+                .map(_ =>
+                  $.modState(_.copy(saving = Saving.Running(Some(Count(i + 1, keys.length, "stretch"))))) >> from(i + 1)
+                )
                 .recover { case e =>
-                  $.modState(st => st.copy(busy = false, saving = None, leaving = st.leaving -- keys, error = Some(errorMessage(e))))
+                  $.modState(st => st.copy(saving = Saving.Idle, leaving = st.leaving -- keys, error = Some(errorMessage(e))))
                 }
             )
         $.modState(
           s =>
             s.copy(
               draft = if out then s.draft -- keys else s.draft ++ keys,
-              busy = true,
-              saving = Some(Count(0, keys.length, "stretch")),
+              saving = Saving.Running(Some(Count(0, keys.length, "stretch"))),
               leaving = s.leaving ++ keys
             ),
           saveDraft
@@ -482,17 +503,18 @@ object SessionsView:
 
     /** What the page is waiting on now, in the order the indicator lists them. */
     def busyNow(s: State): Vector[Busy] =
-      val byRoot  = s.screen.fold(Map.empty[String, Vector[String]])(keysByRoot(_, s.draft))
-      // Ticked roots without a plan yet are being priced, unless pricing failed and said so.
-      val pricing = s.error.isEmpty && byRoot.keys.exists(r => !s.plans.contains(r))
+      val pending = s.plans.values.count(_ == Pricing.Pending)
       Vector(
         Option.when(s.loading)(Busy("loading", "Loading", None)),
         Option.when(!s.loading && s.screen.exists(_.current >= 0) && s.shared.isEmpty)(
           Busy("shared", "Finding shared stretches", None)
         ),
-        Option.when(s.busy)(Busy("saving", "Saving", s.saving)),
-        Option.when(pricing)(
-          Busy("pricing", "Pricing ticked time", Some(Count(byRoot.keys.count(s.plans.contains), byRoot.size, "thread")))
+        s.saving match
+          case Saving.Running(progress) => Some(Busy("saving", "Saving", progress))
+          case Saving.Idle              => None
+        ,
+        Option.when(pending > 0)(
+          Busy("pricing", "Pricing ticked time", Some(Count(s.plans.size - pending, s.plans.size, "thread")))
         ),
         Option.when(s.writing.nonEmpty)(
           Busy("writing", "Writing summaries", Some(Count(s.written, s.written + s.writing.size, "thread")))
@@ -554,7 +576,7 @@ object SessionsView:
 
     private def send(root: String, billed: Boolean): Callback =
       $.props.zip($.state).flatMap { (p, s) =>
-        (s.screen, s.plans.get(root)) match
+        (s.screen, s.planOf(root)) match
           case (Some(screen), Some(plan)) =>
             val keys     = keysByRoot(screen, s.draft).getOrElse(root, Vector.empty)
             val title    = threadsOf(screen).title(root)
@@ -569,13 +591,14 @@ object SessionsView:
               else s"Mark the ${keys.length} ticked stretches of \"$title\" (${hoursMinutes(plan.totalMs)}) as settled without billing?"
             if !dom.window.confirm(question) then Callback.empty
             else
-              $.modState(_.copy(busy = true)) >>
+              $.modState(_.copy(saving = Saving.Running(None))) >>
                 Callback.future(
                   rpc(p.call, BillingRpc.Submit(root, subthreads = true, DraftPick.Keys(keys.toSet), billed, confirmedOf(plan)))
                     .map(r =>
-                      $.modState(st => st.copy(busy = false, draft = st.draft -- keys, sent = recordOf(r))) >> reloadCurrent
+                      $.modState(st => st.copy(saving = Saving.Idle, draft = st.draft -- keys, sent = recordOf(r))) >>
+                        reloadCurrent
                     )
-                    .recover { case e => $.modState(_.copy(busy = false, error = Some(errorMessage(e)))) }
+                    .recover { case e => $.modState(_.copy(saving = Saving.Idle, error = Some(errorMessage(e)))) }
                 )
           case _                          => Callback.empty
       }
@@ -1351,7 +1374,7 @@ object SessionsView:
         <.div(
           ^.className := "space-y-2",
           byRoot.toVector.sortBy(_._1).map { (root, keys) =>
-            val plan     = s.plans.get(root)
+            val plan     = s.planOf(root)
             val blockers = plan.fold(Vector.empty[String])(_.blockers.toVector)
             val missing  = screen.stretches.toVector.count(l => keys.contains(l.key) && !l.fromModel)
             <.div(
@@ -1362,10 +1385,12 @@ object SessionsView:
                 <.span(^.className := "font-medium", th.title(root)),
                 <.span(
                   ^.className := "text-xs text-muted-foreground",
-                  plan.fold("pricing…")(pl =>
-                    s"${keys.length} stretches · ${hoursMinutes(pl.totalMs)} → " +
-                      pl.entries.map(e => s"${Words.dayLabel(e.day)} ${e.logTime}").mkString(", ")
-                  )
+                  s.plans.get(root) match
+                    case Some(Pricing.Priced(pl)) =>
+                      s"${keys.length} stretches · ${hoursMinutes(pl.totalMs)} → " +
+                        pl.entries.map(e => s"${Words.dayLabel(e.day)} ${e.logTime}").mkString(", ")
+                    case Some(Pricing.Failed(why)) => s"could not be priced: $why"
+                    case Some(Pricing.Pending) | None => "pricing…"
                 )
               ),
               plan.filter(_.entries.length > 0).map(entriesPreview(root, _, s)),
@@ -1554,7 +1579,7 @@ object SessionsView:
 
   val Component = ScalaComponent
     .builder[Props]("SessionsView")
-    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, Map.empty, shared = None, busy = false, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, saving = None, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None, sent = None, notes = Map.empty))
+    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, Map.empty, shared = None, saving = Saving.Idle, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None, sent = None, notes = Map.empty))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .componentDidMount(x => x.backend.read(Read.At(x.props.at)) >> x.backend.startClock)
