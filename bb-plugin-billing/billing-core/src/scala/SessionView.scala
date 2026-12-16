@@ -69,7 +69,9 @@ object SessionView:
     * stretch the recorder cut at midnight is one piece of work) or both are tiny and close together.
     */
   private def joins(prev: Mark, s: SessionStretch): Boolean =
-    val sameKind   = prev.members.last.state.getClass == s.state.getClass
+    // The same case of StretchState, whatever it holds. Not getClass: in the page's Scala.js build the cases without
+    // fields (unbilled, left out) have the same class, which joined left-out time and unbilled time into one mark.
+    val sameKind   = prev.members.last.state.ordinal == s.state.ordinal
     val contiguous = s.window.start == prev.end
     val tinyNear   = s.durationMs < TinyMs && prev.members.forall(_.durationMs < TinyMs) &&
       s.window.start - prev.end <= ClusterGapMs

@@ -70,6 +70,12 @@ class SessionViewTest extends munit.FunSuite:
   test("touching stretches in different states stay separate marks"):
     val sent = stretch("a", 120, 300).copy(state = StretchState.Sent("s1"))
     assertEquals(SessionView.marks(Seq(stretch("a", 0, 120), sent)).length, 2)
+    // Time that can be ticked must not hide in a left-out mark.
+    val leftOut = stretch("a", 0, 1).copy(state = StretchState.LeftOut)
+    assertEquals(
+      SessionView.marks(Seq(leftOut, stretch("a", 1, 7))).map(_.members.map(_.state)),
+      Vector(Vector(StretchState.LeftOut), Vector(StretchState.Unbilled))
+    )
 
   test("tiny stretches close together in different states stay separate marks"):
     val givenAway = stretch("a", 8, 9).copy(state = StretchState.GivenAway(Set("b")))
