@@ -600,7 +600,7 @@ object SessionsView:
             val question =
               if billed then
                 s"Send ${hoursMinutes(sentMs)} for \"$title\" to ${targetText(plan)} as ${counted(toZoho(plan), "Zoho entry")}?\n\n$entries\n\nThe ${keys.length} ticked stretches count as billed from then on."
-              else s"Mark the ${keys.length} ticked stretches of \"$title\" (${hoursMinutes(plan.totalMs)}) as settled without billing?"
+              else s"Mark the ${keys.length} ticked stretches of \"$title\" (${Durations.short(plan.totalMs.toLong)}) as settled without billing?"
             if !dom.window.confirm(question) then Callback.empty
             else
               $.modState(_.copy(saving = Saving.Running(None))) >>
@@ -773,14 +773,14 @@ object SessionsView:
         case Mark.One(st)  =>
           (
             look(st.state),
-            s"${hoursMinutes(st.durationMs.toDouble)} ${clock(st.window.start.toDouble, tz)} · ${word(st.state)}",
+            s"${Durations.short(st.durationMs)} ${clock(st.window.start.toDouble, tz)} · ${word(st.state)}",
             st.text.getOrElse("")
           )
         case Mark.Cluster(f, _) =>
           val states = members.map(m => word(m.state)).distinct
           (
             look(f.state) + " border-dotted",
-            s"$parts ${if tiny then "short" else "parts"} · ${hoursMinutes(pm.mark.durationMs.toDouble)} ${clock(f.window.start.toDouble, tz)}" +
+            s"$parts ${if tiny then "short" else "parts"} · ${Durations.short(pm.mark.durationMs)} ${clock(f.window.start.toDouble, tz)}" +
               (if states.length > 1 then " · mixed" else s" · ${states.head}"),
             members.flatMap(_.text).headOption.getOrElse("")
           )
@@ -1051,7 +1051,7 @@ object SessionsView:
                   ". Click to change."
             <.div(
               ^.key       := s"shared-${run.keys.head}-$t",
-              ^.title     := s"${clock(run.start.toDouble, tz)}–${clock(run.end.toDouble, tz)} · ${hoursMinutes(run.durationMs.toDouble)} shared with $others" +
+              ^.title     := s"${clock(run.start.toDouble, tz)}–${clock(run.end.toDouble, tz)} · ${Durations.short(run.durationMs)} shared with $others" +
                 (if run.blocks.length > 1 then s" (${run.blocks.length} stretches)" else "") + s" · $status",
               ^.className := "absolute z-20 cursor-pointer rounded-sm hover:ring-2 hover:ring-primary " +
                 (if share == Share.Undecided then "border border-amber-500 " else "") +
@@ -1079,7 +1079,7 @@ object SessionsView:
               "height" -> (q.yBottom - q.yTop),
               "width"  -> cols.left(layout.columns)
             ),
-            s"${hoursMinutes(q.durationMs.toDouble)} with no attention on any thread"
+            s"${Durations.short(q.durationMs)} with no attention on any thread"
           )
         }.toVdomArray,
         (onBoxes ++ inLanes).map { (g, i, lane) =>
@@ -1145,7 +1145,7 @@ object SessionsView:
           <.div(^.className := "font-semibold", first.title),
           <.div(
             ^.className := "tabular-nums",
-            s"${clock(first.start, tz)}–${clock(last.end, tz)} · ${hoursMinutes(total)} recorded" +
+            s"${clock(first.start, tz)}–${clock(last.end, tz)} · ${Durations.short(total.toLong)} recorded" +
               (if lines.length > 1 then s" · ${lines.length} stretches" else "")
           ),
           <.div(^.className := "text-muted-foreground", stateLine),
@@ -1315,7 +1315,7 @@ object SessionsView:
               ^.className := "flex flex-wrap gap-2",
               <.span(^.className := "font-medium", Words.dayLabel(e.day)),
               <.span(^.className := "font-medium tabular-nums", e.logTime),
-              <.span(^.className := "text-muted-foreground", s"(${hoursMinutes(e.exactMs)} recorded)"),
+              <.span(^.className := "text-muted-foreground", s"(${Durations.short(e.exactMs.toLong)} recorded)"),
               <.span(^.className := "text-muted-foreground", Words.lessMinutes(e.lessMinutes.toLong)).when(e.lessMinutes > 0),
               <.span(
                 ^.className := "text-muted-foreground",
@@ -1369,7 +1369,7 @@ object SessionsView:
                 case Some(target) =>
                   s"Sent to Zoho ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\" to ${Words.target(target)}"
                 case None         =>
-                  s"Settled without billing ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\", ${counted(r.spans.length, "stretch")}, ${hoursMinutes(r.spans.map(sp => sp.end - sp.start).sum.toDouble)}"
+                  s"Settled without billing ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\", ${counted(r.spans.length, "stretch")}, ${Durations.short(r.spans.map(sp => sp.end - sp.start).sum)}"
             ),
             <.button(
               ^.`type`    := "button",
@@ -1418,7 +1418,7 @@ object SessionsView:
                   ^.className := "text-xs text-muted-foreground",
                   s.plans.get(root) match
                     case Some(Pricing.Priced(pl)) =>
-                      s"${keys.length} stretches · ${hoursMinutes(pl.totalMs)} → " +
+                      s"${keys.length} stretches · ${Durations.short(pl.totalMs.toLong)} → " +
                         pl.entries.map(e => s"${Words.dayLabel(e.day)} ${e.logTime}").mkString(", ")
                     case Some(Pricing.Failed(why)) => s"could not be priced: $why"
                     case Some(Pricing.Pending) | None => "pricing…"
@@ -1532,7 +1532,7 @@ object SessionsView:
                     <.button(
                       ^.key       := ss.start,
                       ^.`type`    := "button",
-                      ^.title     := s"${ss.threads} threads, ${hoursMinutes(ss.end - ss.start)} long",
+                      ^.title     := s"${ss.threads} threads, ${Durations.short((ss.end - ss.start).toLong)} long",
                       ^.className := "rounded border px-2 py-0.5 text-[11px] " +
                         (if i == screen.current then "border-primary bg-primary text-primary-foreground"
                          else if left then "border-border font-semibold hover:bg-accent"
@@ -1540,7 +1540,7 @@ object SessionsView:
                       ^.disabled  := s.loading,
                       ^.onClick --> go(i),
                       s"${shortDay(ss.start, tz)} ${clock(ss.start, tz)}" +
-                        (if left then s" · ${hoursMinutes(ss.unbilledMs)} to bill" else "")
+                        (if left then s" · ${Durations.short(ss.unbilledMs.toLong)} to bill" else "")
                     )
                   }.toVdomArray
                 )
@@ -1556,7 +1556,7 @@ object SessionsView:
                 ),
                 <.span(
                   ^.className := "text-sm font-medium",
-                  s"${stamp(ref.start, tz)} to ${clock(ref.end, tz)} · ${hoursMinutes(ref.end - ref.start)} · ${ref.threads} threads"
+                  s"${stamp(ref.start, tz)} to ${clock(ref.end, tz)} · ${Durations.short((ref.end - ref.start).toLong)} · ${ref.threads} threads"
                 ),
                 <.button(
                   ^.`type`    := "button",
