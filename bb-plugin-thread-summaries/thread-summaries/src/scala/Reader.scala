@@ -9,6 +9,8 @@ import scala.scalajs.js
 
 /** A thread as the plugin describes it.
   *
+  * @param originPluginId
+  *   the plugin that started it, when bb says one did
   * @param startedFrom
   *   for a hidden thread, the thread it does work for: a workflow worker's owner, or the thread a side chat was
   *   opened from. A hidden thread without one is bb's own worker (recap, billing, an automation).
@@ -19,6 +21,7 @@ final case class ThreadInfo(
   projectId: String,
   parentThreadId: Option[String],
   hidden: Boolean,
+  originPluginId: Option[String],
   startedFrom: Option[String],
   archivedAt: Option[Long],
   createdAt: Long,
@@ -38,6 +41,7 @@ object ThreadInfo:
       str(row.projectId),
       id(row.parentThreadId),
       str(row.visibility) == "hidden",
+      id(row.originPluginId),
       id(row.lifecycleOwnerThreadId).orElse(id(row.sourceThreadId)),
       number(row.archivedAt).map(_.toLong),
       number(row.createdAt).map(_.toLong).getOrElse(0L),
@@ -95,11 +99,14 @@ final class Reader(bb: BbApi, store: Store)(using ExecutionContext):
     val text = data.input.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold("")(
       _.iterator.filter(b => str(b.`type`) == "text").map(b => str(b.text)).mkString
     ).trim
-    val spawned = isDefined(data.target) && str(data.target.kind) == "thread-start" && str(data.source) == "spawn"
+    val startsThread = isDefined(data.target) && str(data.target.kind) == "thread-start"
+    val spawned      = startsThread && str(data.source) == "spawn"
     val from =
       Option(str(data.senderThreadId)).filter(_.nonEmpty).map(Sender.Thread(_))
         .orElse(Option.when(str(data.initiator) == "system")(Sender.Bb(Option(str(data.systemMessageKind)).filter(_.nonEmpty).getOrElse("system"))))
         .orElse(Option(str(data.originPluginId)).filter(_.nonEmpty).map(Sender.Plugin(_)))
+        // Before bb stamped a plugin's first message, only the thread said which plugin started it.
+        .orElse(Option.when(startsThread)(info.originPluginId.filter(activitycore.PluginThreads.startsThreadsByItself).map(Sender.Plugin(_))).flatten)
         .orElse(Option.when(text.startsWith("[bb "))(Sender.Bb(text.drop(4).takeWhile(c => c != ' ' && c != ']'))))
         // The first message of a spawned thread is stamped as the user's; it is the parent's, or the workflow owner's.
         .orElse(Option.when(spawned)(info.contextThreadId.map(Sender.Thread(_))).flatten)
