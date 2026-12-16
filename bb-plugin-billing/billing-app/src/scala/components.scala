@@ -1,12 +1,9 @@
 package billingapp
 
 import billingcore.{
-  Allocation,
   BillingEvent,
   BillingRpc,
-  BlockKey,
   CivilDate,
-  Durations,
   MappingSource,
   ProjectZoho,
   Reply,

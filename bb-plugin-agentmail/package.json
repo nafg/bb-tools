@@ -6,7 +6,7 @@
     "bbPluginSdk": "^0.6.216"
   },
   "scripts": {
-    "build": "bleep --directory .. link agentmail && cp ../.bleep/builds/normal/.bloop/agentmail/link-output/debug/js/main.js server.js && bleep --directory .. link agentmail-app && cp ../.bleep/builds/normal/.bloop/agentmail-app/link-output/debug/js/main.js app-core.cjs",
+    "build": "bleep --directory .. link agentmail && cp ../.bleep/projects/agentmail/builds/normal/link-output/debug/js/main.js server.js && bleep --directory .. link agentmail-app && cp ../.bleep/projects/agentmail-app/builds/normal/link-output/debug/js/main.js app-core.cjs",
     "test": "bleep --directory .. test agentmail-core-test"
   },
   "bb": {

@@ -1,6 +1,6 @@
 package billingapp
 
-import activitycore.{Session, Sessions, Window}
+import activitycore.{Session, Window}
 
 import billingcore.*
 import japgolly.scalajs.react.*
@@ -570,7 +570,7 @@ object SessionsView:
 
     /** Gives every undecided shared stretch of the open session that has exactly one client thread to that thread. */
     private def settleSole: Callback =
-      $.props.zip($.state).flatMap { (p, s) =>
+      $.state.flatMap { s =>
         (s.screen.flatMap(sessionRoots), s.shared) match
           case (Some((_, period)), Some(shared)) =>
             val roots = shared.collect {
@@ -1158,7 +1158,7 @@ object SessionsView:
     /** The session's threads never marked as client work or not, by name: their time can be neither billed nor left
       * aside until they are. A click goes to the thread and opens where it bills.
       */
-    private def unmarkedLine(s: State, screen: SessionScreenJs, th: Threads): VdomNode =
+    private def unmarkedLine(screen: SessionScreenJs, th: Threads): VdomNode =
       val ids = screen.stretches.toVector.map(_.threadId).distinct.filter(th.billing(_) == Billing.Unmarked)
       if ids.isEmpty then EmptyVdom
       else
@@ -1375,7 +1375,7 @@ object SessionsView:
         )
       }
 
-    private def sendPanel(p: Props, s: State, tz: String, screen: SessionScreenJs, th: Threads): VdomNode =
+    private def sendPanel(s: State, screen: SessionScreenJs, th: Threads): VdomNode =
       val byRoot = keysByRoot(screen, s.draft)
       if byRoot.isEmpty then
         <.div(^.className := "text-xs text-muted-foreground", "Nothing is ticked. Click a stretch to tick it.")
@@ -1580,10 +1580,10 @@ object SessionsView:
                     s"$ticked of ${tickable.length} tickable stretches ticked"
                   ).when(tickable.nonEmpty)
                 },
-                unmarkedLine(s, screen, th),
+                unmarkedLine(screen, th),
                 sharedLine(s),
                 sentCard(s, tz),
-                sendPanel(p, s, tz, screen, th)
+                sendPanel(s, screen, th)
               ),
               <.div(^.className := "rounded-md border border-border p-2", timeline(p, s, tz, screen, th))
             )

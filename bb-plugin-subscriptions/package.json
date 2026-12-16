@@ -4,7 +4,7 @@
   "type": "module",
   "engines": { "bbPluginSdk": "^0.6.0" },
   "scripts": {
-    "build": "bleep --directory .. link subscriptions && cp ../.bleep/builds/normal/.bloop/subscriptions/link-output/debug/js/main.js server.js",
+    "build": "bleep --directory .. link subscriptions && cp ../.bleep/projects/subscriptions/builds/normal/link-output/debug/js/main.js server.js",
     "test": "bleep --directory .. test subscriptions-core-test",
     "reload": "npm run build && bb plugin reload subscriptions"
   },
