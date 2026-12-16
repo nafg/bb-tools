@@ -17,14 +17,15 @@ final case class SubmissionPlan(
 
 object Submissions:
   /** `windows` is the draft: the stretches ticked for this submission, of the covered `threads`. `intervals` is the
-    * recording of every thread (day-split, unclipped), for the shared stretches.
+    * recording of every thread (day-split, unclipped), for the shared stretches. `bills` says whether a thread is
+    * client work.
     */
   def plan(
     threads: Seq[String],
     windows: Vector[Window],
     intervals: Seq[DayInterval],
     decisions: Map[BlockKey, Allocation],
-    billability: String => Billability): SubmissionPlan =
+    bills: String => Boolean): SubmissionPlan =
     val range    = threads.toSet
     val included = windows.filter(w => range(w.threadId)).sortBy(w => (w.start, w.threadId))
     def includedMs(threadId: String, start: Long, end: Long): Long =
@@ -38,13 +39,7 @@ object Submissions:
     val decided                          = Decisions.resolve(relevant, decisions)
     val (decidedBlocks, undecidedBlocks) = relevant.partition(b => decided.contains(b.key))
     // A stretch needs a decision only when a billable thread is in it.
-    val undecided                        = undecidedBlocks.filter(b =>
-      b.threadIds.exists(t =>
-        billability(t) match
-          case Billability.Billable(_) => true
-          case Billability.NotBillable => false
-      )
-    )
+    val undecided                        = undecidedBlocks.filter(_.threadIds.exists(bills))
 
     val byDay = scala.collection.mutable.Map.empty[String, Long].withDefaultValue(0L)
     // Time alone: segments where exactly one thread is active are not blocks; take each window minus its block overlap.
@@ -70,13 +65,9 @@ object Submissions:
     )
 
   /** The one-click decision for a plan: every undecided stretch with exactly one billable thread goes to it. */
-  def soleBillableDecisions(undecided: Vector[OverlapBlock], billability: String => Billability): Vector[Decision] =
+  def soleBillableDecisions(undecided: Vector[OverlapBlock], bills: String => Boolean): Vector[Decision] =
     undecided.flatMap { block =>
-      block.threadIds.filter(t =>
-        billability(t) match
-          case Billability.Billable(_) => true
-          case Billability.NotBillable => false
-      ).toList match
+      block.threadIds.filter(bills).toList match
         case only :: Nil => Some(Decision(block.key, Allocation.WholeTo(only)))
         case _           => None
     }

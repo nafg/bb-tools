@@ -7,20 +7,6 @@ import scala.scalajs.js.JSConverters.*
 
 /** The backend's answers as the frontend and CLI receive them. */
 object Json:
-  /** `{ kind: "thread", threadId }`, `{ kind: "project" }`, or null. */
-  def source(source: Option[MappingSource]): js.Dynamic =
-    source match
-      case Some(MappingSource.Thread(id)) => js.Dynamic.literal("kind" -> "thread", "threadId" -> id)
-      case Some(MappingSource.Project)    => js.Dynamic.literal("kind" -> "project")
-      case None                           => null
-
-  def resolved(r: Resolved): js.Dynamic =
-    r.billability match
-      case Billability.Billable(target) =>
-        js.Dynamic.literal("billable" -> true, "target" -> targetJs(target), "source" -> source(r.source))
-      case Billability.NotBillable      =>
-        js.Dynamic.literal("billable" -> false, "target" -> null, "source" -> source(r.source))
-
   def targetJs(target: ZohoTarget): js.Dynamic =
     js.Dynamic.literal(
       "projectId"    -> target.projectId,
@@ -100,7 +86,7 @@ object Json:
         case Right(MappingEntry.Absent)      => js.Dynamic.literal("kind" -> "inherit")
         case Left(problem)                   => js.Dynamic.literal("kind" -> "invalid", "problem" -> problem)
       ),
-      "resolved" -> resolved(m.resolved),
+      "resolved" -> WireJs.toJs(m.resolved.encode),
       "choices"  -> m.choices.map(targetJs).toJSArray
     )
 
@@ -232,16 +218,11 @@ object Json:
         js.Dynamic.literal(
           "root"   -> l.root.threadId,
           "blocks" -> blocks.map((b, a) =>
-            WireJs.toJs(SharedBlock(b, b.threadIds.filter(billableIn(l)), a).encode)
+            WireJs.toJs(SharedBlock(b, b.threadIds.filter(l.bills), a).encode)
           ).toJSArray
         )
       ).toJSArray
     )
-
-  private def billableIn(l: LedgerResult): String => Boolean = t =>
-    l.billability(t) match
-      case Billability.Billable(_) => true
-      case Billability.NotBillable => false
 
   /** A plan as the send confirmation shows it: the stretches without their conversations, which the form does not show
     * and which take a long thread's request past bb's 64 KiB limit on a request for input.

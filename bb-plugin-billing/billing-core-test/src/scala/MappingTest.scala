@@ -8,14 +8,14 @@ class MappingTest extends munit.FunSuite:
     val entries: String => MappingEntry = { case "child" => MappingEntry.Assigned(acme); case _ => MappingEntry.Absent }
     assertEquals(
       Mapping.resolve("child", Seq("parent", "root"), entries, Some(ProjectRule.Default(globex))),
-      Resolved(Billability.Billable(acme), Some(MappingSource.Thread("child")))
+      Resolved.Billable(acme, MappingSource.Thread("child"))
     )
 
   test("an absent entry inherits from the nearest ancestor before the project default"):
     val entries: String => MappingEntry = { case "root" => MappingEntry.Assigned(acme); case _ => MappingEntry.Absent }
     assertEquals(
       Mapping.resolve("child", Seq("parent", "root"), entries, Some(ProjectRule.Default(globex))),
-      Resolved(Billability.Billable(acme), Some(MappingSource.Thread("root")))
+      Resolved.Billable(acme, MappingSource.Thread("root"))
     )
 
   test("an explicit null stops inheritance and the project default"):
@@ -26,13 +26,13 @@ class MappingTest extends munit.FunSuite:
     }
     assertEquals(
       Mapping.resolve("child", Seq("parent", "root"), entries, Some(ProjectRule.Default(globex))),
-      Resolved(Billability.NotBillable, Some(MappingSource.Thread("parent")))
+      Resolved.NotClientWork(MappingSource.Thread("parent"))
     )
 
   test("with no entry anywhere the project default applies"):
     assertEquals(
       Mapping.resolve("child", Seq("parent"), _ => MappingEntry.Absent, Some(ProjectRule.Default(globex))),
-      Resolved(Billability.Billable(globex), Some(MappingSource.Project))
+      Resolved.Billable(globex, MappingSource.Project)
     )
 
   test("a thread follows its parent's bb project rule, not its own project's"):
@@ -46,14 +46,25 @@ class MappingTest extends munit.FunSuite:
   test("a bb project marked not client work decides, unlike one that says nothing"):
     assertEquals(
       Mapping.resolve("child", Seq("parent"), _ => MappingEntry.Absent, Some(ProjectRule.NotClientWork)),
-      Resolved(Billability.NotBillable, Some(MappingSource.Project))
+      Resolved.NotClientWork(MappingSource.Project)
     )
 
   test("no entry anywhere and no project default means not billable"):
     assertEquals(
       Mapping.resolve("child", Seq("parent"), _ => MappingEntry.Absent, None),
-      Resolved(Billability.NotBillable, None)
+      Resolved.Unchosen
     )
+
+  test("each answer survives the wire, and a client with no rule behind it is not taken for any of them"):
+    val answers = Vector(
+      Resolved.Billable(acme, MappingSource.Thread("t")),
+      Resolved.Billable(acme, MappingSource.Project),
+      Resolved.NotClientWork(MappingSource.Thread("t")),
+      Resolved.NotClientWork(MappingSource.Project),
+      Resolved.Unchosen
+    )
+    assertEquals(answers.map(r => Resolved.decode(r.encode)), answers.map(Some(_)))
+    assertEquals(Resolved.decode(Wire.obj("target" -> acme.encode)), None)
 
   test("a thread may choose only a Zoho project and task its bb project bills to"):
     val mapped = Seq(ProjectZoho("p1", "t1"), ProjectZoho("p2", "t2"))

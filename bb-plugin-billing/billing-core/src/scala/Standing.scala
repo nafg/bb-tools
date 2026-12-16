@@ -22,9 +22,12 @@ enum Standing(val label: String):
   def needsDecision: Boolean = this == ArchivedToSettle || this == Undecided
 
 object Standing:
-  def of(billable: Boolean, decided: Boolean, unbilledMs: Long, archived: Boolean, billedBefore: Boolean): Standing =
-    if !billable then if !decided && unbilledMs > 0 then Undecided else NotClientWork
-    else if unbilledMs <= 0 then if billedBefore then Settled else NothingRecorded
-    else if archived then ArchivedToSettle
-    else if billedBefore then OpenPartlyBilled
-    else OpenUnbilled
+  def of(resolved: Resolved, unbilledMs: Long, archived: Boolean, billedBefore: Boolean): Standing =
+    resolved match
+      case Resolved.Unchosen         => if unbilledMs > 0 then Undecided else NotClientWork
+      case Resolved.NotClientWork(_) => NotClientWork
+      case Resolved.Billable(_, _)   =>
+        if unbilledMs <= 0 then if billedBefore then Settled else NothingRecorded
+        else if archived then ArchivedToSettle
+        else if billedBefore then OpenPartlyBilled
+        else OpenUnbilled

@@ -9,10 +9,7 @@ class SubmissionsTest extends munit.FunSuite:
   private def win(thread: String, from: Int, to: Int)  = Window(thread, Day, at(from), at(to))
   private def minutes(n: Int): Long                    = n * 60_000L
 
-  private val acme                               = ZohoTarget("p1", "Acme", "t1", "Development", "c1", "Acme Inc")
-  private val billability: String => Billability =
-    case "a" | "b" => Billability.Billable(acme)
-    case _         => Billability.NotBillable
+  private val billability: String => Boolean = Set("a", "b")
 
   // a: 0-30 alone; a+scratch share 30-40; a 40-50 alone; b 60-80 alone
   private val recording = Seq(span("a", 0, 50), span("scratch", 30, 40), span("b", 60, 80))

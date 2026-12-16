@@ -124,7 +124,8 @@ final case class LedgerResult(
   titles: Map[String, String],
   /** The day-split recording of every thread involved, for the shared-time arithmetic of a draft. */
   recording: Vector[DayInterval],
-  billability: String => Billability,
+  /** Whether a thread of the ledger or of its shared stretches is client work. */
+  bills: String => Boolean,
   projectId: String):
   def coveredIds: Vector[String] = covered.map(_.threadId)
 
@@ -386,10 +387,7 @@ final class Service(
     yield Context(resolution, summaries, projects, rules)
 
   def resolve(threadId: String): Future[Resolved] =
-    resolveWithContext(Seq(threadId)).map(_.resolution.resolved.getOrElse(
-      threadId,
-      Resolved(Billability.NotBillable, None)
-    ))
+    resolveWithContext(Seq(threadId)).map(_.resolution.resolved.getOrElse(threadId, Resolved.Unchosen))
 
   /** What the store says about every thread's recording: the submissions' spans and the struck-out stretches, as the
     * ledger cuts with them, the time decisions gave to other threads, and how many submissions touch each thread.
@@ -438,7 +436,7 @@ final class Service(
       parentThreadId = summary.parentThreadId,
       createdAt = summary.createdAt,
       archivedAt = summary.archivedAt,
-      resolved = ctx.resolution.resolved.getOrElse(threadId, Resolved(Billability.NotBillable, None)),
+      resolved = ctx.resolution.resolved.getOrElse(threadId, Resolved.Unchosen),
       totals = totals,
       submissions = submissions,
       firstActivity = recording.map(_.start).minOption,
@@ -619,7 +617,7 @@ final class Service(
 
   /** Where a thread bills, when it does. */
   private def billsTo(ctx: Context, threadId: String): Option[ZohoTarget] =
-    ctx.resolution.resolved.get(threadId).map(_.billability).collect { case Billability.Billable(z) => z }
+    ctx.resolution.resolved.get(threadId).flatMap(_.target)
 
   /** One session's threads and stretches, with the lines the ledger would show. */
   private def sessionDetail(
@@ -794,13 +792,8 @@ final class Service(
       candidates = root +: subs
       ctx <- resolveWithContext(candidates)
       led        = ledgerOf()
-      rootRes    = ctx.resolution.resolved.getOrElse(root, Resolved(Billability.NotBillable, None))
-      target     = rootRes.billability match
-                     case Billability.Billable(t) => Some(t)
-                     case Billability.NotBillable => None
-      coveredIds = candidates.filter { t =>
-                     ctx.resolution.resolved.get(t).map(_.billability) == target.map(Billability.Billable.apply)
-                   }
+      target     = billsTo(ctx, root)
+      coveredIds = candidates.filter(t => target.nonEmpty && billsTo(ctx, t) == target)
       // The recording is read from before the oldest covered thread began up to now, on whole local days: stretches
       // and shared-stretch keys are cut on the recording itself, so a submission's edge or a cut inside a day never
       // moves a boundary, and cached lines and decisions keep matching.
@@ -809,9 +802,7 @@ final class Service(
       result    <- intervals match
                      case Left(error) => Future.successful(Left(error))
                      case Right(raw)  =>
-                       val split                              = Intervals.splitByDay(raw, cal)
-                       val billability: String => Billability =
-                         t => ctx.resolution.resolved.get(t).map(_.billability).getOrElse(Billability.NotBillable)
+                       val split = Intervals.splitByDay(raw, cal)
                        Future.traverse(coveredIds)(t => conversationOf(t).map(t -> _)).map(_.toMap).flatMap { messages =>
                          // Long windows are cut at the user's message times, so each line is one stretch of work.
                          val withSplit = split.flatMap { i =>
@@ -853,16 +844,14 @@ final class Service(
                                        ).map(_.window)
                            // Shared stretches are cut on the recording as recorded, not as this ledger cut its own
                            // threads' long windows, so every ledger holding a stretch gives it the same key.
-                           shared    = Submissions.plan(coveredIds, open, split, store.decisions(), billability)
+                           shared    = Submissions.plan(coveredIds, open, split, store.decisions(), billsTo(ctx, _).nonEmpty)
                            blocks    = shared.undecided.map(_ -> None) ++ shared.decided.map((b, a) => b -> Some(a))
                            others    = blocks.map(_._1).flatMap(_.threadIds).distinct.filterNot(coveredIds.contains)
                            otherSummaries     <- Future.traverse(others)(t => threadSummary(t).map(t -> _)).map(_.toMap)
                            // Whether the other threads of the shared stretches are client work: a stretch shared with
                            // another client thread has two client threads, not one.
                            othersCtx          <- resolveWithContext(others)
-                           everyBillability   = (t: String) =>
-                                                  ctx.resolution.resolved.get(t).orElse(othersCtx.resolution.resolved.get(t))
-                                                    .map(_.billability).getOrElse(Billability.NotBillable)
+                           everyBills         = (t: String) => billsTo(ctx, t).orElse(billsTo(othersCtx, t)).nonEmpty
                            titles            = (ctx.summaries ++ otherSummaries).map((t, s) => t -> s.title)
                            described         <- summaries.lines(stretches.map(_.window))
                            lines             = stretches.map { st =>
@@ -899,10 +888,9 @@ final class Service(
                              root = accountOf(root),
                              covered = coveredIds.map(accountOf),
                              leftOut = subs.filterNot(coveredIds.contains).map(t =>
-                               accountOf(t) -> (ctx.resolution.resolved.get(t).map(_.billability) match
-                                 case Some(Billability.Billable(z)) =>
-                                   s"bills to ${z.customerName}: ${z.projectName} / ${z.taskName}"
-                                 case _                             => "not client work"
+                               accountOf(t) -> (ctx.resolution.resolved.getOrElse(t, Resolved.Unchosen) match
+                                 case r: Resolved.Billable => s"bills to ${Words.billsTo(r)}"
+                                 case r                    => Words.billsTo(r)
                                )
                              ),
                              target = target,
@@ -915,7 +903,7 @@ final class Service(
                              summariesAvailable = available,
                              titles = titles,
                              recording = split,
-                             billability = everyBillability,
+                             bills = everyBills,
                              projectId = ctx.summaries.get(root).map(_.projectId).getOrElse("")
                            )
                          )
@@ -929,7 +917,7 @@ final class Service(
   /** The stretches of a draft as the summarizer sees them, and the days it would write notes for. */
   private def toDescribe(l: LedgerResult, keys: Set[String]): (Vector[Window], Vector[summaries.DayToNote]) =
     val chosen = draftLines(l, keys)
-    val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.billability)
+    val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.bills)
     val stretches = chosen.map(_.stretch.window)
     (
       stretches,
@@ -1004,7 +992,7 @@ final class Service(
   def draft(l: LedgerResult, keys: Set[String]): Future[PlanResult] =
     val root   = l.root.threadId
     val chosen = draftLines(l, keys)
-    val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.billability)
+    val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.bills)
     for
       increment <- incrementMinutes()
       // Read again: the ledger may have been kept from before a line was written.
@@ -1295,7 +1283,7 @@ final class Service(
   def decideSoleBillable(root: String, subthreads: Boolean, within: Option[Period]): Future[Either[String, Int]] =
     ledger(root, subthreads).map(_.map { l =>
       val allowed   = decidable()
-      val decisions = Submissions.soleBillableDecisions(undecidedWithin(l, within), l.billability)
+      val decisions = Submissions.soleBillableDecisions(undecidedWithin(l, within), l.bills)
         .filter(d => allowed(d.key, Some(d.allocation)).isRight)
       decisions.foreach { d =>
         Decisions.piecesOf(d.key, store.decisions().keys).foreach(store.deleteDecision)

@@ -38,7 +38,7 @@ object Mapping:
     (ancestorsParentFirst.reverse :+ threadId).iterator.flatMap(ruleOf(_)).nextOption()
 
   /** Where a thread's time belongs: its own entry if it has one, else the nearest ancestor's (parent first), else the
-    * bb project's default when it has one. Nothing anywhere means not billable.
+    * bb project's rule when it has one. Nothing anywhere leaves it unchosen.
     */
   def resolve(
     threadId: String,
@@ -48,44 +48,58 @@ object Mapping:
     (threadId +: ancestorsParentFirst).iterator
       .map(t => t -> entries(t))
       .collectFirst {
-        case (t, MappingEntry.Assigned(target)) => Resolved(Billability.Billable(target), Some(MappingSource.Thread(t)))
-        case (t, MappingEntry.Unbillable)       => Resolved(Billability.NotBillable, Some(MappingSource.Thread(t)))
+        case (t, MappingEntry.Assigned(target)) => Resolved.Billable(target, MappingSource.Thread(t))
+        case (t, MappingEntry.Unbillable)       => Resolved.NotClientWork(MappingSource.Thread(t))
       }
       .getOrElse(
         projectRule match
-          case Some(ProjectRule.Default(target)) => Resolved(Billability.Billable(target), Some(MappingSource.Project))
-          case Some(ProjectRule.NotClientWork)   => Resolved(Billability.NotBillable, Some(MappingSource.Project))
-          case None                              => Resolved(Billability.NotBillable, None)
+          case Some(ProjectRule.Default(target)) => Resolved.Billable(target, MappingSource.Project)
+          case Some(ProjectRule.NotClientWork)   => Resolved.NotClientWork(MappingSource.Project)
+          case None                              => Resolved.Unchosen
       )
 
-/** `source` is the rule that decided the outcome; `None` when no thread in the chain has an entry and the project has
-  * no default.
-  */
-final case class Resolved(billability: Billability, source: Option[MappingSource]):
+/** Where a thread's time bills, and the rule that says so. */
+enum Resolved:
+  case Billable(to: ZohoTarget, by: MappingSource)
+  case NotClientWork(by: MappingSource)
+
+  /** Nothing on the thread, above it, or in its bb project says whether it is client work. */
+  case Unchosen
+
+  def target: Option[ZohoTarget] =
+    this match
+      case Billable(to, _)                  => Some(to)
+      case NotClientWork(_) | Unchosen      => None
+
+  def source: Option[MappingSource] =
+    this match
+      case Billable(_, by)  => Some(by)
+      case NotClientWork(by) => Some(by)
+      case Unchosen          => None
+
   def encode: Wire.Obj =
     Wire.obj(
-      "target" -> (billability match
-        case Billability.Billable(t) => t.encode
-        case Billability.NotBillable => Wire.Null
-      ),
-      "source" -> (source match
-        case Some(MappingSource.Thread(id)) => Wire.obj("kind" -> Wire.Str("thread"), "threadId" -> Wire.Str(id))
-        case Some(MappingSource.Project)    => Wire.obj("kind" -> Wire.Str("project"))
-        case None                           => Wire.Null
-      )
+      "target" -> Wire.opt(target.map(_.encode)),
+      "source" -> Wire.opt(source.map {
+        case MappingSource.Thread(id) => Wire.obj("kind" -> Wire.Str("thread"), "threadId" -> Wire.Str(id))
+        case MappingSource.Project    => Wire.obj("kind" -> Wire.Str("project"))
+      })
     )
 
 object Resolved:
+  /** None for a value that is not one of the three, such as a target with no rule behind it. */
   def decode(value: Wire): Option[Resolved] =
-    val source = value.field("source").flatMap(s =>
+    val source = value.field("source").map(s =>
       s.field("kind").flatMap(_.asStr) match
         case Some("thread")  => s.field("threadId").flatMap(_.asStr).map(MappingSource.Thread.apply)
         case Some("project") => Some(MappingSource.Project)
         case _               => None
     )
-    value.field("target") match
-      case None    => Some(Resolved(Billability.NotBillable, source))
-      case Some(t) => ZohoTarget.decode(t).map(z => Resolved(Billability.Billable(z), source))
+    (value.field("target").map(ZohoTarget.decode), source) match
+      case (None, None)                       => Some(Unchosen)
+      case (None, Some(Some(by)))             => Some(NotClientWork(by))
+      case (Some(Some(to)), Some(Some(by)))   => Some(Billable(to, by))
+      case _                                  => None
 
 /** A Zoho project and task a bb project's threads may bill to. */
 final case class ProjectZoho(projectId: String, taskId: String)

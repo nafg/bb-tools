@@ -195,9 +195,10 @@ object SessionsView:
   private val DotPx   = 5
 
   private def billingOf(t: ThreadAccount): Billing =
-    if t.billsTo.isDefined then Billing.Bills
-    else if t.resolved.source.isDefined then Billing.NotClientWork
-    else Billing.Unmarked
+    t.resolved match
+      case Resolved.Billable(_, _)   => Billing.Bills
+      case Resolved.NotClientWork(_) => Billing.NotClientWork
+      case Resolved.Unchosen         => Billing.Unmarked
 
   /** What a stretch shows without a click: the model's line when one has been written, else the first thing the user
     * said in it, else the fallback line.

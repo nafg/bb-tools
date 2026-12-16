@@ -10,6 +10,7 @@ import billingcore.{
   MappingSource,
   ProjectZoho,
   Reply,
+  Resolved,
   Standing,
   SubmissionRecord,
   ThreadAccount,
@@ -990,23 +991,24 @@ object AssignPanel:
         ^.className := "space-y-4 text-sm",
         s.error.map(m => banner("error", m)),
         s.mapping.map { m =>
-          val src = nullable(m.resolved.source).filter(_.kind == "thread").flatMap(_.threadId.toOption)
           <.div(
             ^.className := "space-y-1",
             <.div(^.className := "font-medium", m.title),
             <.div(
               ^.className     := "text-xs",
-              nullable(m.resolved.target) match
-                case Some(t) =>
-                  s"Billed to ${t.customerName}: ${t.projectName} / ${t.taskName}" +
-                    (if nullable(m.resolved.source).exists(_.kind == "project") then " (the bb project's default)"
-                     else src.filter(_ != m.threadId).fold("")(id => s" (follows thread $id)"))
-                case None    =>
-                  src match
-                    case Some(id) if id == m.threadId => "Marked not client work."
-                    case Some(id)                     => s"Not client work: thread $id is marked so."
-                    case None                         =>
-                      "Not client work: nothing on this thread, above it, or in its bb project says otherwise."
+              required(m.resolved, Resolved.decode) match
+                case Resolved.Billable(t, by)   =>
+                  s"Billed to ${Words.target(t)}" + (by match
+                    case MappingSource.Project                         => " (the bb project's default)"
+                    case MappingSource.Thread(id) if id != m.threadId => s" (follows thread $id)"
+                    case MappingSource.Thread(_)                       => "")
+                case Resolved.NotClientWork(by) =>
+                  by match
+                    case MappingSource.Thread(id) if id == m.threadId => "Marked not client work."
+                    case MappingSource.Thread(id)                       => s"Not client work: thread $id is marked so."
+                    case MappingSource.Project                          => "Not client work: its bb project is marked so."
+                case Resolved.Unchosen          =>
+                  "Not chosen whether this is client work: nothing on this thread, above it, or in its bb project says."
             ),
             <.div(
               ^.className     := "text-xs text-muted-foreground",

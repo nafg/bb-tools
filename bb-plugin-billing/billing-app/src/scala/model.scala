@@ -169,21 +169,13 @@ trait OwnMapping extends js.Object:
   val target: js.UndefOr[Target]
   val problem: js.UndefOr[String]
 
-/** Where a thread's billing came from: `{ kind: "thread", threadId }` or `{ kind: "project" }`. */
-trait SourceRef extends js.Object:
-  val kind: String
-  val threadId: js.UndefOr[String]
-
-trait ResolvedMapping extends js.Object:
-  val billable: Boolean
-  val target: Target | Null
-  val source: SourceRef | Null
-
 trait MappingResult extends js.Object:
   val threadId: String
   val title: String
   val own: OwnMapping
-  val resolved: ResolvedMapping
+
+  /** A `billingcore.Resolved` in its wire form. */
+  val resolved: js.Any
 
   /** The Zoho projects and tasks the thread's bb project bills to: the only ones it may choose. */
   val choices: js.Array[Target]

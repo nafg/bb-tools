@@ -2,7 +2,7 @@ package billing
 
 import bbplugin.Dyn.str
 import bbplugin.BbApi
-import billingcore.{Billability, Change, Mapping, MappingEntry, ProjectRule, Resolved, ZohoTarget}
+import billingcore.{Change, Mapping, MappingEntry, ProjectRule, Resolved, ZohoTarget}
 
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
@@ -96,10 +96,7 @@ final class Mappings(bb: BbApi, changes: ChangeFeed)(using ExecutionContext):
     }
 
   def resolve(threadId: String, projectRule: String => Option[ProjectRule]): Future[Resolved] =
-    resolveAll(Seq(threadId), projectRule).map(_.resolved.getOrElse(
-      threadId,
-      Resolved(Billability.NotBillable, None)
-    ))
+    resolveAll(Seq(threadId), projectRule).map(_.resolved.getOrElse(threadId, Resolved.Unchosen))
 
   def assign(threadId: String, target: ZohoTarget): Future[Unit] =
     bb.sdk.threads

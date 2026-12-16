@@ -28,7 +28,7 @@ class AccountTest extends FunSuite:
       Some("thr_0"),
       1000L,
       Some(2000L),
-      Resolved(Billability.Billable(target), Some(MappingSource.Project)),
+      Resolved.Billable(target, MappingSource.Project),
       Totals(60_000, 0, 0, 120_000, 0, 0, firstUnbilledAt = Some(1500L)),
       1,
       Some(1000L),
@@ -37,15 +37,15 @@ class AccountTest extends FunSuite:
     assertEquals(ThreadAccount.decode(a.encode), Some(a))
     assertEquals(a.standing, Standing.ArchivedToSettle)
     assertEquals(
-      ThreadAccount.decode(a.copy(resolved = Resolved(Billability.NotBillable, None), parentThreadId = None).encode)
+      ThreadAccount.decode(a.copy(resolved = Resolved.Unchosen, parentThreadId = None).encode)
         .map(_.standing),
       Some(Standing.Undecided)
     )
     assertEquals(
-      a.copy(resolved = Resolved(Billability.NotBillable, Some(MappingSource.Thread("thr_1")))).standing,
+      a.copy(resolved = Resolved.NotClientWork(MappingSource.Thread("thr_1"))).standing,
       Standing.NotClientWork
     )
-    assertEquals(a.copy(resolved = Resolved(Billability.NotBillable, None), totals = Totals.zero).standing, Standing.NotClientWork)
+    assertEquals(a.copy(resolved = Resolved.Unchosen, totals = Totals.zero).standing, Standing.NotClientWork)
 
   test("a submission survives the wire and reads the same everywhere"):
     val s     = SubmissionRecord(

@@ -161,11 +161,6 @@ object GivenAway:
       (k.threadIds -- to).toVector.map(t => GivenSpan(Span(t, k.start, k.end), to))
     })
 
-/** Whether a thread's time is billable, and to what. */
-enum Billability:
-  case Billable(target: ZohoTarget)
-  case NotBillable
-
 final case class ZohoTarget(
   projectId: String,
   projectName: String,

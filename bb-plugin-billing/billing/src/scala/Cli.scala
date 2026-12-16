@@ -159,20 +159,19 @@ object Cli:
       "\n--thread defaults to the current thread. Window and stretch keys come from `bb billing plan`."
 
   private def describe(resolved: Resolved): String =
-    resolved.billability match
-      case Billability.Billable(t) =>
+    resolved match
+      case Resolved.Billable(t, by)  =>
         s"billed to ${t.customerName}: ${t.projectName} / ${t.taskName} (project ${t.projectId}, task ${t.taskId})" +
-          (resolved.source match
-            case Some(MappingSource.Thread(id)) => s", chosen on thread $id"
-            case Some(MappingSource.Project)    => ", a bb project's default"
-            case None                           => ""
+          (by match
+            case MappingSource.Thread(id) => s", chosen on thread $id"
+            case MappingSource.Project    => ", a bb project's default"
           )
-      case Billability.NotBillable =>
-        resolved.source match
-          case Some(MappingSource.Thread(id)) => s"not client work: thread $id is marked so"
-          case Some(MappingSource.Project)    => "not client work: its bb project is marked so"
-          case None                           =>
-            "not chosen whether client work: nothing on the thread, above it, or in its bb project says"
+      case Resolved.NotClientWork(by) =>
+        by match
+          case MappingSource.Thread(id) => s"not client work: thread $id is marked so"
+          case MappingSource.Project    => "not client work: its bb project is marked so"
+      case Resolved.Unchosen          =>
+        "not chosen whether client work: nothing on the thread, above it, or in its bb project says"
 
   /** `--keys a,b`: the stretches to draft; none means every unbilled stretch. */
   private def pickArg(flags: Map[String, String]): DraftPick =

@@ -16,7 +16,6 @@ final case class Totals(
   firstUnbilledAt: Option[Long] = None):
   def recordedMs: Long      = unbilledMs + leftOutMs + sentMs + settledMs + givenAwayMs
   def coveredMs: Long       = sentMs + settledMs
-  def billedBefore: Boolean = coveredMs > 0
 
   def encode: Wire.Obj =
     Wire.obj(
@@ -58,12 +57,9 @@ final case class ThreadAccount(
   firstActivity: Option[Long],
   /** The end of the latest recorded window. */
   lastActivity: Option[Long]):
-  def billsTo: Option[ZohoTarget] =
-    resolved.billability match
-      case Billability.Billable(t) => Some(t)
-      case Billability.NotBillable => None
+  def billsTo: Option[ZohoTarget] = resolved.target
 
-  def standing: Standing = Standing.of(billsTo.isDefined, resolved.source.isDefined, totals.unbilledMs, archivedAt.isDefined, submissions > 0)
+  def standing: Standing = Standing.of(resolved, totals.unbilledMs, archivedAt.isDefined, submissions > 0)
 
   def encode: Wire.Obj =
     Wire.obj(
@@ -192,9 +188,10 @@ object Words:
     s"$minutes ${if minutes == 1 then "minute" else "minutes"} less: rounding up earlier sends that day already billed ${if minutes == 1 then "it" else "them"}"
 
   def billsTo(r: Resolved): String =
-    r.billability match
-      case Billability.Billable(t) => target(t)
-      case Billability.NotBillable => if r.source.isDefined then "not client work" else "not chosen whether client work"
+    r match
+      case Resolved.Billable(t, _)   => target(t)
+      case Resolved.NotClientWork(_) => "not client work"
+      case Resolved.Unchosen         => "not chosen whether client work"
 
   /** Which rule decided where a thread bills, seen from that thread. */
   def decidedBy(r: Resolved, threadId: String): String =
