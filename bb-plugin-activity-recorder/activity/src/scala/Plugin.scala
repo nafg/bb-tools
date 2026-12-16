@@ -268,14 +268,18 @@ final class ThreadIngest(bb: BbApi, store: Store):
   private val LongestSpawnMs = 300_000L
 
   /** What the recorder needs to know about a thread to tell who started its turns. */
-  private final case class ThreadInfo(hidden: Boolean, parentThreadId: Option[String])
+  private final case class ThreadInfo(hidden: Boolean, parentThreadId: Option[String], originPluginId: Option[String])
 
   private val infos = scala.collection.mutable.Map.empty[String, ThreadInfo]
 
   private def infoOf(row: js.Dynamic): ThreadInfo =
-    ThreadInfo(str(row.visibility) == "hidden", Option(str(row.parentThreadId)).filter(_.nonEmpty))
+    ThreadInfo(
+      str(row.visibility) == "hidden",
+      Option(str(row.parentThreadId)).filter(_.nonEmpty),
+      Option(str(row.originPluginId)).filter(_.nonEmpty)
+    )
 
-  /** A thread's visibility and parent never change, so each is read once. */
+  /** A thread's visibility, parent and origin never change, so each is read once. */
   private def info(threadId: String): Future[ThreadInfo] =
     infos.get(threadId) match
       case Some(known) => Future.successful(known)
@@ -393,7 +397,8 @@ final class ThreadIngest(bb: BbApi, store: Store):
       parentThreadId = info.parentThreadId,
       originPluginId = Option(str(data.originPluginId)).filter(_.nonEmpty),
       inHiddenThread = info.hidden,
-      spawnedByAgent = spawnedByAgent
+      spawnedByAgent = spawnedByAgent,
+      threadOriginPluginId = info.originPluginId
     )
 
   private def startsThread(data: js.Dynamic): Boolean =

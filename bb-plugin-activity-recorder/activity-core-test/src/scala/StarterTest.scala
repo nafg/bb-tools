@@ -49,6 +49,17 @@ class StarterTest extends munit.FunSuite:
   test("the request that starts a child thread the user spawned is the user's message"):
     assert(ordinary.copy(startsThread = true, parentThreadId = Some("p")).isUserMessage)
 
+  test("the request that starts a thread a plugin started by itself is not the user's message"):
+    Seq("agentmail", "automations", "slopcop").foreach(plugin =>
+      assert(!ordinary.copy(startsThread = true, threadOriginPluginId = Some(plugin)).isUserMessage, plugin)
+    )
+
+  test("the request that starts a thread a plugin started for the user is the user's message"):
+    assert(ordinary.copy(startsThread = true, threadOriginPluginId = Some("converse")).isUserMessage)
+
+  test("what the user writes later in a thread a plugin started is the user's message"):
+    assert(ordinary.copy(threadOriginPluginId = Some("agentmail")).isUserMessage)
+
   test("what the user writes in a hidden side chat is the user's message"):
     assert(ordinary.copy(inHiddenThread = true).isUserMessage)
 

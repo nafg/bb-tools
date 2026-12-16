@@ -46,22 +46,40 @@ final case class TurnRequest(
   /** Whether this request starts a thread that an agent in its parent spawned. A parent alone doesn't say so: the user
     * spawns child threads too, and can give a thread a parent later.
     */
-  spawnedByAgent: Boolean = false
+  spawnedByAgent: Boolean = false,
+  /** The plugin that started the thread, when one did. */
+  threadOriginPluginId: Option[String] = None
 ):
-  /** Whether the user wrote this message: not another thread, bb, an automation or a plugin. Automations arrive tagged
-    * as the user, so their `[bb ` prefix is the only sign of them. A plugin's message carries `originPluginId`, except
-    * plan-progress reminders sent before bb stamped it, which only their opening words give away. The request that
-    * starts a hidden thread is stamped as the user's too; the user writes in a hidden side chat, but never starts one.
-    * So is the request that starts a thread an agent spawned.
+  /** Whether the user wrote this message: not another thread, bb, an automation or a plugin.
+    *
+    * bb stamps many messages as the user's that are not. Automations' are told by their `[bb ` prefix. A plugin's
+    * carries `originPluginId`, except plan-progress reminders sent before bb stamped it, which only their opening words
+    * give away. The request that starts a thread is the user's only if the user started the thread: not when it is
+    * hidden (the user writes in a hidden side chat, but never starts one), not when an agent spawned it, and not when
+    * a plugin started it by itself.
     */
   def isUserMessage: Boolean =
     val t = text.trim
+    val startedByOther =
+      inHiddenThread || spawnedByAgent || threadOriginPluginId.exists(PluginThreads.startsThreadsByItself)
     initiator == "user" && senderThreadId.forall(_.isEmpty) && originPluginId.forall(_.isEmpty) &&
-      !(inHiddenThread && startsThread) && !spawnedByAgent && !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
+      !(startsThread && startedByOther) && !t.startsWith("[bb ") && !t.startsWith(TurnRequest.UnstampedReminder)
 
 object TurnRequest:
   /** How a plan-progress reminder begins. */
   val UnstampedReminder = "BB plan-progress automatic reminder:"
+
+/** Which plugins start bb threads by themselves rather than because the user did something.
+  *
+  * Only needed for threads started before November 2026: since then bb stamps `originPluginId` on the request a plugin
+  * starts a thread with, whichever plugin it is. So the list is complete as it stands: it names the plugins that
+  * started threads by themselves before that.
+  */
+object PluginThreads:
+  /** On an email arriving, a schedule, a pull request to review. */
+  private val ByThemselves = Set("agentmail", "automations", "slopcop")
+
+  def startsThreadsByItself(pluginId: String): Boolean = ByThemselves(pluginId)
 
 object Starter:
   /** The system messages that wake a thread because a thread it started has finished, failed or needs help. */
