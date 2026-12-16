@@ -208,6 +208,9 @@ object SessionsView:
   private val StripPx    = 9
   private val StripMinPx = 14
 
+  /** The height of a line of a mark's text: 10px type at a tight leading. */
+  private val BodyLinePx = 12.5
+
   /** A signal dot's diameter. */
   private val DotPx   = 5
 
@@ -757,6 +760,11 @@ object SessionsView:
         else if hollow then "border-border/60 bg-background font-normal text-muted-foreground/60"
         else if waiting then "border-dashed border-amber-500 bg-background" + (if ticked then " ring-2 ring-primary" else "")
         else stateClass(st, ticked)
+      val withButton = !folded && canOut && height > 26
+      // The lines of text that fit under the name strip and the head line, above the leave-out button.
+      val bodyLines  =
+        val room = height - title.fold(0)(_ => 14) - 14 - (if withButton then 22 else 0)
+        math.max(0, (room / BodyLinePx).toInt)
       val (cls, head, body) = pm.mark match
         case Mark.One(st)  =>
           (
@@ -813,7 +821,17 @@ object SessionsView:
           ),
           <.span(^.className := "truncate", head)
         ).when(!folded),
-        <.div(^.className := (if hollow then "break-words text-muted-foreground/60" else "break-words text-muted-foreground"), body.take(160)).when(!folded && body.nonEmpty && height > 44),
+        <.div(
+          ^.className := (if hollow then "break-words text-muted-foreground/60" else "break-words text-muted-foreground"),
+          // Whole lines only, and none where the leave-out button sits.
+          ^.style     := js.Dynamic.literal(
+            "display"         -> "-webkit-box",
+            "WebkitBoxOrient" -> "vertical",
+            "WebkitLineClamp" -> bodyLines,
+            "overflow"        -> "hidden"
+          ),
+          body
+        ).when(!folded && body.nonEmpty && bodyLines > 0),
         <.button(
           ^.`type`    := "button",
           // A generous target, so a click meant for it does not land on the mark and tick it instead.
@@ -826,7 +844,7 @@ object SessionsView:
           if keys.exists(s.leaving) then (if isOut then "putting back…" else "leaving out…")
           else if isOut then "put back"
           else "leave out"
-        ).when(!folded && canOut && height > 26)
+        ).when(withButton)
       )
 
     /** Where a thread bills, in a word; a click opens the picker that changes it. */
