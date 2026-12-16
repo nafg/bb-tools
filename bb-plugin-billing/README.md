@@ -15,7 +15,7 @@ backend, and `app.tsx` is a thin React shell over the linked frontend
   intervals at local midnight, shared-time stretches and decisions, mapping
   inheritance, submission plans over what submissions cover, window subdivision, and the
   Zoho entry arithmetic (rounding, `HH:mm`, notes).
-- `billing-core-test/` — munit tests for the pure logic (JVM).
+- `billing-core-test/` — munit tests for the pure logic (JVM and Scala.js).
 - `billing/` — plugin backend: settings, the Zoho REST client, the SQLite
   store of decisions and pushed entries, the activity-recorder bridge, thread
   metadata access, the RPC, and the `bb billing` CLI.

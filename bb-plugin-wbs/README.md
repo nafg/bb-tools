@@ -14,7 +14,7 @@ document or an HTML email.
 
 - `wbs-core/` — pure logic (cross-built JVM/JS): the YAML subset parser, the
   item model with totals, and the HTML renderer.
-- `wbs-core-test/` — munit tests (JVM).
+- `wbs-core-test/` — munit tests (JVM and Scala.js).
 - `wbs/` — plugin backend (Scala.js): the `render` RPC and the `bb wbs` command.
 - `app.tsx` — the `fileOpener` registration: an iframe over the rendered HTML.
 - `skills/wbs/` — the file-format skill shipped with the plugin.

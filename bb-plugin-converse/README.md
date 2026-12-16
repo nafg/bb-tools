@@ -60,7 +60,7 @@ onto browser audio APIs and the bb plugin SDK.
 - `converse-core/` — pure shared logic (cross-built JVM/JS): speech-detector
   segment state, `Speech` (markdown cleanup + sentence chunking), and the
   voice check's verdicts and voice profile.
-- `converse-core-test/` — munit tests for the pure logic (JVM).
+- `converse-core-test/` — munit tests for the pure logic (JVM and Scala.js).
 - `app.tsx` — React shell around the Scala.js controller: composer banners
   that report the thread in view, ring the message box of the thread speech
   goes to and show its live transcript, mic level line and stop button, and

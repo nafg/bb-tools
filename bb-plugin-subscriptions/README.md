@@ -49,7 +49,7 @@ Any plugin can become a source by registering them. This plugin is the source of
 
 Written in Scala.js, like the other plugins in this repo. `source` holds the contract (event types, events, filters,
 selections) and text helpers, `subscriptions-core` the thread source's logic and how messages are put together; both
-are tested on the JVM.
+are tested on the JVM and under Scala.js.
 
 ## Build and install
 

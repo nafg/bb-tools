@@ -115,5 +115,5 @@ another bb thread (`--to`) or to a new thread in a project (`--project`, an id
 or name). The email received so
 far is delivered there, and later messages in the email thread go there too.
 
-The matching rules are in `agentmail-core` (tested on the JVM with
-`npm test`).
+The matching rules are in `agentmail-core` (tested on the JVM and under
+Scala.js with `npm test`).

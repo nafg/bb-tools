@@ -20,12 +20,7 @@ projects:
     folder: ./bb-plugin-activity-recorder/activity-core
   activity-core-test:
     dependsOn: activity-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-activity-recorder/activity-core-test
   activity:
     dependsOn:
@@ -62,12 +57,7 @@ projects:
     folder: ./bb-plugin-agentmail/agentmail-core
   agentmail-core-test:
     dependsOn: agentmail-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-agentmail/agentmail-core-test
   agentmail-app:
     extends:
@@ -100,12 +90,7 @@ projects:
     folder: ./bb-plugin-billing/billing-core
   billing-core-test:
     dependsOn: billing-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-billing/billing-core-test
   billing-app:
     dependsOn: billing-core
@@ -137,12 +122,7 @@ projects:
     folder: ./bb-plugin-thread-summaries/thread-summaries-core
   thread-summaries-core-test:
     dependsOn: thread-summaries-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-thread-summaries/thread-summaries-core-test
   converse:
     dependsOn:
@@ -165,12 +145,7 @@ projects:
     folder: ./bb-plugin-converse/converse-core
   converse-core-test:
     dependsOn: converse-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-converse/converse-core-test
   converse-roundtrip:
     dependsOn: converse-core
@@ -201,12 +176,7 @@ projects:
     folder: ./bb-plugin-wbs/wbs-core
   wbs-core-test:
     dependsOn: wbs-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-wbs/wbs-core-test
   wbs:
     dependsOn:
@@ -252,12 +222,7 @@ projects:
     folder: ./bb-plugin-subscriptions-forge-shared/forge-core
   forge-core-test:
     dependsOn: forge-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-subscriptions-forge-shared/forge-core-test
   forge-js:
     dependsOn:
@@ -297,12 +262,7 @@ projects:
     folder: ./bb-plugin-subscriptions-local-git/local-git-core
   local-git-core-test:
     dependsOn: local-git-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-subscriptions-local-git/local-git-core-test
   subscriptions-local-git:
     dependsOn:
@@ -328,12 +288,7 @@ projects:
     folder: ./bb-plugin-subscriptions-maven-central/maven-central-core
   maven-central-core-test:
     dependsOn: maven-central-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-subscriptions-maven-central/maven-central-core-test
   subscriptions-maven-central:
     dependsOn:
@@ -359,12 +314,7 @@ projects:
     folder: ./bb-plugin-subscriptions/subscriptions-core
   subscriptions-core-test:
     dependsOn: subscriptions-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-subscriptions/subscriptions-core-test
   subscriptions:
     dependsOn:
@@ -388,12 +338,7 @@ projects:
     folder: ./bb-plugin-goals/goals-core
   goals-core-test:
     dependsOn: goals-core
-    extends:
-    - template-common
-    - template-jvm
-    isTestProject: true
-    dependencies:
-    - org.scalameta::munit:1.1.1
+    extends: template-core-test
     folder: ./bb-plugin-goals/goals-core-test
   goals:
     dependsOn:
@@ -428,3 +373,14 @@ templates:
       jsEmitSourceMaps: false
       jsJsdom: false
       jsNodeVersion: 24.4.1
+  # A core library's tests, run on the JVM and under Scala.js, where the plugin's code runs.
+  template-core-test:
+    cross:
+      jvm3:
+        extends: template-jvm
+      js3:
+        extends: template-js
+    extends: template-common
+    isTestProject: true
+    dependencies:
+    - org.scalameta::munit:1.1.1

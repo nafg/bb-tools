@@ -76,7 +76,7 @@ discoverable. `ActivityJson` decodes the responses.
 
 - `activity-core/` — shared, cross-built: signal and interval types, the
   gap rule, and the JSON shapes.
-- `activity-core-test/` — munit tests for the gap rule (JVM).
+- `activity-core-test/` — munit tests for the gap rule (JVM and Scala.js).
 - `activity/` — plugin backend (Scala.js): store, ingestion, RPCs.
 - `activity-app/` — frontend core (Scala.js): the view tracker.
 - `app.tsx` — thin React shell mounting one probe per thread pane.

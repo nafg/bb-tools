@@ -72,8 +72,7 @@ page says so and draws the tree unsized.
 
 - `goals-core/`: pure logic, cross-built JVM/JS: label parsing, inheritance,
   lending, the squarified treemap, the overview model, and CSV import.
-- `goals-core-test/`: munit tests for the above (JVM; `scripts/test-js.sh`
-  at the repo root also runs them under Scala.js).
+- `goals-core-test/`: munit tests for the above (JVM and Scala.js).
 - `goals/`: plugin backend (Scala.js): rpc, the agent tool, the CLI, and
   the activity-recorder calls. It depends on the recorder's `activity-core`
   project for parsing `intervals`, so the recorder's branch must land first.

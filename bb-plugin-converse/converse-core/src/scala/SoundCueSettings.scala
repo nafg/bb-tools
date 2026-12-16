@@ -125,10 +125,15 @@ object SoundCueSettings:
     value.fold(Right(None))(check(name, _).map(Some(_)))
 
   private def between(name: String, value: Double, min: Double, max: Double): Either[String, Double] =
-    Either.cond(min <= value && value <= max, value, s"$name must be between $min and $max")
+    Either.cond(min <= value && value <= max, value, s"$name must be between ${number(min)} and ${number(max)}")
 
   private def positiveUpTo(name: String, value: Double, max: Double): Either[String, Double] =
-    Either.cond(0 < value && value <= max, value, s"$name must be positive and at most $max")
+    Either.cond(0 < value && value <= max, value, s"$name must be positive and at most ${number(max)}")
+
+  /** A bound as people write it, `1` rather than `1.0`, and the same on the JVM and in Scala.js, whose `Double`s differ
+    * there.
+    */
+  private def number(d: Double): String = if d.isWhole then d.toLong.toString else d.toString
 
   private def traverse[A, B](as: List[A])(f: A => Either[String, B]): Either[String, List[B]] =
     as.foldRight(Right(Nil): Either[String, List[B]])((a, acc) => f(a).flatMap(b => acc.map(b :: _)))
