@@ -958,11 +958,6 @@ object SessionsView:
       val header   = <.div(
         ^.className := "sticky top-0 z-40 border-b border-border bg-background",
         ^.style     := js.Dynamic.literal("height" -> headerHeight, "width" -> width),
-        // The screen has padding above this row; an opaque strip fills it so nothing scrolls into view above the names.
-        <.div(
-          ^.className := "absolute inset-x-0 bg-background",
-          ^.style     := js.Dynamic.literal("top" -> -40, "height" -> 40)
-        ),
         byColumn.map { (column, boxes) =>
           // A thread never marked as client work or not is named first: it is what the column waits on.
           val names  = boxes.sortBy(b => (if b.box.info.billing == Billing.Unmarked && b.own.nonEmpty then 0 else 1, b.yTop))
@@ -1586,7 +1581,7 @@ object SessionsView:
               },
               s.hover.map(keys => detailCard(s, tz, screen, th, keys)),
               decisionPanel(p, s, tz, screen, th),
-              // Above the timeline header's opaque strip, which reaches 40px above the header to hide what scrolls under it.
+              // Above the timeline, so nothing of it covers what opens from here.
               <.div(
                 ^.className := "relative z-50 space-y-1",
                 {
@@ -1607,7 +1602,12 @@ object SessionsView:
                 sentCard(s, tz),
                 sendPanel(s, screen, th)
               ),
-              <.div(^.className := "rounded-md border border-border p-2", timeline(p, s, tz, screen, th))
+              // The timeline is often wider than the window. It scrolls in its own box, no taller than the window, so the
+              // rest of the page stays put and the box's sticky header and thread names stay in view as it scrolls.
+              <.div(
+                ^.className := "isolate max-h-[calc(100vh-2rem)] overflow-auto rounded-md border border-border p-2",
+                timeline(p, s, tz, screen, th)
+              )
             )
         }.getOrElse(<.div(^.className := "text-sm text-muted-foreground", "Loading…").when(s.loading))
       )
