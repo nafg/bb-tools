@@ -73,6 +73,7 @@ object OverlapAreaView:
   private val NotInIt   = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
   private val Undecided = "rgb(244 63 94 / 0.10)"
   private val Edge      = "rgb(82 82 91)"
+  private val Has       = "rgb(22 163 74 / 0.12)"
   private val link      = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
 
   /** Each kind of span, in its track's place left to right: its colour and its name. */
@@ -91,6 +92,9 @@ object OverlapAreaView:
   /** The colour of what each speaker said. */
   private val You   = "rgb(5 150 105)"
   private val Agent = "rgb(113 113 122)"
+
+  /** The colour of a reply read aloud, the same as its track's. */
+  private val Reading = "rgb(139 92 246)"
 
   /** The least height of a band, so its decision and choices fit beside it, and of a row with something said in it. */
   private val BandMinPx = 58.0
@@ -128,6 +132,7 @@ object OverlapAreaView:
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
         <.span(^.className := "font-medium text-foreground", "Stretches"),
         <.span("run between the dark lines; click a thread's part of one to give it that stretch, again to take it back;"),
+        item(<.span(^.className := "inline-block h-3 w-5 rounded-sm border", ^.style := js.Dynamic.literal("background" -> Has)), "has the stretch"),
         item(<.span(^.className := "inline-block h-3 w-5 rounded-sm border", ^.style := js.Dynamic.literal("backgroundImage" -> NotInIt)), "not part of the stretch")
       )
     )
@@ -237,6 +242,11 @@ object OverlapAreaView:
         .map(g => g.copy(start = math.max(g.start, start), end = math.min(g.end, end)))
       val evidence  = attention ++ turns
       val said      = p.said.filter(m => lanes.contains(m.threadId) && m.at >= start && m.at < end)
+      // What a reply read aloud said: the record of the reading does not name the reply, which is the agent's latest
+      // message in its thread before the reading began. It is shown where the reading began.
+      val read      = evidence.filter(_.kind == SignalKind.Playback).flatMap(g =>
+        p.said.filter(m => m.threadId == g.threadId && !m.byUser && m.at <= g.start).maxByOption(_.at).map(m => m.copy(at = g.start))
+      )
       val rows      = OverlapArea.rows(
         start,
         end,
@@ -246,7 +256,9 @@ object OverlapAreaView:
       // grows so the band is tall enough for its decision and choices.
       val heights   =
         val base = rows.map((a, b) => OverlapArea.heightPx(b - a)).toArray
-        rows.zipWithIndex.foreach { case ((a, b), i) => if said.exists(m => m.at >= a && m.at < b) then base(i) = math.max(base(i), SaidMinPx) }
+        rows.zipWithIndex.foreach { case ((a, b), i) =>
+          if (said ++ read).exists(m => m.at >= a && m.at < b) then base(i) = math.max(base(i), SaidMinPx)
+        }
         p.shared.foreach { sh =>
           val in = rows.indices.filter(i => sh.start <= rows(i)._1 && rows(i)._2 <= sh.end)
           val h  = in.map(base).sum
@@ -262,12 +274,18 @@ object OverlapAreaView:
         val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
         val bars      = Tracks.zipWithIndex.collect { case ((k, (colour, _)), i) if covering.exists(_.kind == k) => bar(i, colour) }
         val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
+        val reading   = read.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band      = sharedAt(from, to)
         val member    = band.exists(_.threadIds.contains(t))
         // What a click on the thread's part of the stretch makes the decision: give the stretch to it, or take it back.
         val next      = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
         val clickable = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
         val pointed   = clickable && band.exists(sh => s.pointing.contains(sh.id -> t))
+        val has       = member && band.flatMap(_.decision).exists {
+          case Allocation.WholeTo(x)   => x == t
+          case Allocation.Portions(ms) => ms.get(t).exists(_ > 0)
+          case Allocation.Nobody       => false
+        }
         val layers    = bars ++ Option.when(band.nonEmpty && !member)(NotInIt)
         <.div(
           ^.key       := s"$t-$row",
@@ -277,7 +295,7 @@ object OverlapAreaView:
             "gridRow"         -> (row + 2),
             "gridColumn"      -> (column + 2),
             "paddingLeft"     -> s"${TracksPx + 6}px",
-            "backgroundColor" -> (if pointed then "rgb(37 99 235 / 0.08)" else "transparent"),
+            "backgroundColor" -> (if pointed then "rgb(37 99 235 / 0.08)" else if has then Has else "transparent"),
             "backgroundImage" -> (if layers.isEmpty then "none" else layers.mkString(", ")),
             "borderTop"       -> (if edgeAt(from) then s"1px solid $Edge" else "")
           ),
@@ -289,6 +307,15 @@ object OverlapAreaView:
                              else p.decide(sh.id, Allocation.WholeTo(t)))
             )
           ).whenDefined,
+          // Who has the stretch, once, at the top of that thread's part of it.
+          band.filter(sh => has && !pointed && sh.start == from).map(sh =>
+            <.div(
+              ^.className := "mb-0.5 inline-block rounded bg-green-700 px-1 font-medium text-white",
+              sh.decision match
+                case Some(Allocation.Portions(ms)) => s"✓ has ${Durations.short(ms.getOrElse(t, 0L))} of it"
+                case _                             => "✓ has this stretch"
+            )
+          ),
           // What a click does, once, at the top of the thread's part of the stretch under the pointer.
           band.filter(sh => pointed && sh.start == from).map(sh =>
             <.div(
@@ -307,6 +334,19 @@ object OverlapAreaView:
                 ^.style     := js.Dynamic.literal("left" -> s"-${8}px", "width" -> "6px", "background" -> (if m.byUser then You else Agent))
               ),
               <.span(^.className := "font-medium", if m.byUser then "You: " else "Agent: "),
+              m.text
+            )
+          ).toVdomArray,
+          reading.map(m =>
+            <.div(
+              ^.key       := s"read-${m.at}",
+              ^.className := "relative mb-0.5 line-clamp-3 break-words rounded-sm border border-border bg-card px-1",
+              ^.style     := js.Dynamic.literal("borderLeft" -> s"3px solid $Reading"),
+              <.span(
+                ^.className := "absolute top-1 h-px",
+                ^.style     := js.Dynamic.literal("left" -> "-8px", "width" -> "6px", "background" -> Reading)
+              ),
+              <.span(^.className := "font-medium", "Read aloud: "),
               m.text
             )
           ).toVdomArray
