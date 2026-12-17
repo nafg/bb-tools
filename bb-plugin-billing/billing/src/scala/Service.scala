@@ -501,8 +501,6 @@ final class Service(
       }
     }
 
-  private val SessionHistoryMs = 30L * 24 * 3600_000L
-
   /** How many conversations [[warm]] reads at once. */
   private val WarmBatch = 6
 
@@ -525,9 +523,9 @@ final class Service(
     */
   private val screensUnderWay = mutable.Map.empty[Option[Long], Future[Either[String, SessionScreenResult]]]
 
-  /** The sessions of the last month (or back to `at`) over all recorded attention, and the session holding `at` (else
-    * the oldest with time to bill) with every thread's stretches in it. A stretch is a recorded interval cut at local midnight, in the
-    * ledger's state, with the summary the ledger would show.
+  /** Every session of all recorded attention, and the session holding `at` (else the oldest with time to bill) with
+    * every thread's stretches in it. A stretch is a recorded interval cut at local midnight, in the ledger's state,
+    * with the summary the ledger would show.
     */
   def sessionScreen(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
     screensUnderWay.getOrElse(
@@ -542,10 +540,8 @@ final class Service(
   private def screenOf(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
     val now = js.Date.now().toLong
     calendar().flatMap { (cal, _) =>
-      // The last month, reaching back to the day before `at` when that is older, so the session holding it is whole.
-      // It starts where a local day does, as the ledgers' reads do: the recording is cut there either way, so a stretch
-      // has the same key here as in its ledger.
-      val from = cal.dayStart(at.fold(now - SessionHistoryMs)(a => math.min(now - SessionHistoryMs, a - 24 * 3600_000L)))
+      // From before anything was recorded, so no stretch is cut short and each has the same key here as in its ledger.
+      val from = 0L
       intervalsOfLiveThreads(from, now).zip(agentSpansOfLiveThreads(from, now)).flatMap {
         case (Left(error), _)       => Future.successful(Left(error))
         case (Right(all), agentSpans) =>

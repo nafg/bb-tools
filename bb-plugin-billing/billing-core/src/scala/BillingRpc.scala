@@ -29,8 +29,8 @@ enum BillingRpc[Reply]:
   /** The threads with recorded time since `since`, with where each bills and what is unbilled. */
   case Overview(since: Long) extends BillingRpc[Reply.Overview]
 
-  /** The sessions of the recent past, and the stretches of every thread in one of them: the session holding `at`, else
-    * the oldest with time to bill.
+  /** Every recorded session, and the stretches of every thread in one of them: the session holding `at`, else the
+    * oldest with time to bill.
     */
   case SessionScreen(at: Option[Long]) extends BillingRpc[Reply.SessionScreen]
 
