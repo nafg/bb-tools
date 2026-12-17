@@ -4,6 +4,12 @@ package activitycore
   * interval, and the time between two signals further apart than that counts
   * as nothing.
   */
+/** When an agent's turn counts as the user's own time: they waited on it rather than turning to something else. A turn
+  * up to `capMs` long is not worth switching away from; a longer one is, so none of it counts. Turns starting before
+  * `since` never count, so time recorded before the rule took effect reads as it did.
+  */
+final case class WaitRule(capMs: Long, since: Long)
+
 object Intervals:
   /** Merges `signals` per thread and clips the result to `[from, to)`. Pass
     * every signal that could join one inside the window, which is those
@@ -20,6 +26,17 @@ object Intervals:
         merge(threadId, ofThread.toVector.sortBy(signal => (signal.start, signal.end)), gapMs)
           .flatMap(clip(_, from, to))
       }
+
+  /** The agent turns the user waited on, as signals of kind `Turn` to derive intervals with: those starting at or after
+    * `rule.since`, no longer than `rule.capMs`, after which the user came back to the thread, with an attention signal
+    * on it reaching into the `gapMs` after the turn ended.
+    */
+  def waited(turns: Iterable[AgentSpan], attention: Iterable[Signal], gapMs: Long, rule: WaitRule): Vector[Signal] =
+    val byThread = attention.groupBy(_.threadId)
+    turns.toVector.filter { t =>
+      t.start >= rule.since && t.end - t.start <= rule.capMs &&
+      byThread.getOrElse(t.threadId, Nil).exists(g => g.start <= t.end + gapMs && g.end >= t.end)
+    }.map(t => Signal(s"waited-${t.threadId}-${t.start}", t.threadId, SignalKind.Turn, t.start, t.end, "waited"))
 
   private def merge(threadId: String, sortedByStart: Vector[Signal], gapMs: Long): Vector[Interval] =
     sortedByStart.foldLeft(Vector.empty[Interval]) { (merged, signal) =>

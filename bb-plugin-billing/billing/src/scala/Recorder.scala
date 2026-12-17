@@ -52,8 +52,9 @@ final class Recorder(bb: BbApi)(using ExecutionContext):
       )
       .recover { case e => Left(errorMessage(e)) }
 
-  /** Attention intervals in `[from, to)`, with the recorder's default kinds (attention only, never `turn`). An output
-    * the shared parser rejects is an error, never a shorter list: a shape change must show up, not lower totals.
+  /** Attention intervals in `[from, to)`, with the recorder's default kinds: the user's attention and the agent turns
+    * they waited on. An output the shared parser rejects is an error, never a shorter list: a shape change must show
+    * up, not lower totals.
     */
   def intervals(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
     call("intervals", js.Dynamic.literal("from" -> from.toDouble, "to" -> to.toDouble))

@@ -26,8 +26,8 @@ with the converse sequences concerned.
   November 2026 bb marks every plugin's with `originPluginId` anyway). An
   agent's spawn made any other way, such as inside a script, can't be told
   from yours and is recorded.
-- `turn`: the thread's agent ran a turn. Recorded, but left out of intervals
-  unless asked for: it is the agent's time, not yours.
+- `turn`: the thread's agent ran a turn. It is the agent's time, so on its
+  own it is not yours; a turn you waited on counts as yours (see Intervals).
 - `view`: the thread's pane was focused, the page visible and focused, and
   you had given input within the last 5 minutes. Reported by the frontend
   every 30 seconds while that holds.
@@ -49,6 +49,17 @@ default) join into one interval; a longer gap counts as nothing. Intervals of
 different threads overlap freely. A lone typed message is a zero-length
 interval. The derivation happens at read time, so changing the gap changes
 history.
+
+Your attention also counts the agent turns you waited on: a turn you set
+going (directly or through a thread working for you), no longer than the
+wait cap (10 minutes by default), after which you came back to its thread
+within the gap. A wait that short is not worth switching to something else
+for, so it is still your time; a longer turn is, so none of it counts. A
+waited turn joins your own signals by the gap rule like any other. Only
+turns starting at or after the wait start (2026-11-19 by default) count, so
+what was recorded and billed before then reads as it did. This applies to
+readings of attention, the default kinds; asking for `turn` explicitly gives
+every turn.
 
 ## Reading hours off
 
@@ -94,3 +105,7 @@ bb plugin install .    # from this directory
 - **gapMs** — the gap threshold in milliseconds (default `300000`).
 - **staleAfterMs** — `status` reports the converse sync as stale when its
   newest span is older than this (default `86400000`, one day).
+- **waitCapMs** — the longest agent turn that counts as your time when you
+  waited on it (default `600000`, 10 minutes).
+- **waitSinceMs** — only turns starting at or after this instant count
+  (default `1795064400000`, 2026-11-19 00:00 in New York).

@@ -70,6 +70,39 @@ class IntervalsTest extends munit.FunSuite:
   test("no signals, no intervals"):
     assertEquals(derive(), Vector.empty)
 
+  private val Cap  = 10 * 60 * 1000L
+  private val Rule = WaitRule(Cap, T0)
+
+  private def turn(thread: String, start: Long, end: Long) = AgentSpan(thread, T0 + start, T0 + end, Starter.User)
+
+  private def waited(turns: Seq[AgentSpan], attention: Signal*): Vector[(Long, Long)] =
+    Intervals.waited(turns, attention, Gap, Rule).map(s => (s.start - T0, s.end - T0))
+
+  test("a turn the user came back to within the gap counts; a turn they did not come back to does not"):
+    val t = turn("a", 0, 8 * 60_000)
+    assertEquals(waited(Seq(t), signal("a", Message, 8 * 60_000 + Gap, 8 * 60_000 + Gap)), Vector((0L, 8 * 60_000L)))
+    assertEquals(waited(Seq(t), signal("a", Message, 8 * 60_000 + Gap + 1, 8 * 60_000 + Gap + 1)), Vector.empty)
+
+  test("coming back to another thread does not count a turn"):
+    assertEquals(waited(Seq(turn("a", 0, 60_000)), signal("b", Speech, 90_000, 95_000)), Vector.empty)
+
+  test("watching the turn finish counts as coming back"):
+    assertEquals(waited(Seq(turn("a", 0, 60_000)), signal("a", View, 30_000, 120_000)), Vector((0L, 60_000L)))
+
+  test("a turn longer than the cap counts none of it; one of exactly the cap counts whole"):
+    val back = signal("a", Message, Cap + 1000, Cap + 1000)
+    assertEquals(waited(Seq(turn("a", 0, Cap)), back), Vector((0L, Cap)))
+    assertEquals(waited(Seq(turn("a", -1, Cap)), back), Vector.empty)
+
+  test("a turn that starts before the rule took effect does not count"):
+    assertEquals(waited(Seq(turn("a", -60_000, 0)), signal("a", Message, 1000, 1000)), Vector.empty)
+
+  test("a waited turn joins the user's own signals by the gap rule"):
+    val message = signal("a", Message, 0, 0)
+    val reply   = signal("a", Message, 9 * 60_000, 9 * 60_000)
+    val turns   = Intervals.waited(Seq(turn("a", 0, 6 * 60_000)), Seq(message, reply), Gap, Rule)
+    assertEquals(derive(message +: reply +: turns*), Vector(Interval("a", 0, 9 * 60_000, Set(Message, Turn))))
+
 class SignalKindTest extends munit.FunSuite:
   test("names round-trip and unknown names are rejected"):
     SignalKind.values.foreach(kind => assertEquals(SignalKind.parse(kind.name), Some(kind)))
