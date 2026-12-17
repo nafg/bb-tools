@@ -369,10 +369,10 @@ object OverlapAreaView:
           <.div(
             ^.className := "grid border-b border-border",
             ^.style     := js.Dynamic.literal(
-              "gridTemplateColumns" -> s"5.5rem 11rem repeat(${lanes.length}, minmax(9rem, 1fr))",
+              "gridTemplateColumns" -> s"11rem 5.5rem repeat(${lanes.length}, minmax(9rem, 1fr))",
               "gridTemplateRows"    -> ("auto" +: heights.map(h => s"${h}px")).mkString(" ")
             ),
-            <.div(^.key := "corner", ^.className := "sticky top-0 z-10 border-b border-border bg-card", ^.style := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 1)),
+            <.div(^.key := "corner", ^.className := "sticky top-0 z-10 border-b border-border bg-card", ^.style := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 2)),
             lanes.zipWithIndex.map((t, i) =>
               <.button(
                 ^.key       := s"head-$t",
@@ -386,7 +386,7 @@ object OverlapAreaView:
             <.div(
               ^.key       := "decision-head",
               ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card px-1 py-1 text-[11px] font-medium",
-              ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 2),
+              ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 1),
               "Decision"
             ),
             rows.zipWithIndex.map { case ((from, _), i) =>
@@ -396,7 +396,7 @@ object OverlapAreaView:
                   (if p.shared.exists(_.start == from) then "font-medium" else "text-muted-foreground"),
                 ^.style     := js.Dynamic.literal(
                   "gridRow"   -> (i + 2),
-                  "gridColumn" -> 1,
+                  "gridColumn" -> 2,
                   "borderTop" -> (if edgeAt(from) then s"1px solid $Edge" else "")
                 ),
                 clockSeconds(from.toDouble, p.timeZone)
@@ -414,7 +414,7 @@ object OverlapAreaView:
                 VdomAttr("data-to-decide") := sh.toDecide.toString,
                 ^.className := "border-l border-border",
                 ^.style     := js.Dynamic.literal(
-                  "gridColumn"      -> 2,
+                  "gridColumn"      -> 1,
                   "gridRow"         -> s"${first + 2} / span ${math.max(span, 1)}",
                   "backgroundColor" -> (if sh.toDecide then Undecided else "transparent"),
                   "borderLeft"      -> (if sh.toDecide then "3px solid rgb(225 29 72)" else ""),
