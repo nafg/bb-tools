@@ -1383,6 +1383,7 @@ object SessionsView:
               title = th.title,
               signals = signalsOf(screen),
               said = said,
+            present = screen.stretches.toVector.filter(l => threads(l.threadId)).map(l => (l.threadId, l.start.toLong, l.end.toLong)),
               timeZone = tz,
               busy = s.busy,
               // A refused decision says why in the panel, where it was made.
