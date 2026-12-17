@@ -60,31 +60,33 @@ object OverlapAreaView:
 
   final case class State(splitting: Option[String], minutes: Map[String, String], error: Option[String])
 
-  // Each look means one thing. A span is a bar down the column for as long as it lasted, in its kind's colour and in
-  // that kind's place at the left edge, named once where it begins; a moment is a dot with what was said. A green fill
-  // is the thread that has the stretch; hatching, a thread not in it. Whether a stretch is still to decide is said
-  // only at its right edge.
-  private val Has       = "rgb(22 163 74 / 0.16)"
+  // A colour is a kind of activity, whether it fills a box (a span, as long as it lasted) or draws a line across the
+  // column (a moment: a message). Spans at the same time share the box side by side. The thread that has a stretch is
+  // outlined in green; a thread not in it is hatched. Whether a stretch is still to decide is said only at its edge.
   private val NotInIt   = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
   private val Undecided = "rgb(244 63 94 / 0.10)"
-  private val You       = "rgb(5 150 105)"
-  private val Agent     = "rgb(113 113 122)"
+  private val HasLine   = "rgb(22 163 74)"
   private val link      = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
 
-  /** Each kind of span, in its place at the left edge, with its colour and its name. */
+  /** Each kind of span: its fill, the strong colour of its name, and its name. */
   private val Spans = Vector(
-    SignalKind.Speech   -> ("rgb(14 165 233)", "You spoke"),
-    SignalKind.Playback -> ("rgb(139 92 246)", "Reply read aloud"),
-    SignalKind.View     -> ("rgb(245 158 11)", "In focus"),
-    SignalKind.Turn     -> ("rgb(161 161 170)", "Agent at work")
+    SignalKind.Speech   -> ("rgb(14 165 233 / 0.35)", "rgb(3 105 161)", "You spoke"),
+    SignalKind.Playback -> ("rgb(139 92 246 / 0.30)", "rgb(109 40 217)", "Reply read aloud"),
+    SignalKind.View     -> ("rgb(245 158 11 / 0.30)", "rgb(180 83 9)", "In focus"),
+    SignalKind.Turn     -> ("rgb(161 161 170 / 0.30)", "rgb(82 82 91)", "Agent at work")
   )
 
-  /** The width of a span's bar, and so of each place at the left edge. */
-  private val BarPx = 4
+  /** The line of each kind of moment. */
+  private val You   = "rgb(5 150 105)"
+  private val Agent = "rgb(113 113 122)"
 
-  /** The bar of the span in place `i`, as a background layer. */
-  private def bar(i: Int, colour: String): String =
-    s"linear-gradient(to right, transparent ${BarPx * i}px, $colour ${BarPx * i}px, $colour ${BarPx * (i + 1)}px, transparent ${BarPx * (i + 1)}px)"
+  /** The fills of spans at the same time, side by side across the box. */
+  private def fills(colours: Vector[String]): Vector[String] =
+    colours.zipWithIndex.map { (c, i) =>
+      val a = 100.0 * i / colours.length
+      val b = 100.0 * (i + 1) / colours.length
+      s"linear-gradient(to right, transparent $a%, $c $a%, $c $b%, transparent $b%)"
+    }
 
   /** The least height of a band, so its decision and choices fit beside it, and of a row with something said in it. */
   private val BandMinPx = 58.0
@@ -99,16 +101,12 @@ object OverlapAreaView:
         <.span(^.className := "inline-block h-3 w-5 shrink-0 rounded-sm border border-border", ^.style := style),
         words
       )
-    def dot(colour: String, words: String) =
-      <.span(^.key := words, ^.className := "flex items-center gap-1", <.span(^.style := js.Dynamic.literal("color" -> colour), "●"), words)
     <.div(
       ^.className := "flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground",
-      Spans.zipWithIndex.map { case ((_, (colour, name)), i) =>
-        swatch(js.Dynamic.literal("backgroundImage" -> bar(i, colour)), s"$name (a bar as long as it lasted)")
-      }.toVdomArray,
-      dot(You, "you sent a message (a moment)"),
-      dot(Agent, "the agent replied (a moment)"),
-      swatch(js.Dynamic.literal("background" -> Has), "has the stretch"),
+      Spans.map((_, look) => swatch(js.Dynamic.literal("background" -> look._1), look._3)).toVdomArray,
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 2px 0 $You"), "you sent a message"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 2px 0 $Agent"), "the agent replied"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 0 0 2px $HasLine"), "has the stretch"),
       swatch(js.Dynamic.literal("backgroundImage" -> NotInIt), "not part of the stretch")
     )
 
@@ -234,7 +232,7 @@ object OverlapAreaView:
 
       def cell(t: String, column: Int, row: Int, from: Long, to: Long): VdomNode =
         val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
-        val places    = Spans.zipWithIndex.filter { case ((k, _), _) => covering.exists(_.kind == k) }
+        val kinds     = Spans.filter((k, _) => covering.exists(_.kind == k))
         val begins    = Spans.filter((k, _) => covering.exists(g => g.kind == k && g.start == from))
         val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band      = sharedAt(from, to)
@@ -247,32 +245,37 @@ object OverlapAreaView:
         // What a click here would make the decision: take the stretch back from this thread, or give it to it.
         val next      = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
         val clickable = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
-        val layers    = places.map { case ((_, (colour, _)), i) => bar(i, colour) } ++
-          Option.when(band.nonEmpty && !member)(NotInIt)
+        // The green outline goes round the thread's whole part of the stretch: its sides on every row, its top and
+        // bottom on the stretch's first and last rows.
+        val outline   = if !has then Vector.empty else
+          Vector(s"inset 2px 0 0 $HasLine", s"inset -2px 0 0 $HasLine") ++
+            band.filter(_.start == from).map(_ => s"inset 0 2px 0 $HasLine") ++
+            band.filter(_.end == to).map(_ => s"inset 0 -2px 0 $HasLine")
+        val shadows   = outline ++ messages.headOption.map(m => s"inset 0 2px 0 ${if m.byUser then You else Agent}")
+        val layers    = fills(kinds.map(_._2._1)) ++ Option.when(band.nonEmpty && !member)(NotInIt)
         <.div(
           ^.key       := s"$t-$row",
-          ^.className := "overflow-hidden border-l border-border py-0.5 pr-1 text-[10px] leading-tight" +
+          ^.className := "overflow-hidden border-l border-border px-1.5 py-0.5 text-[10px] leading-tight" +
             (if clickable then " cursor-pointer hover:outline hover:outline-2 hover:outline-primary" else ""),
           ^.style     := js.Dynamic.literal(
             "gridRow"         -> (row + 2),
             "gridColumn"      -> (column + 2),
-            "paddingLeft"     -> s"${BarPx * Spans.length + 4}px",
-            "backgroundColor" -> (if has then Has else "transparent"),
             "backgroundImage" -> (if layers.isEmpty then "none" else layers.mkString(", ")),
-            "opacity"         -> (if band.isEmpty then 0.6 else 1)
+            "opacity"         -> (if band.isEmpty then 0.6 else 1),
+            "boxShadow"       -> (if shadows.isEmpty then "none" else shadows.mkString(", "))
           ),
           band.filter(_ => clickable).map(sh =>
             ^.onClick --> (if sh.decision.contains(Allocation.WholeTo(t)) then p.undo(sh.id)
                            else p.decide(sh.id, Allocation.WholeTo(t)))
           ).whenDefined,
           begins.map((k, look) =>
-            <.div(^.key := k.name, ^.className := "font-medium", ^.style := js.Dynamic.literal("color" -> look._1), look._2)
+            <.div(^.key := k.name, ^.className := "font-medium", ^.style := js.Dynamic.literal("color" -> look._2), look._3)
           ).toVdomArray,
           messages.map(m =>
             <.div(
               ^.key       := s"${m.at}",
-              ^.className := "line-clamp-3 break-words " + (if m.byUser then "text-foreground" else "text-muted-foreground"),
-              <.span(^.style := js.Dynamic.literal("color" -> (if m.byUser then You else Agent)), "● "),
+              ^.className := "line-clamp-3 break-words",
+              ^.style     := js.Dynamic.literal("color" -> (if m.byUser then You else Agent)),
               s"${if m.byUser then "You" else "Agent"}: ${m.text}"
             )
           ).toVdomArray
