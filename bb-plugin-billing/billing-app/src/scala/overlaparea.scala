@@ -284,7 +284,7 @@ object OverlapAreaView:
             (if clickable then " cursor-pointer" else ""),
           ^.style     := js.Dynamic.literal(
             "gridRow"         -> (row + 2),
-            "gridColumn"      -> (column + 2),
+            "gridColumn"      -> (column + 3),
             "paddingLeft"     -> s"${TracksPx + 6}px",
             "backgroundColor" -> (if pointed then "rgb(37 99 235 / 0.08)" else if has then Has else "transparent"),
             "backgroundImage" -> (if layers.isEmpty then "none" else layers.mkString(", ")),
@@ -369,7 +369,7 @@ object OverlapAreaView:
           <.div(
             ^.className := "grid border-b border-border",
             ^.style     := js.Dynamic.literal(
-              "gridTemplateColumns" -> s"5.5rem repeat(${lanes.length}, minmax(9rem, 1fr)) 11rem",
+              "gridTemplateColumns" -> s"5.5rem 11rem repeat(${lanes.length}, minmax(9rem, 1fr))",
               "gridTemplateRows"    -> ("auto" +: heights.map(h => s"${h}px")).mkString(" ")
             ),
             <.div(^.key := "corner", ^.className := "sticky top-0 z-10 border-b border-border bg-card", ^.style := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 1)),
@@ -378,15 +378,16 @@ object OverlapAreaView:
                 ^.key       := s"head-$t",
                 ^.`type`    := "button",
                 ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card px-1 py-1 text-left text-[11px] font-medium leading-tight hover:underline",
-                ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (i + 2)),
+                ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (i + 3)),
                 ^.onClick --> p.openThread(t),
                 p.title(t)
               )
             ).toVdomArray,
             <.div(
-              ^.key       := "corner-end",
-              ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card",
-              ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (lanes.length + 2))
+              ^.key       := "decision-head",
+              ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card px-1 py-1 text-[11px] font-medium",
+              ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 2),
+              "Decision"
             ),
             rows.zipWithIndex.map { case ((from, _), i) =>
               <.div(
@@ -413,7 +414,7 @@ object OverlapAreaView:
                 VdomAttr("data-to-decide") := sh.toDecide.toString,
                 ^.className := "border-l border-border",
                 ^.style     := js.Dynamic.literal(
-                  "gridColumn"      -> (lanes.length + 2),
+                  "gridColumn"      -> 2,
                   "gridRow"         -> s"${first + 2} / span ${math.max(span, 1)}",
                   "backgroundColor" -> (if sh.toDecide then Undecided else "transparent"),
                   "borderLeft"      -> (if sh.toDecide then "3px solid rgb(225 29 72)" else ""),
