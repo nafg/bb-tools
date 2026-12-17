@@ -89,8 +89,8 @@ private object ThreadEvents:
 private val DefaultGapMs        = 300_000L
 private val DefaultStaleAfterMs = 86_400_000L
 private val DefaultWaitCapMs    = 600_000L
-/** When agent turns the user waited on began to count: 2026-11-19 00:00 in New York. */
-private val DefaultWaitSinceMs  = 1_795_064_400_000L
+/** When the attention rules began to apply: 2026-11-19 00:00 in New York. */
+private val DefaultRulesSinceMs = 1_795_064_400_000L
 
 final class Store(storage: BbStorageArea):
   private val db = storage.database()
@@ -615,23 +615,23 @@ def plugin(bb: BbApi): Unit =
         "label"   -> "Agent turns: one no longer than this counts as your time when you come back to its thread within the gap after it (milliseconds)",
         "default" -> DefaultWaitCapMs.toString
       ),
-      "waitSinceMs" -> js.Dynamic.literal(
+      "rulesSinceMs" -> js.Dynamic.literal(
         "type"    -> "string",
-        "label"   -> "Agent turns: only those starting at or after this instant count as your time (epoch milliseconds)",
-        "default" -> DefaultWaitSinceMs.toString
+        "label"   -> "Waited agent turns and speaking claiming its time apply from this instant on (epoch milliseconds)",
+        "default" -> DefaultRulesSinceMs.toString
       )
     )
   )
 
-  final case class Settings(gapMs: Long, staleAfterMs: Long, waitRule: WaitRule)
+  final case class Settings(gapMs: Long, staleAfterMs: Long, rules: AttentionRules)
   def currentSettings: Future[Settings] =
     settings.get().toFuture.map { s =>
       Settings(
         str(s.gapMs).toLongOption.filter(_ >= 0).getOrElse(DefaultGapMs),
         str(s.staleAfterMs).toLongOption.filter(_ > 0).getOrElse(DefaultStaleAfterMs),
-        WaitRule(
+        AttentionRules(
           str(s.waitCapMs).toLongOption.filter(_ >= 0).getOrElse(DefaultWaitCapMs),
-          str(s.waitSinceMs).toLongOption.getOrElse(DefaultWaitSinceMs)
+          str(s.rulesSinceMs).toLongOption.getOrElse(DefaultRulesSinceMs)
         )
       )
     }
@@ -739,13 +739,15 @@ def plugin(bb: BbApi): Unit =
     threadIds: Option[Seq[String]],
     kinds: Set[SignalKind],
     gap: Long,
-    wait: WaitRule): Vector[Interval] =
-    // A reading of the user's attention also counts the agent turns they waited on. Whether they came back after a turn
-    // reaching up to the gap past the window shows in signals up to a further gap on.
+    rules: AttentionRules): Vector[Interval] =
+    // A reading of the user's attention reads it by the rules: the agent turns they waited on count, and time they
+    // spoke to one thread is no other thread's. Whether they came back after a turn reaching up to the gap past the
+    // window shows in signals up to a further gap on.
     if kinds == SignalKind.Attention then
       val attention = store.signals(from - gap - 1, to + 2 * gap + 1, threadIds, kinds)
       val turns     = store.agentSpans(from - gap - 1, to + gap + 1, threadIds, js.Date.now().toLong)
-      Intervals.derive(attention ++ Intervals.waited(turns, attention, gap, wait), gap, from, to)
+      val derived   = Intervals.derive(attention ++ Intervals.waited(turns, attention, gap, rules), gap, from, to)
+      Intervals.claimed(derived, attention, rules.since)
     else Intervals.derive(store.signals(from - gap - 1, to + gap + 1, threadIds, kinds), gap, from, to)
 
   def intervals(rawInput: js.Dynamic): Future[js.Any] =
@@ -755,7 +757,7 @@ def plugin(bb: BbApi): Unit =
     val kinds      = kindsOf(input, SignalKind.Attention)
     val gapMs      = gapMsOf(input)
     currentSettings.map { s =>
-      val derived = intervalsWithin(from, to, threadIds, kinds, gapMs.getOrElse(s.gapMs), s.waitRule)
+      val derived = intervalsWithin(from, to, threadIds, kinds, gapMs.getOrElse(s.gapMs), s.rules)
       js.Dynamic.literal("intervals" -> derived.map(ActivityJson.interval).toJSArray)
     }
 
@@ -925,7 +927,7 @@ def plugin(bb: BbApi): Unit =
       case Left(message)  => return Future.successful(CliArgs.failure(message))
     val (from, to) = options.range
     currentSettings.flatMap { s =>
-      val totals = Summary.totals(intervalsWithin(from, to, None, SignalKind.Attention, s.gapMs, s.waitRule))
+      val totals = Summary.totals(intervalsWithin(from, to, None, SignalKind.Attention, s.gapMs, s.rules))
       totals
         .foldLeft(Future.successful(Vector.empty[(ThreadTotal, String)])) { (prior, total) =>
           prior.flatMap(titled => threadTitle(total.threadId).map(title => titled :+ (total, title)))

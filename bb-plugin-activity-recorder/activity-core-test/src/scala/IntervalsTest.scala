@@ -71,12 +71,12 @@ class IntervalsTest extends munit.FunSuite:
     assertEquals(derive(), Vector.empty)
 
   private val Cap  = 10 * 60 * 1000L
-  private val Rule = WaitRule(Cap, T0)
+  private val Rules = AttentionRules(Cap, T0)
 
   private def turn(thread: String, start: Long, end: Long) = AgentSpan(thread, T0 + start, T0 + end, Starter.User)
 
   private def waited(turns: Seq[AgentSpan], attention: Signal*): Vector[(Long, Long)] =
-    Intervals.waited(turns, attention, Gap, Rule).map(s => (s.start - T0, s.end - T0))
+    Intervals.waited(turns, attention, Gap, Rules).map(s => (s.start - T0, s.end - T0))
 
   test("a turn the user came back to within the gap counts; a turn they did not come back to does not"):
     val t = turn("a", 0, 8 * 60_000)
@@ -100,8 +100,43 @@ class IntervalsTest extends munit.FunSuite:
   test("a waited turn joins the user's own signals by the gap rule"):
     val message = signal("a", Message, 0, 0)
     val reply   = signal("a", Message, 9 * 60_000, 9 * 60_000)
-    val turns   = Intervals.waited(Seq(turn("a", 0, 6 * 60_000)), Seq(message, reply), Gap, Rule)
+    val turns   = Intervals.waited(Seq(turn("a", 0, 6 * 60_000)), Seq(message, reply), Gap, Rules)
     assertEquals(derive(message +: reply +: turns*), Vector(Interval("a", 0, 9 * 60_000, Set(Message, Turn))))
+
+  private def claimed(intervals: Seq[Interval], speech: Signal*): Vector[(String, Long, Long)] =
+    Intervals.claimed(intervals.map(i => i.copy(start = i.start + T0, end = i.end + T0)), speech, T0)
+      .map(i => (i.threadId, i.start - T0, i.end - T0))
+
+  test("while the user speaks to one thread, another thread's interval loses that time"):
+    // Typing to a at 10:00 and reading its reply; speaking to b from 10:06 to 10:09, scrolling a meanwhile.
+    val a = Interval("a", 0, 10 * 60_000, Set(Message, View))
+    val b = Interval("b", 6 * 60_000, 11 * 60_000, Set(Speech, Playback))
+    assertEquals(
+      claimed(Seq(a, b), signal("b", Speech, 6 * 60_000, 9 * 60_000)),
+      Vector(("a", 0L, 6 * 60_000L), ("a", 9 * 60_000L, 10 * 60_000L), ("b", 6 * 60_000L, 11 * 60_000L))
+    )
+
+  test("a reply read aloud claims nothing: listening while reading another thread stays shared"):
+    val a = Interval("a", 0, 60_000, Set(View))
+    assertEquals(claimed(Seq(a), signal("b", Playback, 0, 60_000)), Vector(("a", 0L, 60_000L)))
+
+  test("where the user spoke to both threads, each keeps the time"):
+    val a = Interval("a", 0, 60_000, Set(Speech))
+    assertEquals(
+      claimed(Seq(a), signal("a", Speech, 0, 30_000), signal("b", Speech, 10_000, 40_000)),
+      Vector(("a", 0L, 30_000L), ("a", 40_000L, 60_000L))
+    )
+
+  test("speech before the rules took effect claims nothing"):
+    val a = Interval("a", -120_000, 60_000, Set(View))
+    assertEquals(
+      claimed(Seq(a), signal("b", Speech, -60_000, 30_000)),
+      Vector(("a", -120_000L, 0L), ("a", 30_000L, 60_000L))
+    )
+
+  test("a typed message keeps its moment"):
+    val a = Interval("a", 5000, 5000, Set(Message))
+    assertEquals(claimed(Seq(a), signal("b", Speech, 0, 60_000)), Vector(("a", 5000L, 5000L)))
 
 class SignalKindTest extends munit.FunSuite:
   test("names round-trip and unknown names are rejected"):

@@ -9,8 +9,9 @@ package activitycore
   *     `{ intervals: [{ threadId, start, end, kinds }] }`. Per thread, signals of
   *     the requested kinds (default [[SignalKind.Attention]]) are merged by the
   *     gap rule and clipped to `[from, to)`; see [[Intervals.derive]]. A reading
-  *     of attention also counts the agent turns the user waited on, under the
-  *     plugin's wait settings; see [[Intervals.waited]]. `gapMs` defaults to the
+  *     of attention is also read by [[AttentionRules]] under the plugin's
+  *     settings: waited agent turns count ([[Intervals.waited]]) and speaking
+  *     claims its time ([[Intervals.claimed]]). `gapMs` defaults to the
   *     plugin's setting.
   *   - `signals`: input `{ from, to, threadIds?, kinds? }` (default: every
   *     kind), output `{ signals: [{ id, threadId, kind, start, end, source }] }`

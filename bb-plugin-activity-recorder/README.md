@@ -46,20 +46,27 @@ that would cut off the model name or anything else in the row it hides.
 
 Per thread, signals no further apart than the gap setting (5 minutes by
 default) join into one interval; a longer gap counts as nothing. Intervals of
-different threads overlap freely. A lone typed message is a zero-length
-interval. The derivation happens at read time, so changing the gap changes
-history.
+different threads overlap, except where speaking claims the time (below). A
+lone typed message is a zero-length interval. The derivation happens at read
+time, so changing the gap changes history.
 
-Your attention also counts the agent turns you waited on: a turn you set
-going (directly or through a thread working for you), no longer than the
-wait cap (10 minutes by default), after which you came back to its thread
-within the gap. A wait that short is not worth switching to something else
-for, so it is still your time; a longer turn is, so none of it counts. A
-waited turn joins your own signals by the gap rule like any other. Only
-turns starting at or after the wait start (2026-11-19 by default) count, so
-what was recorded and billed before then reads as it did. This applies to
-readings of attention, the default kinds; asking for `turn` explicitly gives
-every turn.
+From the rules' start on (2026-11-19 by default), your attention is read by
+two more rules; what was recorded and billed before then reads as it did:
+
+- **Agent turns you waited on count.** A turn you set going (directly or
+  through a thread working for you), no longer than the wait cap (10 minutes
+  by default), after which you came back to its thread within the gap. A wait
+  that short is not worth switching to something else for, so it is still
+  your time; a longer turn is, so none of it counts. A waited turn joins your
+  own signals by the gap rule like any other.
+- **Speaking to a thread claims that time.** While you speak to one thread,
+  no other thread has that time, whatever its own signals say (a focused
+  pane you scroll while talking, say). Where you spoke to both, each keeps
+  it. A reply read aloud claims nothing.
+
+These apply to readings of attention, the default kinds; asking for `turn`
+explicitly gives every turn, and other kinds are merged by the gap rule
+alone.
 
 ## Reading hours off
 
@@ -107,5 +114,5 @@ bb plugin install .    # from this directory
   newest span is older than this (default `86400000`, one day).
 - **waitCapMs** — the longest agent turn that counts as your time when you
   waited on it (default `600000`, 10 minutes).
-- **waitSinceMs** — only turns starting at or after this instant count
-  (default `1795064400000`, 2026-11-19 00:00 in New York).
+- **rulesSinceMs** — the waited-turn and speaking rules apply from this
+  instant on (default `1795064400000`, 2026-11-19 00:00 in New York).

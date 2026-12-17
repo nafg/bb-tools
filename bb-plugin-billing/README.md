@@ -134,7 +134,9 @@ session is in the page's address, so a reload keeps it.
   screen reloads or says why it failed. Long stretches are cut at your own
   messages into pieces of about an hour; lines are cached per stretch.
 - **Shared time to settle**: a stretch when two or more threads were open at
-  once, cut anew whenever the set of open threads changes. Every stretch
+  once, cut anew whenever the set of open threads changes. Time you spent
+  speaking to one thread is never shared: the activity recorder gives it to
+  that thread alone (from 2026-11-19 on; see its README). Every stretch
   involving a client thread needs a choice before sending. Clicking one opens
   its whole area of shared time (shared stretches no more than five minutes
   apart) as one timeline: a column per thread showing, to the second, when it
