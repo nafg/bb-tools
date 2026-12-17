@@ -60,27 +60,28 @@ object OverlapAreaView:
 
   final case class State(splitting: Option[String], minutes: Map[String, String], error: Option[String])
 
-  // Being in focus fills a cell; what was said or heard, or the agent working, is a bar down its left edge; a message
-  // is a line across the top of the cell at its moment. Each look means one thing.
-  private val Focus      = "rgb(245 158 11 / 0.30)"
-  private val SpokeBar   = "rgb(14 165 233)"
-  private val ReadBar    = "rgb(139 92 246)"
-  private val WorkBar    = "rgb(161 161 170)"
-  private val YouLine    = "rgb(16 185 129)"
-  private val AgentLine  = "rgb(161 161 170)"
-  private val NotInIt    = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
-  private val Undecided  = "rgb(245 158 11 / 0.14)"
-  private val Chosen     = "inset 0 0 0 2px rgb(22 163 74)"
-  private val link       = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
+  // Each look means one thing. What happened in a thread is written out where it began, with its time or times; a
+  // thin line down the column shows it still going on. A green fill is the thread that has the stretch; hatching, a
+  // thread not in it. Whether a stretch is still to decide is said only at its right edge.
+  private val Going     = "inset 3px 0 0 rgb(161 161 170 / 0.7)"
+  private val Has       = "rgb(22 163 74 / 0.16)"
+  private val NotInIt   = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
+  private val Undecided = "rgb(245 158 11 / 0.14)"
+  private val link      = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
 
-  /** The bars a cell's spans put down its left edge, in this order, and the words for each where it begins. */
-  private val Bars = Vector(SignalKind.Speech -> (SpokeBar, "you spoke"), SignalKind.Playback -> (ReadBar, "reply read aloud"), SignalKind.Turn -> (WorkBar, "agent at work"))
+  /** The words for a span of each kind where it begins. */
+  private val Begins = Vector(
+    SignalKind.Speech   -> "You spoke",
+    SignalKind.Playback -> "Reply read aloud",
+    SignalKind.View     -> "In focus",
+    SignalKind.Turn     -> "Agent at work"
+  )
 
   /** The least height of a band, so its decision and choices fit beside it, and of a row with something said in it. */
   private val BandMinPx = 58.0
   private val SaidMinPx = 44.0
 
-  /** The swatches of the key at the top, each with what it means. */
+  /** What each look means, at the top. */
   private def key: VdomNode =
     def swatch(style: js.Object, words: String) =
       <.span(
@@ -91,15 +92,10 @@ object OverlapAreaView:
       )
     <.div(
       ^.className := "flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground",
-      swatch(js.Dynamic.literal("background" -> Focus), "in focus (a span)"),
-      swatch(js.Dynamic.literal("boxShadow" -> s"inset 4px 0 0 $SpokeBar"), "you spoke (a span)"),
-      swatch(js.Dynamic.literal("boxShadow" -> s"inset 4px 0 0 $ReadBar"), "reply read aloud (a span)"),
-      swatch(js.Dynamic.literal("boxShadow" -> s"inset 4px 0 0 $WorkBar"), "agent at work (a span)"),
-      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 2px 0 $YouLine"), "you sent a message (a moment)"),
-      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 2px 0 $AgentLine"), "the agent replied (a moment)"),
-      swatch(js.Dynamic.literal("background" -> Undecided), "to decide"),
-      swatch(js.Dynamic.literal("boxShadow" -> Chosen), "has the time"),
-      swatch(js.Dynamic.literal("backgroundImage" -> NotInIt), "not in that stretch")
+      <.span("What happened is written where it began, with its time (a moment) or times (a span)."),
+      swatch(js.Dynamic.literal("boxShadow" -> Going), "still going on"),
+      swatch(js.Dynamic.literal("background" -> Has), "has the stretch"),
+      swatch(js.Dynamic.literal("backgroundImage" -> NotInIt), "not part of the stretch")
     )
 
   final class Backend($ : BackendScope[Props, State]):
@@ -223,49 +219,49 @@ object OverlapAreaView:
       def sharedAt(from: Long, to: Long): Option[Shared] = p.shared.find(sh => sh.start <= from && to <= sh.end)
 
       def cell(t: String, column: Int, row: Int, from: Long, to: Long): VdomNode =
-        val covering   = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
-        val focused    = covering.exists(_.kind == SignalKind.View)
-        val bars       = Bars.filter((k, _) => covering.exists(_.kind == k))
-        val begins     = Bars.filter((k, _) => covering.exists(g => g.kind == k && g.start == from)).map(_._2._2) ++
-          Option.when(covering.exists(g => g.kind == SignalKind.View && g.start == from))("in focus")
-        val messages   = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
-        val band       = sharedAt(from, to)
-        val member     = band.exists(_.threadIds.contains(t))
-        val chosen     = band.flatMap(_.decision).exists {
+        val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
+        val begins    = covering.filter(_.start == from).sortBy(g => Begins.indexWhere(_._1 == g.kind))
+        val going     = covering.exists(_.start < from)
+        val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
+        val band      = sharedAt(from, to)
+        val member    = band.exists(_.threadIds.contains(t))
+        val has       = band.flatMap(_.decision).exists {
           case Allocation.WholeTo(x)   => x == t
           case Allocation.Portions(ms) => ms.get(t).exists(_ > 0)
           case Allocation.Nobody       => false
         }
         // What a click here would make the decision: take the stretch back from this thread, or give it to it.
-        val next       = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
-        val clickable  = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
-        val shadows    = bars.zipWithIndex.map { case ((_, (colour, _)), i) => s"inset ${4 * (i + 1)}px 0 0 $colour" }.reverse ++
-          messages.headOption.map(m => s"inset 0 2px 0 ${if m.byUser then YouLine else AgentLine}") ++
-          Option.when(chosen)(Chosen)
-        val layers     = Vector(Option.when(focused)(s"linear-gradient($Focus, $Focus)"), Option.when(band.nonEmpty && !member)(NotInIt)).flatten
+        val next      = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
+        val clickable = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
+        def clock(ms: Long) = clockSeconds(ms.toDouble, p.timeZone)
         <.div(
           ^.key       := s"$t-$row",
-          ^.className := "overflow-hidden border-l border-border py-0.5 pr-1 text-[10px] leading-tight" +
+          ^.className := "overflow-hidden border-l border-border py-0.5 pl-1.5 pr-1 text-[10px] leading-tight" +
             (if clickable then " cursor-pointer hover:outline hover:outline-2 hover:outline-primary" else ""),
           ^.style     := js.Dynamic.literal(
             "gridRow"         -> (row + 2),
             "gridColumn"      -> (column + 2),
-            "paddingLeft"     -> s"${4 * bars.length + 4}px",
-            "backgroundColor" -> (if band.exists(sh => sh.toDecide && member) then Undecided else "transparent"),
-            "backgroundImage" -> (if layers.isEmpty then "none" else layers.mkString(", ")),
+            "backgroundColor" -> (if has then Has else "transparent"),
+            "backgroundImage" -> (if band.nonEmpty && !member then NotInIt else "none"),
             "opacity"         -> (if band.isEmpty then 0.6 else 1),
-            "boxShadow"       -> (if shadows.isEmpty then "none" else shadows.mkString(", "))
+            "boxShadow"       -> (if going || begins.nonEmpty then Going else "none")
           ),
           band.filter(_ => clickable).map(sh =>
             ^.onClick --> (if sh.decision.contains(Allocation.WholeTo(t)) then p.undo(sh.id)
                            else p.decide(sh.id, Allocation.WholeTo(t)))
           ).whenDefined,
-          <.div(^.className := "text-muted-foreground", begins.mkString(", ")).when(begins.nonEmpty),
+          begins.map(g =>
+            <.div(
+              ^.key       := g.id,
+              ^.className := "text-muted-foreground",
+              s"${Begins.find(_._1 == g.kind).fold(g.kind.name)(_._2)} ${clock(g.start)}–${clock(g.end)}"
+            )
+          ).toVdomArray,
           messages.map(m =>
             <.div(
               ^.key       := s"${m.at}",
               ^.className := "line-clamp-3 break-words " + (if m.byUser then "text-foreground" else "text-muted-foreground"),
-              (if m.byUser then "You: " else "Agent: ") + m.text
+              s"${if m.byUser then "You" else "Agent"} (${clock(m.at)}): ${m.text}"
             )
           ).toVdomArray
         )
