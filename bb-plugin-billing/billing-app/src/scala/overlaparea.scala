@@ -4,6 +4,7 @@ import activitycore.{Signal, SignalKind}
 import billingcore.{Allocation, Durations, OverlapArea, StretchEvidence}
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
+import org.scalajs.dom
 
 import scala.scalajs.js
 
@@ -13,13 +14,13 @@ private[billingapp] val SignalLanes = Vector(
   ("speech", "bg-sky-500", "you spoke to the thread"),
   ("playback", "bg-violet-500", "a reply was read aloud to you"),
   ("message", "bg-emerald-500", "you sent a typed message"),
-  ("view", "bg-amber-500", "the thread was on screen while you were active"),
+  ("view", "bg-amber-500", "the thread's pane had the keyboard focus while you were active"),
   ("turn", "bg-zinc-400", "the agent ran a turn")
 )
 
 /** Shared stretches that lie close together, as one timeline: a column per thread showing what the user did in it, to
-  * the second, and each shared stretch a band across the columns of its threads. A click in a thread's column inside a
-  * band gives that stretch to the thread.
+  * the second, with what was said in it, and each shared stretch a band across the columns of its threads. A click in
+  * a thread's column inside a band gives that stretch to the thread.
   */
 object OverlapAreaView:
   /** One shared stretch of the area (back-to-back pieces with the same threads and decision count as one). */
@@ -36,14 +37,22 @@ object OverlapAreaView:
     /** Whether its decision may become this now (none: undecided), given what was sent. */
     allows: Option[Allocation] => Boolean):
     def durationMs: Long = end - start
+    def toDecide: Boolean = decision.isEmpty && billable.nonEmpty
+
+  /** A message in one of the area's threads: the user's, or the agent's reply. */
+  final case class Said(threadId: String, at: Long, byUser: Boolean, text: String)
 
   final case class Props(
     shared: Vector[Shared],
     title: String => String,
     /** Every signal of the session; the ones around the area are picked here. */
     signals: Vector[Signal],
+    /** What was said in the area's threads around it. */
+    said: Vector[Said],
     timeZone: String,
     busy: Boolean,
+    /** Why the last decision was refused, if it was. */
+    error: Option[String],
     decide: (String, Allocation) => Callback,
     undo: String => Callback,
     openThread: String => Callback,
@@ -51,23 +60,67 @@ object OverlapAreaView:
 
   final case class State(splitting: Option[String], minutes: Map[String, String], error: Option[String])
 
-  /** A signal's fill in its thread's column, and the words for it where it begins. */
-  private def look(kind: SignalKind): (String, String) =
-    kind match
-      case SignalKind.View     => ("rgb(245 158 11 / 0.35)", "on screen")
-      case SignalKind.Speech   => ("rgb(14 165 233 / 0.45)", "you spoke")
-      case SignalKind.Playback => ("rgb(139 92 246 / 0.35)", "reply read aloud")
-      case SignalKind.Message  => ("rgb(16 185 129 / 0.6)", "you wrote")
-      case SignalKind.Turn     => ("rgb(161 161 170 / 0.3)", "agent at work")
+  // Being in focus fills a cell; what was said or heard, or the agent working, is a bar down its left edge; a message
+  // is a line across the top of the cell at its moment. Each look means one thing.
+  private val Focus      = "rgb(245 158 11 / 0.30)"
+  private val SpokeBar   = "rgb(14 165 233)"
+  private val ReadBar    = "rgb(139 92 246)"
+  private val WorkBar    = "rgb(161 161 170)"
+  private val YouLine    = "rgb(16 185 129)"
+  private val AgentLine  = "rgb(161 161 170)"
+  private val NotInIt    = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
+  private val Undecided  = "rgb(245 158 11 / 0.14)"
+  private val Chosen     = "inset 0 0 0 2px rgb(22 163 74)"
+  private val link       = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
 
-  /** Which kind fills a cell two signals cover: what the user did over what they heard. */
-  private val Precedence = Vector(SignalKind.Speech, SignalKind.View, SignalKind.Playback, SignalKind.Turn)
+  /** The bars a cell's spans put down its left edge, in this order, and the words for each where it begins. */
+  private val Bars = Vector(SignalKind.Speech -> (SpokeBar, "you spoke"), SignalKind.Playback -> (ReadBar, "reply read aloud"), SignalKind.Turn -> (WorkBar, "agent at work"))
 
-  private val NotInIt = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
-  private val Band    = "rgb(245 158 11 / 0.08)"
-  private val link    = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
+  /** The least height of a band, so its decision and choices fit beside it, and of a row with something said in it. */
+  private val BandMinPx = 58.0
+  private val SaidMinPx = 44.0
+
+  /** The swatches of the key at the top, each with what it means. */
+  private def key: VdomNode =
+    def swatch(style: js.Object, words: String) =
+      <.span(
+        ^.key       := words,
+        ^.className := "flex items-center gap-1",
+        <.span(^.className := "inline-block h-3 w-5 shrink-0 rounded-sm border border-border", ^.style := style),
+        words
+      )
+    <.div(
+      ^.className := "flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground",
+      swatch(js.Dynamic.literal("background" -> Focus), "in focus (a span)"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 4px 0 0 $SpokeBar"), "you spoke (a span)"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 4px 0 0 $ReadBar"), "reply read aloud (a span)"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 4px 0 0 $WorkBar"), "agent at work (a span)"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 2px 0 $YouLine"), "you sent a message (a moment)"),
+      swatch(js.Dynamic.literal("boxShadow" -> s"inset 0 2px 0 $AgentLine"), "the agent replied (a moment)"),
+      swatch(js.Dynamic.literal("background" -> Undecided), "to decide"),
+      swatch(js.Dynamic.literal("boxShadow" -> Chosen), "has the time"),
+      swatch(js.Dynamic.literal("backgroundImage" -> NotInIt), "not in that stretch")
+    )
 
   final class Backend($ : BackendScope[Props, State]):
+    private val onKey: js.Function1[dom.KeyboardEvent, Unit] = e =>
+      if e.key == "Escape" then $.props.flatMap(_.close).runNow()
+
+    def listen: Callback = Callback(dom.window.addEventListener("keydown", onKey))
+    def unlisten: Callback = Callback(dom.window.removeEventListener("keydown", onKey))
+
+    /** Scrolls the timeline to the next stretch still to decide below what is in view, else the first. */
+    private def nextToDecide(e: ReactMouseEvent): Callback =
+      Callback {
+        val dialog = e.currentTarget.asInstanceOf[dom.Element].closest("[data-overlap-area]")
+        val body   = dialog.querySelector("[data-overlap-body]")
+        val bands  = dialog.querySelectorAll("[data-to-decide=true]")
+        val top    = body.getBoundingClientRect().top
+        val all    = (0 until bands.length).map(bands(_))
+        all.find(_.getBoundingClientRect().top > top + 80).orElse(all.headOption)
+          .foreach(_.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal("block" -> "center")))
+      }
+
     private def saveSplit(p: Props, s: State, sh: Shared): Callback =
       val parsed =
         sh.threadIds.map(t => t -> s.minutes.get(t).map(_.trim).filter(_.nonEmpty).fold(Option(0.0))(_.toDoubleOption))
@@ -82,20 +135,19 @@ object OverlapAreaView:
       val state = sh.decision match
         case None                          =>
           if sh.billable.isEmpty then <.span(^.className := "text-muted-foreground", "no client thread")
-          else <.span(^.className := "text-amber-600", "to decide")
-        case Some(Allocation.WholeTo(t))   => <.span(^.className := "text-green-600", s"→ ${p.title(t)}")
-        case Some(Allocation.Nobody)       => <.span(^.className := "text-green-600", "→ nobody")
+          else <.span(^.className := "font-semibold text-amber-700", "to decide: click a column")
+        case Some(Allocation.WholeTo(t))   => <.span(^.className := "text-green-700", s"→ ${p.title(t)}")
+        case Some(Allocation.Nobody)       => <.span(^.className := "text-green-700", "→ nobody")
         case Some(Allocation.Portions(ms)) =>
           <.span(
-            ^.className := "text-green-600",
+            ^.className := "text-green-700",
             ms.toVector.sortBy(_._1).map((t, v) => s"${p.title(t)} ${Durations.short(v)}").mkString("split: ", ", ", "")
           )
       <.div(
-        ^.className := "space-y-0.5 px-1.5 py-0.5 text-[11px] leading-tight",
-        <.span(^.className := "font-medium", s"${Durations.short(sh.durationMs)} "),
-        state,
+        ^.className := "space-y-0.5 overflow-hidden px-1.5 py-1 text-[11px] leading-tight",
+        <.div(^.className := "truncate", <.span(^.className := "font-medium", s"${Durations.short(sh.durationMs)} "), state),
         <.div(
-          ^.className := "text-muted-foreground",
+          ^.className := "truncate text-muted-foreground",
           s"already sent for ${sh.sentFor.toVector.map(p.title).sorted.mkString(", ")}"
         ).when(sh.sentFor.nonEmpty),
         <.div(
@@ -147,18 +199,36 @@ object OverlapAreaView:
         .distinctBy(_.id)
       val start    = (evidence.map(_.start) ++ p.shared.map(_.start)).min
       val end      = (evidence.map(_.end) ++ p.shared.map(_.end)).max
-      val rows     = OverlapArea.rows(start, end, evidence.flatMap(g => Seq(g.start, g.end)) ++ p.shared.flatMap(sh => Seq(sh.start, sh.end)))
-      // Columns in order of each thread's first signal in the area, so the eye runs left to right with time.
       val lanes    = p.shared.flatMap(_.threadIds).distinct
+        // Columns in order of each thread's first signal in the area, so the eye runs left to right with time.
         .sortBy(t => evidence.filter(_.threadId == t).map(_.start).minOption.getOrElse(Long.MaxValue))
-      val toDecide = p.shared.count(sh => sh.decision.isEmpty && sh.billable.nonEmpty)
+      val said     = p.said.filter(m => lanes.contains(m.threadId) && m.at >= start && m.at < end)
+      val rows     = OverlapArea.rows(
+        start,
+        end,
+        evidence.flatMap(g => Seq(g.start, g.end)) ++ p.shared.flatMap(sh => Seq(sh.start, sh.end)) ++ said.map(_.at)
+      )
+      // A row's height grows with its length; one with something said gets room for it, and each band's first row
+      // grows so the band is tall enough for its decision and choices.
+      val heights  =
+        val base = rows.map((a, b) => OverlapArea.heightPx(b - a)).toArray
+        rows.zipWithIndex.foreach { case ((a, b), i) => if said.exists(m => m.at >= a && m.at < b) then base(i) = math.max(base(i), SaidMinPx) }
+        p.shared.foreach { sh =>
+          val in = rows.indices.filter(i => sh.start <= rows(i)._1 && rows(i)._2 <= sh.end)
+          val h  = in.map(base).sum
+          in.headOption.foreach(first => if h < BandMinPx then base(first) += BandMinPx - h)
+        }
+        base.toVector
+      val toDecide = p.shared.count(_.toDecide)
       def sharedAt(from: Long, to: Long): Option[Shared] = p.shared.find(sh => sh.start <= from && to <= sh.end)
 
       def cell(t: String, column: Int, row: Int, from: Long, to: Long): VdomNode =
         val covering   = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
-        val wrote      = evidence.exists(g => g.threadId == t && g.end == g.start && g.start == from)
-        val fill       = Precedence.find(k => covering.exists(_.kind == k)).map(look(_)._1)
-        val words      = covering.filter(_.start == from).map(g => look(g.kind)._2) ++ Option.when(wrote)("you wrote")
+        val focused    = covering.exists(_.kind == SignalKind.View)
+        val bars       = Bars.filter((k, _) => covering.exists(_.kind == k))
+        val begins     = Bars.filter((k, _) => covering.exists(g => g.kind == k && g.start == from)).map(_._2._2) ++
+          Option.when(covering.exists(g => g.kind == SignalKind.View && g.start == from))("in focus")
+        val messages   = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band       = sharedAt(from, to)
         val member     = band.exists(_.threadIds.contains(t))
         val chosen     = band.flatMap(_.decision).exists {
@@ -166,109 +236,133 @@ object OverlapAreaView:
           case Allocation.Portions(ms) => ms.get(t).exists(_ > 0)
           case Allocation.Nobody       => false
         }
-        val passedOver = band.exists(_.decision.nonEmpty) && !chosen
         // What a click here would make the decision: take the stretch back from this thread, or give it to it.
         val next       = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
         val clickable  = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
-        val layers     =
-          Vector(fill.map(c => s"linear-gradient($c, $c)"), Option.when(band.nonEmpty && !member)(NotInIt)).flatten
+        val shadows    = bars.zipWithIndex.map { case ((_, (colour, _)), i) => s"inset ${4 * (i + 1)}px 0 0 $colour" }.reverse ++
+          messages.headOption.map(m => s"inset 0 2px 0 ${if m.byUser then YouLine else AgentLine}") ++
+          Option.when(chosen)(Chosen)
+        val layers     = Vector(Option.when(focused)(s"linear-gradient($Focus, $Focus)"), Option.when(band.nonEmpty && !member)(NotInIt)).flatten
         <.div(
           ^.key       := s"$t-$row",
-          ^.className := "overflow-hidden border-l border-border px-1 text-[10px] leading-tight" +
+          ^.className := "overflow-hidden border-l border-border py-0.5 pr-1 text-[10px] leading-tight" +
             (if clickable then " cursor-pointer hover:outline hover:outline-2 hover:outline-primary" else ""),
           ^.style     := js.Dynamic.literal(
             "gridRow"         -> (row + 2),
             "gridColumn"      -> (column + 2),
-            "backgroundColor" -> (if band.nonEmpty then Band else "transparent"),
+            "paddingLeft"     -> s"${4 * bars.length + 4}px",
+            "backgroundColor" -> (if band.exists(sh => sh.toDecide && member) then Undecided else "transparent"),
             "backgroundImage" -> (if layers.isEmpty then "none" else layers.mkString(", ")),
-            "opacity"         -> (if band.isEmpty then 0.55 else if passedOver && member then 0.45 else 1),
-            "boxShadow"       -> (if chosen then "inset 0 0 0 2px rgb(22 163 74)" else "none")
-          ),
-          ^.title     := band.filter(_ => member).fold("")(sh =>
-            if !clickable && sh.sentFor.nonEmpty then
-              s"Already sent for ${sh.sentFor.toVector.map(p.title).sorted.mkString(", ")}: undo that send to change this."
-            else if sh.decision.contains(Allocation.WholeTo(t)) then s"${p.title(t)} has this stretch. Click to take it back."
-            else s"Give these ${Durations.short(sh.durationMs)} to ${p.title(t)}"
+            "opacity"         -> (if band.isEmpty then 0.6 else 1),
+            "boxShadow"       -> (if shadows.isEmpty then "none" else shadows.mkString(", "))
           ),
           band.filter(_ => clickable).map(sh =>
             ^.onClick --> (if sh.decision.contains(Allocation.WholeTo(t)) then p.undo(sh.id)
                            else p.decide(sh.id, Allocation.WholeTo(t)))
           ).whenDefined,
-          words.mkString(", ")
+          <.div(^.className := "text-muted-foreground", begins.mkString(", ")).when(begins.nonEmpty),
+          messages.map(m =>
+            <.div(
+              ^.key       := s"${m.at}",
+              ^.className := "line-clamp-3 break-words " + (if m.byUser then "text-foreground" else "text-muted-foreground"),
+              (if m.byUser then "You: " else "Agent: ") + m.text
+            )
+          ).toVdomArray
         )
 
       <.div(
-        ^.className := "space-y-2",
+        VdomAttr("data-overlap-area") := "",
+        ^.className := "flex min-h-0 flex-1 flex-col",
+        // Always in view, however far the timeline is scrolled.
         <.div(
-          ^.className := "flex items-center gap-2",
-          <.span(
-            ^.className := "font-medium",
-            s"Shared time ${clockSeconds(start.toDouble, p.timeZone)}–${clockSeconds(end.toDouble, p.timeZone)}"
-          ),
-          <.span(^.className := "text-muted-foreground", s"${p.shared.length} shared stretches, $toDecide to decide"),
-          <.button(
-            ^.`type`    := "button",
-            ^.className := "ml-auto rounded px-1 text-muted-foreground hover:bg-muted",
-            ^.onClick --> p.close,
-            "✕"
-          )
-        ),
-        <.div(
-          ^.className := "text-muted-foreground",
-          "Each shaded band is a shared stretch. Click a thread's column inside a band to give it that stretch; click " +
-            "again to take it back. A hatched column is not part of that stretch."
-        ),
-        <.div(
-          ^.className := "grid border-y border-border",
-          ^.style     := js.Dynamic.literal(
-            "gridTemplateColumns" -> s"5.5rem repeat(${lanes.length}, minmax(6.5rem, 1fr)) 10rem",
-            "gridTemplateRows"    -> ("auto" +: rows.map((a, b) => s"${OverlapArea.heightPx(b - a)}px")).mkString(" ")
-          ),
-          <.div(^.key := "corner", ^.className := "sticky top-0 z-10 border-b border-border bg-card", ^.style := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 1)),
-          lanes.zipWithIndex.map((t, i) =>
-            <.div(
-              ^.key       := s"head-$t",
-              ^.role      := "button",
-              ^.tabIndex  := 0,
-              ^.className := "sticky top-0 z-10 cursor-pointer border-b border-l border-border bg-card px-1 py-1 text-[11px] font-medium leading-tight hover:underline",
-              ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (i + 2)),
-              ^.title     := "Open this thread",
-              ^.onClick --> p.openThread(t),
-              p.title(t)
-            )
-          ).toVdomArray,
+          ^.className := "shrink-0 space-y-2 border-b border-border pb-2",
           <.div(
-            ^.key       := "corner-end",
-            ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card",
-            ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (lanes.length + 2))
+            ^.className := "flex flex-wrap items-center gap-2",
+            <.span(
+              ^.className := "text-sm font-medium",
+              s"Shared time ${clockSeconds(start.toDouble, p.timeZone)}–${clockSeconds(end.toDouble, p.timeZone)}"
+            ),
+            <.span(
+              ^.className := (if toDecide > 0 then "rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800"
+                              else "rounded bg-green-100 px-1.5 py-0.5 text-green-800"),
+              if toDecide > 0 then s"$toDecide of ${p.shared.length} to decide" else "all decided"
+            ),
+            <.button(
+              ^.`type`    := "button",
+              ^.className := buttonClass,
+              ^.onClick ==> nextToDecide,
+              "Next to decide ↓"
+            ).when(toDecide > 0),
+            <.button(
+              ^.`type`    := "button",
+              ^.className := buttonClass + " ml-auto",
+              ^.onClick --> p.close,
+              "Close (Esc)"
+            )
           ),
-          rows.zipWithIndex.map { case ((from, _), i) =>
+          <.div(
+            ^.className := "text-muted-foreground",
+            "Each band is a shared stretch. Click a thread's column inside a band to give it that stretch; click it again " +
+              "to take it back."
+          ),
+          key,
+          p.error.map(e => banner("error", e))
+        ),
+        <.div(
+          VdomAttr("data-overlap-body") := "",
+          ^.className := "min-h-0 flex-1 overflow-auto",
+          <.div(
+            ^.className := "grid border-b border-border",
+            ^.style     := js.Dynamic.literal(
+              "gridTemplateColumns" -> s"5.5rem repeat(${lanes.length}, minmax(9rem, 1fr)) 11rem",
+              "gridTemplateRows"    -> ("auto" +: heights.map(h => s"${h}px")).mkString(" ")
+            ),
+            <.div(^.key := "corner", ^.className := "sticky top-0 z-10 border-b border-border bg-card", ^.style := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> 1)),
+            lanes.zipWithIndex.map((t, i) =>
+              <.button(
+                ^.key       := s"head-$t",
+                ^.`type`    := "button",
+                ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card px-1 py-1 text-left text-[11px] font-medium leading-tight hover:underline",
+                ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (i + 2)),
+                ^.onClick --> p.openThread(t),
+                p.title(t)
+              )
+            ).toVdomArray,
             <.div(
-              ^.key       := s"time-$i",
-              ^.className := "pr-1 text-right text-[10px] tabular-nums " +
-                (if p.shared.exists(_.start == from) then "font-medium" else "text-muted-foreground"),
-              ^.style     := js.Dynamic.literal("gridRow" -> (i + 2), "gridColumn" -> 1),
-              clockSeconds(from.toDouble, p.timeZone)
-            )
-          }.toVdomArray,
-          (for
-            ((from, to), i) <- rows.zipWithIndex
-            (t, j)          <- lanes.zipWithIndex
-          yield cell(t, j, i, from, to)).toVdomArray,
-          p.shared.map { sh =>
-            val first = rows.indexWhere(_._1 == sh.start)
-            val span  = rows.count(r => sh.start <= r._1 && r._2 <= sh.end)
-            <.div(
-              ^.key       := s"end-${sh.id}",
-              ^.className := "border-y border-l border-border",
-              ^.style     := js.Dynamic.literal(
-                "gridColumn"      -> (lanes.length + 2),
-                "gridRow"         -> s"${first + 2} / span ${math.max(span, 1)}",
-                "backgroundColor" -> Band
-              ),
-              bandEnd(p, s, sh)
-            )
-          }.toVdomArray
+              ^.key       := "corner-end",
+              ^.className := "sticky top-0 z-10 border-b border-l border-border bg-card",
+              ^.style     := js.Dynamic.literal("gridRow" -> 1, "gridColumn" -> (lanes.length + 2))
+            ),
+            rows.zipWithIndex.map { case ((from, _), i) =>
+              <.div(
+                ^.key       := s"time-$i",
+                ^.className := "pr-1 text-right text-[10px] tabular-nums " +
+                  (if p.shared.exists(_.start == from) then "font-medium" else "text-muted-foreground"),
+                ^.style     := js.Dynamic.literal("gridRow" -> (i + 2), "gridColumn" -> 1),
+                clockSeconds(from.toDouble, p.timeZone)
+              )
+            }.toVdomArray,
+            (for
+              ((from, to), i) <- rows.zipWithIndex
+              (t, j)          <- lanes.zipWithIndex
+            yield cell(t, j, i, from, to)).toVdomArray,
+            p.shared.map { sh =>
+              val first = rows.indexWhere(_._1 == sh.start)
+              val span  = rows.count(r => sh.start <= r._1 && r._2 <= sh.end)
+              <.div(
+                ^.key       := s"end-${sh.id}",
+                VdomAttr("data-to-decide") := sh.toDecide.toString,
+                ^.className := "border-y border-l border-border",
+                ^.style     := js.Dynamic.literal(
+                  "gridColumn"      -> (lanes.length + 2),
+                  "gridRow"         -> s"${first + 2} / span ${math.max(span, 1)}",
+                  "backgroundColor" -> (if sh.toDecide then Undecided else "transparent"),
+                  "borderLeft"      -> (if sh.toDecide then "3px solid rgb(217 119 6)" else "")
+                ),
+                bandEnd(p, s, sh)
+              )
+            }.toVdomArray
+          )
         )
       )
 
@@ -277,4 +371,6 @@ object OverlapAreaView:
     .initialState(State(splitting = None, minutes = Map.empty, error = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
+    .componentDidMount(_.backend.listen)
+    .componentWillUnmount(_.backend.unlisten)
     .build

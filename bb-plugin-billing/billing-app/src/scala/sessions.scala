@@ -1348,38 +1348,51 @@ object SessionsView:
           }
         def undo(id: String): Callback =
           byId.get(id).fold(Callback.empty)(run => undecideRun(run.root, run.blocks.filter(_.decision.nonEmpty).map(_.key)))
+        val close   = $.modState(_.copy(deciding = None))
+        val threads = area.flatMap(_.threadIds).distinct.toSet
+        // What was said in the area's threads, the user's messages and the agent's replies, once each.
+        val said    = screen.stretches.toVector.filter(l => threads(l.threadId)).flatMap(l =>
+          l.messages.toVector.filter(m => m.speaker == "User" || m.speaker == "Agent").map(m =>
+            OverlapAreaView.Said(l.threadId, m.at.toLong, m.speaker == "User", m.text.trim)
+          )
+        ).filter(_.text.nonEmpty).distinctBy(m => (m.threadId, m.at, m.byUser))
         <.div(
-          ^.className := "fixed z-[80] max-h-[90vh] overflow-auto rounded-md border border-border bg-card p-3 text-xs shadow-lg",
-          ^.style     := js.Dynamic.literal(
-            "left"      -> "50%",
-            "top"       -> "5vh",
-            "transform" -> "translateX(-50%)",
-            "width"     -> s"min(96vw, ${16 + 18 * area.flatMap(_.threadIds).distinct.length}rem)"
-          ),
-          // A refused decision says why here, where it was made.
-          s.error.map(e => <.div(^.className := "mb-2", banner("error", e))),
-          OverlapAreaView.Component.withKey(area.head.keys.head)(OverlapAreaView.Props(
-            shared = area.map(run =>
-              OverlapAreaView.Shared(
-                run.keys.mkString(" "),
-                run.start,
-                run.end,
-                run.threadIds,
-                run.blocks.head.billable,
-                decisionOf(run),
-                run.blocks.flatMap(_.sentFor).toSet,
-                next => run.blocks.forall(_.allows(next))
-              )
+          // Clicking outside the panel closes it.
+          <.div(^.className := "fixed inset-0 z-[79] bg-black/20", ^.onClick --> close),
+          <.div(
+            ^.className := "fixed z-[80] flex max-h-[90vh] flex-col rounded-md border border-border bg-card p-3 text-xs shadow-lg",
+            ^.style     := js.Dynamic.literal(
+              "left"      -> "50%",
+              "top"       -> "5vh",
+              "transform" -> "translateX(-50%)",
+              "width"     -> s"min(96vw, ${20 + 21 * threads.size}rem)"
             ),
-            title = th.title,
-            signals = signalsOf(screen),
-            timeZone = tz,
-            busy = s.busy,
-            decide = decide,
-            undo = undo,
-            openThread = p.openThread,
-            close = $.modState(_.copy(deciding = None))
-          ))
+            OverlapAreaView.Component.withKey(area.head.keys.head)(OverlapAreaView.Props(
+              shared = area.map(run =>
+                OverlapAreaView.Shared(
+                  run.keys.mkString(" "),
+                  run.start,
+                  run.end,
+                  run.threadIds,
+                  run.blocks.head.billable,
+                  decisionOf(run),
+                  run.blocks.flatMap(_.sentFor).toSet,
+                  next => run.blocks.forall(_.allows(next))
+                )
+              ),
+              title = th.title,
+              signals = signalsOf(screen),
+              said = said,
+              timeZone = tz,
+              busy = s.busy,
+              // A refused decision says why in the panel, where it was made.
+              error = s.error,
+              decide = decide,
+              undo = undo,
+              openThread = p.openThread,
+              close = close
+            ))
+          )
         )
       }
 
