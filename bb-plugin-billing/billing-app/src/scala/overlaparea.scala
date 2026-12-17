@@ -93,9 +93,6 @@ object OverlapAreaView:
   private val You   = "rgb(5 150 105)"
   private val Agent = "rgb(113 113 122)"
 
-  /** The colour of a reply read aloud, the same as its track's. */
-  private val Reading = "rgb(139 92 246)"
-
   /** The least height of a band, so its decision and choices fit beside it, and of a row with something said in it. */
   private val BandMinPx = 58.0
   private val SaidMinPx = 46.0
@@ -242,11 +239,6 @@ object OverlapAreaView:
         .map(g => g.copy(start = math.max(g.start, start), end = math.min(g.end, end)))
       val evidence  = attention ++ turns
       val said      = p.said.filter(m => lanes.contains(m.threadId) && m.at >= start && m.at < end)
-      // What a reply read aloud said: the record of the reading does not name the reply, which is the agent's latest
-      // message in its thread before the reading began. It is shown where the reading began.
-      val read      = evidence.filter(_.kind == SignalKind.Playback).flatMap(g =>
-        p.said.filter(m => m.threadId == g.threadId && !m.byUser && m.at <= g.start).maxByOption(_.at).map(m => m.copy(at = g.start))
-      )
       val rows      = OverlapArea.rows(
         start,
         end,
@@ -257,7 +249,7 @@ object OverlapAreaView:
       val heights   =
         val base = rows.map((a, b) => OverlapArea.heightPx(b - a)).toArray
         rows.zipWithIndex.foreach { case ((a, b), i) =>
-          if (said ++ read).exists(m => m.at >= a && m.at < b) then base(i) = math.max(base(i), SaidMinPx)
+          if said.exists(m => m.at >= a && m.at < b) then base(i) = math.max(base(i), SaidMinPx)
         }
         p.shared.foreach { sh =>
           val in = rows.indices.filter(i => sh.start <= rows(i)._1 && rows(i)._2 <= sh.end)
@@ -274,7 +266,6 @@ object OverlapAreaView:
         val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
         val bars      = Tracks.zipWithIndex.collect { case ((k, (colour, _)), i) if covering.exists(_.kind == k) => bar(i, colour) }
         val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
-        val reading   = read.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band      = sharedAt(from, to)
         val member    = band.exists(_.threadIds.contains(t))
         // What a click on the thread's part of the stretch makes the decision: give the stretch to it, or take it back.
@@ -334,19 +325,6 @@ object OverlapAreaView:
                 ^.style     := js.Dynamic.literal("left" -> s"-${8}px", "width" -> "6px", "background" -> (if m.byUser then You else Agent))
               ),
               <.span(^.className := "font-medium", if m.byUser then "You: " else "Agent: "),
-              m.text
-            )
-          ).toVdomArray,
-          reading.map(m =>
-            <.div(
-              ^.key       := s"read-${m.at}",
-              ^.className := "relative mb-0.5 line-clamp-3 break-words rounded-sm border border-border bg-card px-1",
-              ^.style     := js.Dynamic.literal("borderLeft" -> s"3px solid $Reading"),
-              <.span(
-                ^.className := "absolute top-1 h-px",
-                ^.style     := js.Dynamic.literal("left" -> "-8px", "width" -> "6px", "background" -> Reading)
-              ),
-              <.span(^.className := "font-medium", "Read aloud: "),
               m.text
             )
           ).toVdomArray
