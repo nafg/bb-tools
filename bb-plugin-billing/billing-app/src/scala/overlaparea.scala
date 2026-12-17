@@ -120,7 +120,13 @@ object OverlapAreaView:
         Tracks.map((_, look) =>
           item(<.span(^.className := "inline-block h-3 w-1.5 rounded-sm", ^.style := js.Dynamic.literal("background" -> look._1)), look._2)
         ).toVdomArray,
-        item(<.span(^.className := "inline-block h-3", ^.style := js.Dynamic.literal("borderLeft" -> s"2px dotted $Grace")), "dotted: the bar carried on with no activity, counted through the 5-minute grace period")
+        item(
+          <.span(
+            ^.className := "inline-block h-3 w-1.5",
+            ^.style     := js.Dynamic.literal("backgroundImage" -> s"repeating-linear-gradient(to bottom, $Grace 0 3px, transparent 3px 5px)")
+          ),
+          "broken: the bar carried on with no activity, counted through the 5-minute grace period"
+        )
       ),
       <.div(
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
@@ -327,9 +333,11 @@ object OverlapAreaView:
           grace.map((i, colour) =>
             <.div(
               ^.className := "pointer-events-none absolute top-0 bottom-0",
+              // The same width and place as the bar it carries on, broken into dashes.
               ^.style     := js.Dynamic.literal(
-                "left"       -> s"${i * (TrackPx + GapPx) + GapPx + TrackPx / 2 - 1}px",
-                "borderLeft" -> s"2px dotted $colour"
+                "left"            -> s"${i * (TrackPx + GapPx) + GapPx}px",
+                "width"           -> s"${TrackPx}px",
+                "backgroundImage" -> s"repeating-linear-gradient(to bottom, $colour 0 4px, transparent 4px 8px)"
               )
             )
           ),
