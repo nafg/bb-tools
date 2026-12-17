@@ -79,18 +79,28 @@ object Allocation:
 
 final case class Decision(key: BlockKey, allocation: Allocation)
 
-/** A shared stretch as the user decides it: which of its threads bill, and its decision, if it has one. */
-final case class SharedBlock(block: OverlapBlock, billable: Set[String], decision: Option[Allocation]):
+/** A shared stretch as the user decides it: which of its threads bill, its decision, if it has one, and the threads
+  * whose time in it was already sent to Zoho (see [[Decisions.refusing]]).
+  */
+final case class SharedBlock(
+  block: OverlapBlock,
+  billable: Set[String],
+  decision: Option[Allocation],
+  sentFor: Set[String] = Set.empty):
   export block.{durationMs, end, key, start, threadIds}
 
   /** True when it waits on a decision; one with no client thread in it never does. */
   def toDecide: Boolean = decision.isEmpty && billable.nonEmpty
 
+  /** Whether its decision may become `next` (none: undecided) now, given what was sent. */
+  def allows(next: Option[Allocation]): Boolean = Decisions.refusing(key, decision, next, sentFor).isEmpty
+
   def encode: Wire.Obj =
     Wire.obj(
       "key"      -> Wire.Str(key.text),
       "billable" -> Wire.strings(billable.toVector.sorted),
-      "decision" -> Wire.opt(decision.map(_.encode))
+      "decision" -> Wire.opt(decision.map(_.encode)),
+      "sentFor"  -> Wire.strings(sentFor.toVector.sorted)
     )
 
 object SharedBlock:
@@ -99,7 +109,8 @@ object SharedBlock:
       key      <- value.field("key").flatMap(_.asStr).flatMap(BlockKey.parse)
       billable <- value.field("billable").flatMap(_.asArr).map(_.flatMap(_.asStr).toSet)
       decision <- value.field("decision").fold(Some(None))(d => Allocation.decode(d).map(Some(_)))
-    yield SharedBlock(OverlapBlock(key.day, key.start, key.end, key.threadIds), billable, decision)
+      sentFor  <- value.field("sentFor").flatMap(_.asArr).map(_.flatMap(_.asStr).toSet)
+    yield SharedBlock(OverlapBlock(key.day, key.start, key.end, key.threadIds), billable, decision, sentFor)
 
 object Decisions:
   /** The decision of each block: its own, else the joined decisions of pieces of it that cover it exactly, with the
@@ -116,20 +127,19 @@ object Decisions:
       }.map(b.key -> _)
     }.toMap
 
-  /** The threads whose time in the shared stretch `key` was `sent` to Zoho and so stops its decision going from `now` to
-    * `next` (each none when undecided), because the same minutes could then be billed to another thread too; none when
-    * it may change. A stretch decided before its time was sent keeps that decision. One that was not may still go to
-    * the threads it was sent for, or to nobody.
+  /** The threads of the shared stretch `key` whose time in it was `sent` to Zoho, in part or whole. */
+  def sentFor(key: BlockKey, sent: Coverage): Set[String] =
+    key.threadIds.filter(t => sent.uncovered(t, key.start, key.end) != Vector((key.start, key.end)))
+
+  /** The threads `sent` for (see [[sentFor]]) that stop the shared stretch `key`'s decision going from `now` to `next`
+    * (each none when undecided), because the same minutes could then be billed to another thread too; none when it may
+    * change. A stretch decided before its time was sent keeps that decision. One that was not may still go to the
+    * threads it was sent for, or to nobody.
     */
-  def sentAgainst(
-    key: BlockKey,
-    now: Option[Allocation],
-    next: Option[Allocation],
-    sent: Coverage): Set[String] =
-    val paid = key.threadIds.filter(t => sent.uncovered(t, key.start, key.end) != Vector((key.start, key.end)))
-    val goesOnlyToPaid =
-      now.isEmpty && next.forall(_.share(key.end - key.start).filter(_._2 > 0).keySet.subsetOf(paid))
-    if now == next || goesOnlyToPaid then Set.empty else paid
+  def refusing(key: BlockKey, now: Option[Allocation], next: Option[Allocation], sent: Set[String]): Set[String] =
+    val goesOnlyToSent =
+      now.isEmpty && next.forall(_.share(key.end - key.start).filter(_._2 > 0).keySet.subsetOf(sent))
+    if now == next || goesOnlyToSent then Set.empty else sent
 
   /** The stored keys other than `key` that lie inside it, with its threads: what a decision on it replaces. */
   def piecesOf(key: BlockKey, stored: Iterable[BlockKey]): Vector[BlockKey] =

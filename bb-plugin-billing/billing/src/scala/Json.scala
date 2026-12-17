@@ -212,15 +212,10 @@ object Json:
     )
 
   /** Each root's undecided shared stretches, as the page decides them: in the root's own ledger. */
-  def sessionShared(roots: Vector[(LedgerResult, Vector[(OverlapBlock, Option[Allocation])])]): js.Dynamic =
+  def sessionShared(roots: Vector[(LedgerResult, Vector[SharedBlock])]): js.Dynamic =
     js.Dynamic.literal(
       "roots" -> roots.map((l, blocks) =>
-        js.Dynamic.literal(
-          "root"   -> l.root.threadId,
-          "blocks" -> blocks.map((b, a) =>
-            WireJs.toJs(SharedBlock(b, b.threadIds.filter(l.bills), a).encode)
-          ).toJSArray
-        )
+        js.Dynamic.literal("root" -> l.root.threadId, "blocks" -> blocks.map(b => WireJs.toJs(b.encode)).toJSArray)
       ).toJSArray
     )
 

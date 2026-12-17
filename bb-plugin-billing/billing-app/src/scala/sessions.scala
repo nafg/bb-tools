@@ -62,11 +62,24 @@ object SessionsView:
     /** The last send or settle made here, as the server recorded it, until dismissed. */
     sent: Option[SubmissionRecord],
     /** Entry notes being edited and not saved yet, by billing root and day. */
-    notes: Map[(String, String), String]):
+    notes: Map[(String, String), String],
+    /** Shared-stretch decisions made here (none: taken back), shown at once over whatever was read until a reading of
+      * the shared stretches begun after they were all saved arrives.
+      */
+    unsaved: Map[BlockKey, Option[Allocation]] = Map.empty,
+    /** How many runs of decision saves are under way. */
+    decisionSaves: Int = 0,
+    /** How many times decisions were made here: a reading begun before the last of them may lack it. */
+    decisionsMade: Int = 0):
     def loading: Boolean = reading != Reading.Idle
 
     /** While a save runs, nothing else that changes billing is offered. */
     def busy: Boolean = saving != Saving.Idle
+
+    /** While decisions made here are saving, or the session is read again after them, what the ticks cost may not be
+      * what is shown, so nothing is sent or settled.
+      */
+    def unsettled: Boolean = decisionSaves > 0 || unsaved.nonEmpty || loading
 
     /** The priced plan of a billing root's ticked stretches, once it has come. */
     def planOf(root: String): Option[PlanJs] = plans.get(root).collect { case Pricing.Priced(plan) => plan }
@@ -368,15 +381,19 @@ object SessionsView:
           case Some((roots, _)) if roots.isEmpty       => $.modState(_.copy(shared = Some(Vector.empty)))
           case Some((roots, period))                   =>
             val at = period.start
+            // A reading begun with every decision made here saved shows them all, so they need no showing over it.
+            val complete = Option.when(s.decisionSaves == 0)(s.decisionsMade)
             Callback.future(
               rpc(p.call, BillingRpc.SessionShared(roots, period))
                 .map { r =>
                   val shared = r.roots.toVector.map(x => x.root -> x.blocks.toVector.map(required(_, SharedBlock.decode)))
-                  $.modState(st =>
+                  $.modState { st =>
+                    val unsaved = if complete.contains(st.decisionsMade) then Map.empty else st.unsaved
                     // A reply for a session no longer open is dropped.
-                    if st.screen.flatMap(sessionRoots).exists(_._2.start == at) then st.copy(shared = Some(shared))
+                    if st.screen.flatMap(sessionRoots).exists(_._2.start == at) then
+                      st.copy(shared = Some(overlay(shared, unsaved)), unsaved = unsaved)
                     else st
-                  )
+                  }
                 }
                 .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
             )
@@ -525,6 +542,7 @@ object SessionsView:
           case Saving.Running(progress) => Some(Busy("saving", "Saving", progress))
           case Saving.Idle              => None
         ,
+        Option.when(s.decisionSaves > 0)(Busy("deciding", "Saving decisions", None)),
         Option.when(pending > 0)(
           Busy("pricing", "Pricing ticked time", Some(Count(s.plans.size - pending, s.plans.size, "thread")))
         ),
@@ -565,11 +583,52 @@ object SessionsView:
     /** Reads the open session again, to show a change. */
     def reloadCurrent: Callback = read(Read.Again)
 
+    /** The shared stretches with the decisions in `changes` in place of what was read. */
+    private def overlay(
+      shared: Vector[(String, Vector[SharedBlock])],
+      changes: Map[BlockKey, Option[Allocation]]): Vector[(String, Vector[SharedBlock])] =
+      if changes.isEmpty then shared
+      else shared.map((root, blocks) => root -> blocks.map(b => changes.get(b.key).fold(b)(d => b.copy(decision = d))))
+
+    /** Decides stretches in the ledger of `root` (none takes a decision back), shown at once: the saves run behind, one
+      * after another, and the session is read again once none is left, which prices the ticks anew. Nothing is sent
+      * meanwhile (see `unsettled`). A refused save shows why, and the reading after it shows what stands.
+      */
+    private def decideNow(root: String, changes: Vector[(BlockKey, Option[Allocation])]): Callback =
+      $.props.flatMap { p =>
+        val saves = changes.foldLeft(scala.concurrent.Future.unit) { case (done, (key, change)) =>
+          done.flatMap(_ =>
+            change.fold(rpc(p.call, BillingRpc.Undecide(key)))(a => rpc(p.call, BillingRpc.Decide(root, subthreads = true, key, a)))
+              .map(_ => ())
+          )
+        }
+        $.modState(st =>
+          st.copy(
+            shared = st.shared.map(overlay(_, changes.toMap)),
+            unsaved = st.unsaved ++ changes,
+            decisionSaves = st.decisionSaves + 1,
+            decisionsMade = st.decisionsMade + 1,
+            error = None
+          )
+        ) >> Callback.future(
+          saves.map(_ => None).recover { case e => Some(errorMessage(e)) }.map { failed =>
+            $.modState(
+              st =>
+                st.copy(
+                  decisionSaves = st.decisionSaves - 1,
+                  // What was refused is no longer shown as made, unless made again since.
+                  unsaved = failed.fold(st.unsaved)(_ => st.unsaved.filterNot((k, d) => changes.contains(k -> d))),
+                  error = failed.orElse(st.error)
+                ),
+              $.state.flatMap(st => reloadCurrent.when_(st.decisionSaves == 0))
+            )
+          }
+        )
+      }
+
     /** Each stretch's decision, in the ledger of `root`. */
     private def decideEach(root: String, decisions: Vector[(BlockKey, Allocation)]): Callback =
-      saveDecisions(decisions.map((key, allocation) =>
-        call => rpc(call, BillingRpc.Decide(root, subthreads = true, key, allocation))
-      ))
+      decideNow(root, decisions.map((key, a) => key -> Some(a)))
 
     /** Gives every undecided shared stretch of the open session that has exactly one client thread to that thread. */
     private def settleSole: Callback =
@@ -583,8 +642,8 @@ object SessionsView:
           case _                                => Callback.empty
       }
 
-    private def undecideRun(keys: Vector[BlockKey]): Callback =
-      saveDecisions(keys.map(key => call => rpc(call, BillingRpc.Undecide(key))))
+    private def undecideRun(root: String, keys: Vector[BlockKey]): Callback =
+      decideNow(root, keys.map(_ -> None))
 
     private def send(root: String, billed: Boolean): Callback =
       $.props.zip($.state).flatMap { (p, s) =>
@@ -1288,7 +1347,7 @@ object SessionsView:
               case _                                               => decideEach(run.root, pieces(run).map(_._1 -> a))
           }
         def undo(id: String): Callback =
-          byId.get(id).fold(Callback.empty)(run => undecideRun(run.blocks.filter(_.decision.nonEmpty).map(_.key)))
+          byId.get(id).fold(Callback.empty)(run => undecideRun(run.root, run.blocks.filter(_.decision.nonEmpty).map(_.key)))
         <.div(
           ^.className := "fixed z-[80] max-h-[90vh] overflow-auto rounded-md border border-border bg-card p-3 text-xs shadow-lg",
           ^.style     := js.Dynamic.literal(
@@ -1297,6 +1356,8 @@ object SessionsView:
             "transform" -> "translateX(-50%)",
             "width"     -> s"min(96vw, ${16 + 18 * area.flatMap(_.threadIds).distinct.length}rem)"
           ),
+          // A refused decision says why here, where it was made.
+          s.error.map(e => <.div(^.className := "mb-2", banner("error", e))),
           OverlapAreaView.Component.withKey(area.head.keys.head)(OverlapAreaView.Props(
             shared = area.map(run =>
               OverlapAreaView.Shared(
@@ -1305,7 +1366,9 @@ object SessionsView:
                 run.end,
                 run.threadIds,
                 run.blocks.head.billable,
-                decisionOf(run)
+                decisionOf(run),
+                run.blocks.flatMap(_.sentFor).toSet,
+                next => run.blocks.forall(_.allows(next))
               )
             ),
             title = th.title,
@@ -1494,7 +1557,7 @@ object SessionsView:
                   // While lines are being written the notes may still change, and a send refuses notes that changed
                   // after they were confirmed.
                   ^.title     := (if s.writing.contains(root) then "Waiting for the lines being written" else ""),
-                  ^.disabled  := (s.busy || plan.isEmpty || blockers.nonEmpty || s.writing.contains(root)),
+                  ^.disabled  := (s.busy || s.unsettled || plan.isEmpty || blockers.nonEmpty || s.writing.contains(root)),
                   ^.onClick --> send(root, billed = true),
                   "Send to Zoho"
                 ),
@@ -1502,7 +1565,7 @@ object SessionsView:
                   ^.`type`    := "button",
                   ^.className := buttonClass,
                   ^.title     := (if s.writing.contains(root) then "Waiting for the lines being written" else ""),
-                  ^.disabled  := (s.busy || plan.isEmpty || s.writing.contains(root)),
+                  ^.disabled  := (s.busy || s.unsettled || plan.isEmpty || s.writing.contains(root)),
                   ^.onClick --> send(root, billed = false),
                   "Settle without billing"
                 ),

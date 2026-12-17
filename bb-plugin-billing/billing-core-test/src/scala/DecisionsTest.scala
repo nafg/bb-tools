@@ -31,14 +31,16 @@ class DecisionsTest extends munit.FunSuite:
     val sent = Coverage.of(Seq(Span("a", at(8), at(20))))
     val toA  = Some(Allocation.WholeTo("a"))
     val toB  = Some(Allocation.WholeTo("b"))
-    assertEquals(Decisions.sentAgainst(key(0, 10), toA, toB, sent), Set("a"))
-    assertEquals(Decisions.sentAgainst(key(0, 10), toA, None, sent), Set("a"))
-    assertEquals(Decisions.sentAgainst(key(0, 10), toA, toA, sent), Set.empty[String])
-    assertEquals(Decisions.sentAgainst(key(20, 30), toA, toB, sent), Set.empty[String])
+    def refusing(k: BlockKey, now: Option[Allocation], next: Option[Allocation]) =
+      Decisions.refusing(k, now, next, Decisions.sentFor(k, sent))
+    assertEquals(refusing(key(0, 10), toA, toB), Set("a"))
+    assertEquals(refusing(key(0, 10), toA, None), Set("a"))
+    assertEquals(refusing(key(0, 10), toA, toA), Set.empty[String])
+    assertEquals(refusing(key(20, 30), toA, toB), Set.empty[String])
 
   test("a shared stretch whose time was sent before anyone decided it goes to no other thread"):
     val sent = Coverage.of(Seq(Span("a", at(0), at(10))))
-    def next(a: Allocation) = Decisions.sentAgainst(key(0, 10), None, Some(a), sent)
+    def next(a: Allocation) = Decisions.refusing(key(0, 10), None, Some(a), Decisions.sentFor(key(0, 10), sent))
     assertEquals(next(Allocation.WholeTo("a")), Set.empty[String])
     assertEquals(next(Allocation.Nobody), Set.empty[String])
     assertEquals(next(Allocation.WholeTo("b")), Set("a"))

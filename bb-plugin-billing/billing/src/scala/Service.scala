@@ -1228,14 +1228,14 @@ final class Service(
     }
 
   /** Whether a shared stretch may be decided so (none: left undecided), given what was sent (see
-    * [[Decisions.sentAgainst]]); else why not, for the user.
+    * [[Decisions.refusing]]); else why not, for the user.
     */
   private def decidable(): (BlockKey, Option[Allocation]) => Either[String, Unit] =
     val sent   = Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span))
     val stored = store.decisions()
     (key, next) =>
       val now     = Decisions.resolve(Seq(OverlapBlock(key.day, key.start, key.end, key.threadIds)), stored).get(key)
-      val against = Decisions.sentAgainst(key, now, next, sent)
+      val against = Decisions.refusing(key, now, next, Decisions.sentFor(key, sent))
       Either.cond(
         against.isEmpty,
         (),
@@ -1254,9 +1254,7 @@ final class Service(
   /** The ledger of each of `roots` with its subthreads, and its shared stretches reaching into `period`, decided or
     * not. The stretches come from each root's own ledger, so a decision on one is one that ledger accepts.
     */
-  def sessionShared(
-    roots: Vector[String],
-    period: Period): Future[Either[String, Vector[(LedgerResult, Vector[(OverlapBlock, Option[Allocation])])]]] =
+  def sessionShared(roots: Vector[String], period: Period): Future[Either[String, Vector[(LedgerResult, Vector[SharedBlock])]]] =
     val distinct = roots.distinct
     for
       (cal, _) <- calendar()
@@ -1267,11 +1265,14 @@ final class Service(
                       .map(_ => ())
                   )
       ledgers  <- Future.traverse(distinct)(root => ledger(root, subthreads = true))
-    yield ledgers.foldLeft(
-      Right(Vector.empty): Either[String, Vector[(LedgerResult, Vector[(OverlapBlock, Option[Allocation])])]]
-    ) { (acc, l) =>
-      for done <- acc; one <- l yield done :+ (one -> sharedWithin(one, Some(period)))
-    }
+    yield
+      val sent = Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span))
+      ledgers.foldLeft(Right(Vector.empty): Either[String, Vector[(LedgerResult, Vector[SharedBlock])]]) { (acc, l) =>
+        for done <- acc; one <- l
+        yield done :+ (one -> sharedWithin(one, Some(period)).map((b, a) =>
+          SharedBlock(b, b.threadIds.filter(one.bills), a, Decisions.sentFor(b.key, sent))
+        ))
+      }
 
   /** Every undecided shared stretch of the ledger with exactly one client thread goes to that thread: of those reaching
     * into `within`, when given.

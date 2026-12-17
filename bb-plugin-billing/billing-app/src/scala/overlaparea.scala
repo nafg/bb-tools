@@ -30,7 +30,11 @@ object OverlapAreaView:
     threadIds: Vector[String],
     /** The threads that are client work. */
     billable: Set[String],
-    decision: Option[Allocation]):
+    decision: Option[Allocation],
+    /** The threads whose time in it was already sent to Zoho. */
+    sentFor: Set[String],
+    /** Whether its decision may become this now (none: undecided), given what was sent. */
+    allows: Option[Allocation] => Boolean):
     def durationMs: Long = end - start
 
   final case class Props(
@@ -91,6 +95,10 @@ object OverlapAreaView:
         <.span(^.className := "font-medium", s"${Durations.short(sh.durationMs)} "),
         state,
         <.div(
+          ^.className := "text-muted-foreground",
+          s"already sent for ${sh.sentFor.toVector.map(p.title).sorted.mkString(", ")}"
+        ).when(sh.sentFor.nonEmpty),
+        <.div(
           ^.className := "flex flex-wrap gap-x-2",
           <.button(
             ^.`type`    := "button",
@@ -98,7 +106,7 @@ object OverlapAreaView:
             ^.disabled  := p.busy,
             ^.onClick --> p.decide(sh.id, Allocation.Nobody),
             "nobody"
-          ).when(!sh.decision.contains(Allocation.Nobody)),
+          ).when(!sh.decision.contains(Allocation.Nobody) && sh.allows(Some(Allocation.Nobody))),
           <.button(
             ^.`type`    := "button",
             ^.className := link,
@@ -107,9 +115,9 @@ object OverlapAreaView:
               st.copy(splitting = if st.splitting.contains(sh.id) then None else Some(sh.id), error = None)
             ),
             "split…"
-          ),
+          ).when(sh.sentFor.isEmpty),
           <.button(^.`type` := "button", ^.className := link, ^.disabled := p.busy, ^.onClick --> p.undo(sh.id), "undo")
-            .when(sh.decision.nonEmpty)
+            .when(sh.decision.nonEmpty && sh.allows(None))
         ),
         <.div(
           ^.className := "space-y-1 pt-1",
@@ -159,12 +167,15 @@ object OverlapAreaView:
           case Allocation.Nobody       => false
         }
         val passedOver = band.exists(_.decision.nonEmpty) && !chosen
+        // What a click here would make the decision: take the stretch back from this thread, or give it to it.
+        val next       = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
+        val clickable  = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
         val layers     =
           Vector(fill.map(c => s"linear-gradient($c, $c)"), Option.when(band.nonEmpty && !member)(NotInIt)).flatten
         <.div(
           ^.key       := s"$t-$row",
           ^.className := "overflow-hidden border-l border-border px-1 text-[10px] leading-tight" +
-            (if member && !p.busy then " cursor-pointer hover:outline hover:outline-2 hover:outline-primary" else ""),
+            (if clickable then " cursor-pointer hover:outline hover:outline-2 hover:outline-primary" else ""),
           ^.style     := js.Dynamic.literal(
             "gridRow"         -> (row + 2),
             "gridColumn"      -> (column + 2),
@@ -174,10 +185,12 @@ object OverlapAreaView:
             "boxShadow"       -> (if chosen then "inset 0 0 0 2px rgb(22 163 74)" else "none")
           ),
           ^.title     := band.filter(_ => member).fold("")(sh =>
-            if sh.decision.contains(Allocation.WholeTo(t)) then s"${p.title(t)} has this stretch. Click to take it back."
+            if !clickable && sh.sentFor.nonEmpty then
+              s"Already sent for ${sh.sentFor.toVector.map(p.title).sorted.mkString(", ")}: undo that send to change this."
+            else if sh.decision.contains(Allocation.WholeTo(t)) then s"${p.title(t)} has this stretch. Click to take it back."
             else s"Give these ${Durations.short(sh.durationMs)} to ${p.title(t)}"
           ),
-          band.filter(_ => member && !p.busy).map(sh =>
+          band.filter(_ => clickable).map(sh =>
             ^.onClick --> (if sh.decision.contains(Allocation.WholeTo(t)) then p.undo(sh.id)
                            else p.decide(sh.id, Allocation.WholeTo(t)))
           ).whenDefined,
