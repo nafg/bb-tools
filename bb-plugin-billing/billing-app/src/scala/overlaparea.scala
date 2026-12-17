@@ -120,7 +120,7 @@ object OverlapAreaView:
         Tracks.map((_, look) =>
           item(<.span(^.className := "inline-block h-3 w-1.5 rounded-sm", ^.style := js.Dynamic.literal("background" -> look._1)), look._2)
         ).toVdomArray,
-        item(<.span(^.className := "inline-block h-3", ^.style := js.Dynamic.literal("borderLeft" -> s"2px dotted $Grace")), "no activity, counted through the 5-minute grace period")
+        item(<.span(^.className := "inline-block h-3", ^.style := js.Dynamic.literal("borderLeft" -> s"2px dotted $Grace")), "dotted: the bar carried on with no activity, counted through the 5-minute grace period")
       ),
       <.div(
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
@@ -269,8 +269,12 @@ object OverlapAreaView:
       def cell(t: String, column: Int, row: Int, from: Long, to: Long): VdomNode =
         val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
         val bars      = Tracks.zipWithIndex.collect { case ((k, (colour, _)), i) if covering.exists(_.kind == k) => bar(i, colour) }
-        // Present with no activity: counted only because the grace period joins two of its activities.
-        val grace     = bars.isEmpty && p.present.exists((th, a, b) => th == t && a < to && b > from)
+        // Present with no activity: counted only because the grace period joins two of its activities. The bar of the
+        // activity before the gap carries on through it, dotted, in that activity's track.
+        val grace     = Option.when(bars.isEmpty && p.present.exists((th, a, b) => th == t && a < to && b > from)) {
+          val ofThread = evidence.filter(g => g.threadId == t && g.end > g.start)
+          ofThread.filter(_.end <= from).maxByOption(_.end).orElse(ofThread.filter(_.start >= to).minByOption(_.start))
+        }.flatten.flatMap(g => Tracks.zipWithIndex.find(_._1._1 == g.kind)).map { case ((_, (colour, _)), i) => (i, colour) }
         val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band      = sharedAt(from, to)
         val member    = band.exists(_.threadIds.contains(t))
@@ -320,10 +324,15 @@ object OverlapAreaView:
               if sh.decision.contains(Allocation.WholeTo(t)) then s"Take it back from ${p.title(t)}" else s"Give to ${p.title(t)}"
             )
           ),
-          <.div(
-            ^.className := "pointer-events-none absolute top-0 bottom-0",
-            ^.style     := js.Dynamic.literal("left" -> s"${GapPx}px", "borderLeft" -> s"2px dotted $Grace")
-          ).when(grace),
+          grace.map((i, colour) =>
+            <.div(
+              ^.className := "pointer-events-none absolute top-0 bottom-0",
+              ^.style     := js.Dynamic.literal(
+                "left"       -> s"${i * (TrackPx + GapPx) + GapPx + TrackPx / 2 - 1}px",
+                "borderLeft" -> s"2px dotted $colour"
+              )
+            )
+          ),
           messages.map(m =>
             <.div(
               ^.key       := s"${m.at}",
