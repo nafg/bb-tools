@@ -287,11 +287,19 @@ final class Service(
   private final case class RecordingRead(at: Double, from: Long, to: Long, intervals: Future[Either[String, Vector[Interval]]])
   private var recordingRead: Option[RecordingRead] = None
 
+  /** The recorded intervals from `from` to `to`, clipped to it as the recorder clips them, without the time already
+    * sent for another thread (see [[Intervals.withoutSentElsewhere]]): what was sent stands, so it is never shared.
+    */
+  private def recordedIntervals(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
+    recording(from, to).map(_.map { all =>
+      Intervals.withoutSentElsewhere(all, Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span)))
+    })
+
   /** The recorded intervals from `from` to `to`, clipped to it as the recorder clips them, each thread's latest noted
     * for [[conversationOf]]. A read begun in the last [[RecordingReuseMs]] answers it when it reached as far back and
     * as far on, or on to when it was made (nothing is recorded after then).
     */
-  private def recordedIntervals(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
+  private def recording(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
     val now = js.Date.now()
     recordingRead.filter(r => now - r.at < RecordingReuseMs && r.from <= from && (r.to >= to || r.to >= r.at)) match
       case Some(wider) =>
