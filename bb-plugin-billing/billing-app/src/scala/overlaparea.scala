@@ -342,11 +342,6 @@ object OverlapAreaView:
               "Close (Esc)"
             )
           ),
-          <.div(
-            ^.className := "text-muted-foreground",
-            "Each band is a shared stretch. Click a thread's column inside a band to give it that stretch; click it again " +
-              "to take it back."
-          ),
           key,
           p.error.map(e => banner("error", e))
         ),
