@@ -669,21 +669,11 @@ object SessionsView:
           ^.onClick --> to.fold(Callback.empty)(go),
           label
         )
+      // The total comes first: the right end of the line is where the card of work under way sits.
       <.div(
         ^.className := "flex flex-wrap items-center gap-2",
-        step("← Previous to bill", "The nearest earlier session with time to bill", toBill.filter(_ < i).lastOption),
-        step("‹ Earlier", "The session just before this one, billed or not", Option.when(i > 0)(i - 1)),
         <.span(
-          ^.className := "text-sm font-medium",
-          ^.title     := s"Session ${i + 1} of ${sessions.length}. A gap of 2 hours with no attention starts a new one.",
-          s"${stamp(ref.start, tz)} to ${clock(ref.end, tz)} · ${Durations.short((ref.end - ref.start).toLong)} · ${ref.threads} threads" +
-            (if ref.unbilledMs > 0 then s" · ${Durations.short(ref.unbilledMs.toLong)} to bill" else "")
-        ),
-        step("Later ›", "The session just after this one, billed or not", Option.when(i < sessions.length - 1)(i + 1)),
-        step("Next to bill →", "The nearest later session with time to bill", toBill.find(_ > i)),
-        SessionPicker.Component(SessionPicker.Props(sessions, tz, i, go, s.loading)),
-        <.span(
-          ^.className := "ml-auto text-xs text-muted-foreground",
+          ^.className := "text-xs text-muted-foreground",
           if toBill.isEmpty then "Nothing left to bill."
           else
             TagMod(
@@ -697,7 +687,18 @@ object SessionsView:
               ),
               "."
             )
-        )
+        ),
+        step("← Previous to bill", "The nearest earlier session with time to bill", toBill.filter(_ < i).lastOption),
+        step("‹ Earlier", "The session just before this one, billed or not", Option.when(i > 0)(i - 1)),
+        <.span(
+          ^.className := "text-sm font-medium",
+          ^.title     := s"Session ${i + 1} of ${sessions.length}. A gap of 2 hours with no attention starts a new one.",
+          s"${stamp(ref.start, tz)} to ${clock(ref.end, tz)} · ${Durations.short((ref.end - ref.start).toLong)} · ${ref.threads} threads" +
+            (if ref.unbilledMs > 0 then s" · ${Durations.short(ref.unbilledMs.toLong)} to bill" else "")
+        ),
+        step("Later ›", "The session just after this one, billed or not", Option.when(i < sessions.length - 1)(i + 1)),
+        step("Next to bill →", "The nearest later session with time to bill", toBill.find(_ > i)),
+        SessionPicker.Component(SessionPicker.Props(sessions, tz, i, go, s.loading))
       )
 
     private def legend: VdomNode =
