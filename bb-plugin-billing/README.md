@@ -100,7 +100,12 @@ subthreads too) and is marked so. "Bill in Sessions →" on a row opens the
 
 The **Sessions** tab is where time is billed. A session is a run of attention
 with no gap of two hours; the tab shows one at a time, oldest with time to
-bill first, as a box per thread down a shared time axis:
+bill first, as a box per thread down a shared time axis. One line above it
+moves between sessions: to the previous or next with time to bill, to the
+one just before or after, or, under "Go to a day…", to any recorded session
+from a month calendar that shows each day's time left to bill. The line
+also says how much is left to bill over everything recorded. The open
+session is in the page's address, so a reload keeps it.
 
 - **Every stretch, with its state.** Each stretch is in exactly one state
   (`StretchState` in `billing-core`): unbilled, in Zoho by hand (the agent ran

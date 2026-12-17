@@ -651,6 +651,55 @@ object SessionsView:
         <.span(caption)
       )
 
+    /** Moving between sessions: through those with time to bill, one after another; to the one just before or after,
+      * billed or not; or to any session by its day. With how much is left to bill over every recorded session.
+      */
+    private def navigation(s: State, screen: SessionScreenJs, tz: String, go: Int => Callback): VdomNode =
+      val sessions = screen.sessions.toVector
+      val i        = screen.current
+      val ref      = sessions(i)
+      val toBill   = sessions.indices.filter(j => sessions(j).unbilledMs > 0)
+      val leftMs   = toBill.map(sessions(_).unbilledMs).sum
+      def step(label: String, title: String, to: Option[Int]) =
+        <.button(
+          ^.`type`    := "button",
+          ^.className := buttonClass,
+          ^.title     := title,
+          ^.disabled  := (to.isEmpty || s.loading),
+          ^.onClick --> to.fold(Callback.empty)(go),
+          label
+        )
+      <.div(
+        ^.className := "flex flex-wrap items-center gap-2",
+        step("← Previous to bill", "The nearest earlier session with time to bill", toBill.filter(_ < i).lastOption),
+        step("‹ Earlier", "The session just before this one, billed or not", Option.when(i > 0)(i - 1)),
+        <.span(
+          ^.className := "text-sm font-medium",
+          ^.title     := s"Session ${i + 1} of ${sessions.length}. A gap of 2 hours with no attention starts a new one.",
+          s"${stamp(ref.start, tz)} to ${clock(ref.end, tz)} · ${Durations.short((ref.end - ref.start).toLong)} · ${ref.threads} threads" +
+            (if ref.unbilledMs > 0 then s" · ${Durations.short(ref.unbilledMs.toLong)} to bill" else "")
+        ),
+        step("Later ›", "The session just after this one, billed or not", Option.when(i < sessions.length - 1)(i + 1)),
+        step("Next to bill →", "The nearest later session with time to bill", toBill.find(_ > i)),
+        SessionPicker.Component(SessionPicker.Props(sessions, tz, i, go, s.loading)),
+        <.span(
+          ^.className := "ml-auto text-xs text-muted-foreground",
+          if toBill.isEmpty then "Nothing left to bill."
+          else
+            TagMod(
+              s"${Durations.short(leftMs.toLong)} left to bill in ${counted(toBill.length, "session")}, the oldest ",
+              <.button(
+                ^.`type`    := "button",
+                ^.className := "underline hover:text-foreground disabled:no-underline",
+                ^.disabled  := (s.loading || toBill.head == i),
+                ^.onClick --> go(toBill.head),
+                shortDay(sessions(toBill.head).start, tz)
+              ),
+              "."
+            )
+        )
+      )
+
     private def legend: VdomNode =
       <.details(
         ^.className := "text-xs text-muted-foreground",
@@ -1502,69 +1551,11 @@ object SessionsView:
           val tz = screen.timeZone
           if screen.current < 0 then <.div(^.className := "text-sm text-muted-foreground", "No attention recorded yet.")
           else
-            val ref        = screen.sessions(screen.current)
             val th         = threadsOf(screen)
             def go(i: Int) = open(Some(screen.sessions(i).start.toLong))
             <.div(
               ^.className := "space-y-3",
-              <.div(
-                ^.className := "space-y-1",
-                <.div(
-                  ^.className := "flex items-center gap-2 text-xs text-muted-foreground",
-                  <.span("All sessions, oldest first. Bold means time still to bill."),
-                  <.button(
-                    ^.`type`    := "button",
-                    ^.className := buttonClass,
-                    ^.disabled  := s.loading,
-                    ^.onClick --> open(None),
-                    "Oldest with time to bill"
-                  )
-                ),
-                <.div(
-                  ^.className := "flex max-h-28 flex-wrap gap-1 overflow-auto",
-                  screen.sessions.toVector.zipWithIndex.map { (ss, i) =>
-                    val left = ss.unbilledMs > 0
-                    <.button(
-                      ^.key       := ss.start,
-                      ^.`type`    := "button",
-                      ^.title     := s"${ss.threads} threads, ${Durations.short((ss.end - ss.start).toLong)} long",
-                      ^.className := "rounded border px-2 py-0.5 text-[11px] " +
-                        (if i == screen.current then "border-primary bg-primary text-primary-foreground"
-                         else if left then "border-border font-semibold hover:bg-accent"
-                         else "border-border text-muted-foreground hover:bg-accent"),
-                      ^.disabled  := s.loading,
-                      ^.onClick --> go(i),
-                      s"${shortDay(ss.start, tz)} ${clock(ss.start, tz)}" +
-                        (if left then s" · ${Durations.short(ss.unbilledMs.toLong)} to bill" else "")
-                    )
-                  }.toVdomArray
-                )
-              ),
-              <.div(
-                ^.className := "flex flex-wrap items-center gap-2",
-                <.button(
-                  ^.`type`    := "button",
-                  ^.className := buttonClass,
-                  ^.disabled  := (screen.current == 0 || s.loading),
-                  ^.onClick --> go(screen.current - 1),
-                  "← Earlier session"
-                ),
-                <.span(
-                  ^.className := "text-sm font-medium",
-                  s"${stamp(ref.start, tz)} to ${clock(ref.end, tz)} · ${Durations.short((ref.end - ref.start).toLong)} · ${ref.threads} threads"
-                ),
-                <.button(
-                  ^.`type`    := "button",
-                  ^.className := buttonClass,
-                  ^.disabled  := (screen.current == screen.sessions.length - 1 || s.loading),
-                  ^.onClick --> go(screen.current + 1),
-                  "Later session →"
-                ),
-                <.span(
-                  ^.className := "text-xs text-muted-foreground",
-                  s"session ${screen.current + 1} of ${screen.sessions.length}; a gap of 2 hours with no attention starts a new one"
-                )
-              ),
+              navigation(s, screen, tz, go),
               legend,
               {
                 val waiting = unsummarized(screen)

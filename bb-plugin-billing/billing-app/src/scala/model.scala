@@ -259,6 +259,14 @@ def shortDay(ms: Double, timeZone: String): String =
   )
   format.format(new js.Date(ms)).asInstanceOf[String]
 
+/** `2026-10-18`: the local calendar day of an instant in the given zone. */
+def localDay(ms: Double, timeZone: String): String =
+  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
+    "en-CA",
+    js.Dynamic.literal("timeZone" -> timeZone, "year" -> "numeric", "month" -> "2-digit", "day" -> "2-digit")
+  )
+  format.format(new js.Date(ms)).asInstanceOf[String]
+
 /** `Oct 18, 2:05 PM` of an instant in the given zone. */
 def stamp(ms: Double, timeZone: String): String =
   val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
