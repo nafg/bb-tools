@@ -35,10 +35,19 @@ object Intervals:
     * signal on it reaching into the `gapMs` after the turn ended.
     */
   def waited(turns: Iterable[AgentSpan], attention: Iterable[Signal], gapMs: Long, rules: AttentionRules): Vector[Signal] =
-    val byThread = attention.groupBy(_.threadId)
+    // Per thread, the signals by start with the latest end so far: a turn ending at `end` was come back to when some
+    // signal starting by `end + gapMs` ends at or after `end`.
+    val byThread = attention.groupBy(_.threadId).view.mapValues { gs =>
+      val sorted = gs.toVector.sortBy(_.start)
+      (sorted.map(_.start), sorted.map(_.end).scanLeft(Long.MinValue)(math.max).tail)
+    }.toMap
+    def cameBack(threadId: String, end: Long): Boolean =
+      byThread.get(threadId).exists { (starts, latestEnds) =>
+        val upTo = countAtMost(starts, end + gapMs)
+        upTo > 0 && latestEnds(upTo - 1) >= end
+      }
     turns.toVector.filter { t =>
-      t.start >= rules.since && t.end - t.start <= rules.waitCapMs &&
-      byThread.getOrElse(t.threadId, Nil).exists(g => g.start <= t.end + gapMs && g.end >= t.end)
+      t.start >= rules.since && t.end - t.start <= rules.waitCapMs && cameBack(t.threadId, t.end)
     }.map(t => Signal(s"waited-${t.threadId}-${t.start}", t.threadId, SignalKind.Turn, t.start, t.end, "waited"))
 
   /** `intervals` with the time the user spent speaking to another thread taken out of each, from `since` on: while
@@ -46,19 +55,33 @@ object Intervals:
     * keeps the time. A zero-length interval stays as it is. Sorted by thread id, then start.
     */
   def claimed(intervals: Iterable[Interval], speech: Iterable[Signal], since: Long): Vector[Interval] =
-    val spans = speech.iterator.filter(_.kind == SignalKind.Speech).flatMap { s =>
+    val spans   = speech.iterator.filter(_.kind == SignalKind.Speech).flatMap { s =>
       val start = math.max(s.start, since)
       Option.when(start < s.end)((s.threadId, start, s.end))
-    }.toVector
+    }.toVector.sortBy(_._2)
+    val starts  = spans.map(_._2)
+    val longest = spans.map((_, s, e) => e - s).maxOption.getOrElse(0L)
+    // The spans reaching into `[from, to)`: none starting before `from - longest` can.
+    def reachingInto(from: Long, to: Long) =
+      spans.slice(countAtMost(starts, from - longest - 1), countAtMost(starts, to - 1)).filter((_, _, e) => e > from)
     intervals.toVector.flatMap { i =>
       if i.start == i.end then Vector(i)
       else
-        val within  = spans.filter((_, s, e) => s < i.end && e > i.start)
+        val within  = reachingInto(i.start, i.end)
         val own     = union(within.collect { case (t, s, e) if t == i.threadId => (s, e) })
         val others  = union(within.collect { case (t, s, e) if t != i.threadId => (s, e) })
         val removed = others.flatMap(r => minus(r, own))
         minus((i.start, i.end), removed).map((s, e) => i.copy(start = s, end = e))
     }.sortBy(i => (i.threadId, i.start))
+
+  /** How many of the ascending `values` are at most `limit`. */
+  private def countAtMost(values: IndexedSeq[Long], limit: Long): Int =
+    var lo = 0
+    var hi = values.length
+    while lo < hi do
+      val mid = (lo + hi) >>> 1
+      if values(mid) <= limit then lo = mid + 1 else hi = mid
+    lo
 
   /** The ranges merged where they overlap or touch, in order. */
   private def union(ranges: Vector[(Long, Long)]): Vector[(Long, Long)] =
