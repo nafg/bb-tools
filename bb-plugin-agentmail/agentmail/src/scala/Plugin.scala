@@ -1,6 +1,6 @@
 package agentmail
 
-import agentmailcore.{ClientProjects, EmailAddress, KnownEmailThread, UnthreadedReply}
+import agentmailcore.{ClientProjects, EmailAddress, EmailText, KnownEmailThread, UnthreadedReply}
 import bbplugin.*
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -15,6 +15,14 @@ private def str(value: js.Dynamic): String =
 
 private def strArray(value: js.Dynamic): List[String] =
   if Dyn.isDefined(value) then value.asInstanceOf[js.Array[String]].toList else Nil
+
+/** A message's plain text, whole: its text body, else its preview. Empty when it has neither. */
+private def wholeText(m: js.Dynamic): String =
+  Seq(str(m.text), str(m.preview)).find(_.nonEmpty).getOrElse("")
+
+/** See [[EmailText.newPart]]. */
+private def newText(m: js.Dynamic): (String, Boolean) =
+  EmailText.newPart(wholeText(m), str(m.extracted_text))
 
 private def toBase64(content: String, encoding: String): String =
   if encoding == "base64" then content
@@ -518,7 +526,7 @@ object Cli:
           js.Dynamic.literal(
             "name"    -> "read",
             "summary" -> "Show the messages of an email thread",
-            "usage"   -> "bb agentmail read --thread AGENTMAIL_THREAD_ID"
+            "usage"   -> "bb agentmail read --thread AGENTMAIL_THREAD_ID [--full]"
           ),
           js.Dynamic.literal(
             "name"    -> "attachment",
@@ -684,6 +692,8 @@ object Cli:
           client.getThread(threadId).map { thread =>
             val messages = thread.messages.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
             messages.fold(ok(js.JSON.stringify(thread.asInstanceOf[js.Object], null, 2))) { msgs =>
+              val full = flags.contains("full")
+              val shortened = msgs.exists(m => newText(m)._2)
               val rendered = msgs.map { m =>
                 val attachments = m.attachments
                   .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
@@ -695,10 +705,14 @@ object Cli:
                         .mkString("\n", "\n", "")
                   }
                   .getOrElse("")
-                val body = Seq(str(m.text), str(m.preview)).find(_.nonEmpty).getOrElse("(no text)")
+                val text = if full then wholeText(m) else newText(m)._1
+                val body = if text.nonEmpty then text else "(no text)"
                 s"--- ${str(m.timestamp)}  from ${str(m.selectDynamic("from"))}  (message ${str(m.message_id)})\n$body$attachments"
               }
-              ok(rendered.mkString("\n\n"))
+              val note =
+                if full || !shortened then ""
+                else "\n\n(Messages show only their new text, without the quoted history. --full shows them whole.)"
+              ok(rendered.mkString("\n\n") + note)
             }
           }
         }
@@ -1246,7 +1260,7 @@ object Rpc:
     */
   private def messageView(m: js.Dynamic, inbox: String): js.Dynamic =
     val from = str(m.selectDynamic("from"))
-    val text = Seq(str(m.text), str(m.preview)).find(_.nonEmpty).getOrElse("")
+    val text = wholeText(m)
     val html = str(m.html)
     val attachments = m.attachments
       .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
@@ -1264,7 +1278,7 @@ object Rpc:
       "timestamp"   -> str(m.timestamp),
       "text"        -> text,
       "html"        -> html,
-      "newText"     -> Seq(str(m.extracted_text), text).find(_.nonEmpty).getOrElse(""),
+      "newText"     -> newText(m)._1,
       "newHtml"     -> Seq(str(m.extracted_html), html).find(_.nonEmpty).getOrElse(""),
       "direction"   -> (if inbox.nonEmpty && from.contains(inbox) then "sent" else "received"),
       "attachments" -> attachments
@@ -1399,7 +1413,14 @@ object Poller:
   private def formatInbound(full: js.Dynamic, agentmailThreadId: String, continued: Option[KnownEmailThread]): String =
     val from    = str(full.selectDynamic("from"))
     val subject = str(full.subject)
-    val body    = Seq(str(full.text), str(full.preview)).find(_.nonEmpty).getOrElse("(no text body)")
+    val (text, shortened) = newText(full)
+    val body = if text.nonEmpty then text else "(no text body)"
+    val shortenedNote =
+      if !shortened then ""
+      else
+        s"""
+           |
+           |(Only the new text; the quoted history is left out. The whole email is in the Email panel and in `bb agentmail read --thread $agentmailThreadId --full`.)""".stripMargin
     val attachments = full.attachments
       .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
       .map { list =>
@@ -1421,7 +1442,7 @@ object Poller:
        |From: $from
        |Subject: $subject
        |
-       |$body$attachments$matchNote
+       |$body$shortenedNote$attachments$matchNote
        |
        |To reply by email: call the agentmail_reply tool with thread $agentmailThreadId (it files a draft the user reviews and sends from the Email panel).""".stripMargin
 

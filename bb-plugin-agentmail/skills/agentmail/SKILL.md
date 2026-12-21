@@ -57,7 +57,9 @@ final recipients and subject, and the AgentMail thread id for follow-ups.
 ## Incoming email
 
 Incoming replies are delivered into this thread as messages containing the
-sender, subject, and body. Respond to them conversationally; if the user wants
+sender, subject, and the new text of the email: without the quoted history
+AgentMail found in it, which `bb agentmail read --thread ID --full` shows.
+Respond to them conversationally; if the user wants
 to reply by email, file a reply draft with `agentmail_reply`. The user can
 read the full back-and-forth in the Email panel, so keep your summary of a
 received email brief and include the `::agentmail{}` directive (no draft
@@ -83,7 +85,7 @@ project, with instructions to sort it.
 ```
 bb agentmail drafts             # pending drafts filed by this bb thread
 bb agentmail threads            # email threads owned by this bb thread
-bb agentmail read --thread ID   # full messages of one email thread
+bb agentmail read --thread ID [--full]   # one email thread's messages, new text only; --full: whole
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
 ```
 

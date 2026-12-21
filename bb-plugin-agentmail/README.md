@@ -69,7 +69,7 @@ send it in place.
 bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN [--attach /abs/path]...
 bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
 bb agentmail threads [--all]
-bb agentmail read --thread AGENTMAIL_THREAD_ID
+bb agentmail read --thread AGENTMAIL_THREAD_ID [--full]
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
@@ -84,7 +84,10 @@ invoking thread's environment runs on, via bb's files API.
 A background schedule polls the inbox (interval configurable in settings,
 default 5 minutes). New inbound messages are matched by AgentMail thread id to
 the bb thread that started the email thread and injected there as a message;
-if that bb thread is archived it is unarchived first. Delivery is idempotent
+if that bb thread is archived it is unarchived first. The message holds the
+email's new text: without the quoted history AgentMail found in it, when it
+found any. `bb agentmail read` shows each message the same way, and whole with
+`--full`. Delivery is idempotent
 (delivered message ids are recorded in the plugin's SQLite database).
 
 AgentMail threads a reply by its `In-Reply-To`/`References` headers. Some
