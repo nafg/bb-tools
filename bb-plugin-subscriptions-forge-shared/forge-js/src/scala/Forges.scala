@@ -19,11 +19,16 @@ private object ChildProcess extends js.Object:
       callback: js.Function3[js.UndefOr[js.Dynamic], String, String, Unit]
   ): js.Any = js.native
 
-/** A forge CLI (`gh` or `glab`) could not be run, or exited with an error. */
-final class ForgeCliException(message: String) extends Exception(message)
+/** A forge CLI (`gh` or `glab`) could not be run, or exited with an error. `httpStatus` is the status of the forge's
+  * answer, when the CLI's error names one.
+  */
+final class ForgeCliException(message: String, val httpStatus: Option[Int] = None) extends Exception(message)
 
 /** Reads pull and merge requests through the `gh` and `glab` CLIs, so their existing logins are used. */
 object Forges:
+  /** How `gh` and `glab` end an error that came from the forge's HTTP answer, such as `gh: Not Found (HTTP 404)`. */
+  private val HttpStatusPattern = """\(HTTP (\d{3})\)""".r
+
   private def run(command: String, args: String*): Future[String] =
     val promise = Promise[String]()
     val options = js.Dynamic.literal("timeout" -> 60000, "maxBuffer" -> 20 * 1024 * 1024)
@@ -36,7 +41,8 @@ object Forges:
           case None => promise.success(stdout)
           case Some(e) =>
             val detail = Option(stderr).map(_.trim).filter(_.nonEmpty).getOrElse(e.message.asInstanceOf[String])
-            promise.failure(ForgeCliException(s"$command ${args.headOption.getOrElse("")} failed: $detail"))
+            val status = HttpStatusPattern.findFirstMatchIn(detail).map(_.group(1).toInt)
+            promise.failure(ForgeCliException(s"$command ${args.headOption.getOrElse("")} failed: $detail", status))
     )
     promise.future
 
@@ -80,6 +86,12 @@ object Forges:
     run("gh", "api", "--hostname", repo.host, "--paginate", path, "--jq", jq)
       .map(_.linesIterator.filter(_.nonEmpty).map(js.JSON.parse(_)).toList)
 
+  /** `read`, or an empty list where the forge answers 404 Not Found. For reading a list about something already
+    * known to exist, so that the 404 means the list isn't available there, not that the thing is missing.
+    */
+  private def emptyIfNotFound[A](read: Future[List[A]])(using ExecutionContext): Future[List[A]] =
+    read.recover { case e: ForgeCliException if e.httpStatus.contains(404) => Nil }
+
   private def discussionOf(cr: ChangeRequest)(using ExecutionContext): Future[List[DiscussionItem]] =
     def s(v: js.Dynamic) = str(v).getOrElse("")
     def id(v: js.Dynamic) = v.asInstanceOf[Double].toLong.toString
@@ -104,16 +116,18 @@ object Forges:
           val line = if js.isUndefined(c.line) || c.line == null then None else Some(id(c.line))
           DiscussionItem(ItemKind.InlineComment, id(c.id), s(c.login), s(c.body), s(c.url), path = Some(s(c.path)), line = line)
         })
-        val comments = ghLines(
+        // GitHub answers 404 for these two in some repositories whose pull requests read fine, such as a security
+        // advisory's temporary private fork.
+        val comments = emptyIfNotFound(ghLines(
           cr.repo,
           s"$base/issues/${cr.number}/comments?per_page=100",
           ".[] | {id, login: .user.login, body, url: .html_url} | tojson"
-        ).map(_.map(c => DiscussionItem(ItemKind.Comment, id(c.id), s(c.login), s(c.body), s(c.url))))
-        val reactions = ghLines(
+        )).map(_.map(c => DiscussionItem(ItemKind.Comment, id(c.id), s(c.login), s(c.body), s(c.url))))
+        val reactions = emptyIfNotFound(ghLines(
           cr.repo,
           s"$base/issues/${cr.number}/reactions?per_page=100",
           ".[] | {id, login: .user.login, content} | tojson"
-        ).map(_.map(e => DiscussionItem(ItemKind.Reaction, id(e.id), s(e.login), s(e.content), cr.url)))
+        )).map(_.map(e => DiscussionItem(ItemKind.Reaction, id(e.id), s(e.login), s(e.content), cr.url)))
         for r <- reviews; i <- inline; c <- comments; e <- reactions yield r ++ i ++ c ++ e
       case Forge.GitLab =>
         val awards = glApi(cr.repo, s"merge_requests/${cr.number}/award_emoji?per_page=100").map { j =>
@@ -205,9 +219,10 @@ object Forges:
           ci        <- Snapshot.ciFromGitHub(checks)
         yield (lifecycle, ci)
       ).flatMap { (lifecycle, fromChecks) =>
-        // Checks alone can look passed while workflow runs wait for approval; look at the runs before saying so.
+        // Checks alone can look passed while workflow runs wait for approval; look at the runs before saying so. In
+        // some repositories, such as a security advisory's temporary private fork, GitHub answers 404 for the runs.
         val runs =
-          if fromChecks == CiResult.Passed || fromChecks == CiResult.NoCi then workflowRuns(cr.repo, sha)
+          if fromChecks == CiResult.Passed || fromChecks == CiResult.NoCi then emptyIfNotFound(workflowRuns(cr.repo, sha))
           else Future.successful(Nil)
         runs.map { rs =>
           val ci = Snapshot.withWorkflowRuns(fromChecks, rs)

@@ -117,6 +117,8 @@ ended, comes without the prompt.
   Edits to existing comments are not reported.
 - New emoji reactions on the PR or MR itself: who reacted, and with what. Reactions on individual comments and
   removed reactions are not reported.
+- In a GitHub repository that refuses to list a PR's general comments, its reactions or its workflow runs (as a
+  security advisory's temporary private fork does), those are taken as none, and the rest is still reported.
 - A branch moved: the old and new commit, how many commits are new, and the subjects of up to ten. A local branch
   that no longer has its old commit (a reset, rebase or amend) is reported as rewritten.
 - Each new tag. Deleted tags are not reported. Only the newest 100 tags are compared.
