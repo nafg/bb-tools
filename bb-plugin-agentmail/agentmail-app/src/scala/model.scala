@@ -19,7 +19,8 @@ trait DraftSummary extends js.Object:
   val html: String // empty for a draft with no formatted version
   /** The html was written separately, not rendered from `text`. */
   val hasCustomHtml: Boolean
-  val isReply: Boolean
+  /** The id of the message this draft replies to; empty for a draft that starts a conversation. */
+  val inReplyTo: String
   val updatedAt: String
   val attachments: js.Array[String]
 
@@ -39,14 +40,25 @@ trait EmailAttachment extends js.Object:
 trait EmailMessage extends js.Object:
   val messageId: String
   val from: String
+  val to: js.Array[String]
+  val cc: js.Array[String]
   val timestamp: String
+  /** The whole body, with any quoted history. */
   val text: String
-  val html: String
+  val html: String // empty for a message with no formatted version
+  /** The body without the quoted history AgentMail found in it. */
+  val newText: String
+  val newHtml: String
   val direction: String // "sent" | "received"
   val attachments: js.Array[EmailAttachment]
 
-trait ThreadMessagesResult extends js.Object:
+/** The backend's `threadMessages` and `replyContext` result: an email thread's messages, oldest first, and every
+  * address on them but this inbox's.
+  */
+trait Conversation extends js.Object:
+  val emailThreadId: String
   val messages: js.Array[EmailMessage]
+  val participants: js.Array[String]
 
 /** signal increments when a realtime change lands for this thread; components
   * refetch when it moves.
@@ -66,6 +78,7 @@ trait DraftCardResult extends js.Object:
 
 trait DraftCardSummary extends js.Object:
   val to: js.Array[String]
+  val cc: js.UndefOr[js.Array[String]] // absent from drafts sent before it was recorded
   val subject: String
   val preview: String
   val isReply: Boolean
@@ -87,5 +100,4 @@ def errorMessage(e: Throwable): String =
     case js.JavaScriptException(err) => err.toString
     case other                       => Option(other.getMessage).getOrElse(other.toString)
 
-def splitAddresses(text: String): List[String] =
-  text.split("[,\\s]+").iterator.map(_.trim).filter(_.nonEmpty).toList
+extension (draft: DraftSummary) def isReply: Boolean = draft.inReplyTo.nonEmpty

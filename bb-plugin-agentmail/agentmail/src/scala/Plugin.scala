@@ -1094,7 +1094,7 @@ object Rpc:
       "text"          -> text,
       "html"          -> html,
       "hasCustomHtml" -> (html.nonEmpty && html != EmailBody.html(text)),
-      "isReply"       -> str(d.in_reply_to).nonEmpty,
+      "inReplyTo"     -> str(d.in_reply_to),
       "updatedAt"     -> str(d.updated_at),
       "attachments"   -> attachments
     )
@@ -1107,6 +1107,7 @@ object Rpc:
   def cardSummary(d: js.Dynamic): js.Dynamic =
     js.Dynamic.literal(
       "to"              -> strArray(d.to).toJSArray,
+      "cc"              -> strArray(d.cc).toJSArray,
       "subject"         -> str(d.subject),
       "preview"         -> str(d.text).split("\\s+").filter(_.nonEmpty).mkString(" ").take(PreviewLength),
       "isReply"         -> str(d.in_reply_to).nonEmpty,
@@ -1120,6 +1121,7 @@ object Rpc:
         "emailState"     -> method(strings("threadId")),
         "draftCard"      -> method(strings("draftId")),
         "threadMessages" -> method(strings("emailThreadId")),
+        "replyContext"   -> method(strings("messageId")),
         "saveDraft"      -> method(strings("draftId")),
         "sendDraft"      -> method(strings("draftId")),
         "discardDraft"   -> method(strings("draftId"))
@@ -1143,6 +1145,9 @@ object Rpc:
         },
         "threadMessages" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           threadMessages(settings, str(input.emailThreadId)).toJSPromise
+        },
+        "replyContext" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
+          replyContext(settings, str(input.messageId)).toJSPromise
         },
         "saveDraft" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           saveDraft(bb, settings, db, input).toJSPromise
@@ -1236,41 +1241,64 @@ object Rpc:
               result
             }
 
-  private def threadMessages(settings: BbSettingsHandle, emailThreadId: String): Future[js.Dynamic] =
-    settings.get().toFuture.flatMap { s =>
-      val inbox = str(s.inbox)
-      clientFromSettings(settings).flatMap { client =>
-        client.getThread(emailThreadId).map { thread =>
-          val messages = thread.messages
-            .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
-            .fold(js.Array[js.Any]())(_.map { m =>
-              val from = str(m.selectDynamic("from"))
-              val text = Seq(str(m.text), str(m.preview)).find(_.nonEmpty).getOrElse("")
-              val attachments = m.attachments
-                .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
-                .fold(js.Array[js.Any]())(_.map(a =>
-                  js.Dynamic.literal(
-                    "filename"     -> str(a.filename),
-                    "attachmentId" -> str(a.attachment_id)
-                  ): js.Any
-                ))
-              js.Dynamic.literal(
-                "messageId"   -> str(m.message_id),
-                "from"        -> from,
-                "timestamp"   -> str(m.timestamp),
-                "text"        -> text,
-                // Compatibility for an already-open panel. New panel code
-                // distinguishes the message's text and HTML alternatives.
-                "body"        -> (if text.nonEmpty then text else "(no text)"),
-                "html"        -> str(m.html),
-                "direction"   -> (if inbox.nonEmpty && from.contains(inbox) then "sent" else "received"),
-                "attachments" -> attachments
-              ): js.Any
-            })
-          js.Dynamic.literal("messages" -> messages)
-        }
-      }
+  /** What the Email panel shows of a message: `text` and `html` whole, `newText` and `newHtml` without the quoted
+    * history AgentMail found (the whole body when it found none), its addresses, and whether this inbox sent it.
+    */
+  private def messageView(m: js.Dynamic, inbox: String): js.Dynamic =
+    val from = str(m.selectDynamic("from"))
+    val text = Seq(str(m.text), str(m.preview)).find(_.nonEmpty).getOrElse("")
+    val html = str(m.html)
+    val attachments = m.attachments
+      .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
+      .fold(js.Array[js.Any]())(_.map(a =>
+        js.Dynamic.literal(
+          "filename"     -> str(a.filename),
+          "attachmentId" -> str(a.attachment_id)
+        ): js.Any
+      ))
+    js.Dynamic.literal(
+      "messageId"   -> str(m.message_id),
+      "from"        -> from,
+      "to"          -> strArray(m.to).toJSArray,
+      "cc"          -> strArray(m.cc).toJSArray,
+      "timestamp"   -> str(m.timestamp),
+      "text"        -> text,
+      "html"        -> html,
+      "newText"     -> Seq(str(m.extracted_text), text).find(_.nonEmpty).getOrElse(""),
+      "newHtml"     -> Seq(str(m.extracted_html), html).find(_.nonEmpty).getOrElse(""),
+      "direction"   -> (if inbox.nonEmpty && from.contains(inbox) then "sent" else "received"),
+      "attachments" -> attachments
+    )
+
+  /** An email thread's messages for the panel, oldest first, and `participants`: every address on them, other than
+    * this inbox, once each.
+    */
+  private def conversation(client: AgentMailClient, inbox: String, emailThreadId: String): Future[js.Dynamic] =
+    client.getThread(emailThreadId).map { thread =>
+      val messages = thread.messages.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold(List.empty[js.Dynamic])(_.toList)
+      val addresses = messages.flatMap(m => str(m.selectDynamic("from")) :: strArray(m.to) ++ strArray(m.cc))
+      js.Dynamic.literal(
+        "emailThreadId" -> emailThreadId,
+        "messages"      -> messages.map(messageView(_, inbox)).toJSArray,
+        "participants"  -> EmailAddress.distinct(addresses, EmailAddress.bare(inbox).toSet).toJSArray
+      )
     }
+
+  private def threadMessages(settings: BbSettingsHandle, emailThreadId: String): Future[js.Dynamic] =
+    for
+      s      <- settings.get().toFuture
+      client <- clientFromSettings(settings)
+      result <- conversation(client, str(s.inbox), emailThreadId)
+    yield result
+
+  /** The conversation of the message a reply draft answers, which may be in an email thread another bb thread owns. */
+  private def replyContext(settings: BbSettingsHandle, messageId: String): Future[js.Dynamic] =
+    for
+      s       <- settings.get().toFuture
+      client  <- clientFromSettings(settings)
+      message <- client.getMessage(messageId)
+      result  <- conversation(client, str(s.inbox), str(message.thread_id))
+    yield result
 
   private def rejected(message: String): Future[js.Dynamic] =
     Future.failed(new js.JavaScriptException(new js.Error(message)))

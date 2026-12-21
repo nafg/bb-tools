@@ -22,3 +22,45 @@ object EmailAddress:
     */
   def sameOrSubdomain(a: String, b: String): Boolean =
     a == b || a.endsWith("." + b) || b.endsWith("." + a)
+
+  /** The display name before the address in `field`, without surrounding quotes; None when there is none. */
+  def displayName(field: String): Option[String] =
+    field.lastIndexOf('<') match
+      case -1    => None
+      case start => Some(field.substring(0, start).trim.stripPrefix("\"").stripSuffix("\"").trim).filter(_.nonEmpty)
+
+  /** What to call whoever `field` addresses: the display name, else the address, else the field as it is. */
+  def label(field: String): String =
+    displayName(field).orElse(bare(field)).getOrElse(field.trim)
+
+  /** `fields` that hold an address, the first of each address only, leaving out the addresses in `excluded`, which
+    * must be bare.
+    */
+  def distinct(fields: Seq[String], excluded: Set[String]): List[String] =
+    fields
+      .flatMap(field => bare(field).filterNot(excluded).map(_ -> field))
+      .distinctBy(_._1)
+      .map(_._2)
+      .toList
+
+  /** The addresses typed in `text`, as fields: separated by commas, semicolons or line breaks, except inside quotes or
+    * angle brackets, or by spaces between bare addresses.
+    */
+  def splitList(text: String): List[String] =
+    val pieces = List.newBuilder[String]
+    val current = new StringBuilder
+    var quoted = false
+    var bracketed = false
+    text.foreach { c =>
+      if c == '"' && !bracketed then quoted = !quoted
+      else if c == '<' && !quoted then bracketed = true
+      else if c == '>' && !quoted then bracketed = false
+      if (c == ',' || c == ';' || c == '\n') && !quoted && !bracketed then
+        pieces += current.result()
+        current.clear()
+      else current += c
+    }
+    pieces += current.result()
+    pieces.result().map(_.trim).filter(_.nonEmpty).flatMap { piece =>
+      if piece.contains('<') || piece.contains('"') then List(piece) else piece.split("\\s+").toList
+    }

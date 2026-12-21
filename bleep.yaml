@@ -60,6 +60,7 @@ projects:
     extends: template-core-test
     folder: ./bb-plugin-agentmail/agentmail-core-test
   agentmail-app:
+    dependsOn: agentmail-core
     extends:
     - template-common
     - template-js

@@ -1,5 +1,6 @@
 package agentmailapp
 
+import agentmailcore.EmailAddress
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
 import japgolly.scalajs.react.vdom.svg_<^ as SVG
@@ -39,28 +40,6 @@ private def mailIcon(cls: String): VdomElement =
 
 private val AutosaveDelayMs = 1200.0
 
-private def formattedEmailContent(html: String, label: Option[String], accessibleName: String): VdomElement =
-  val hostStyle = dom.window.getComputedStyle(dom.document.body)
-  val themedHtml =
-    s"""<style>
-       |html, body {
-       |  background-color: ${hostStyle.backgroundColor};
-       |  color: ${hostStyle.color};
-       |}
-       |</style>
-       |$html""".stripMargin
-  <.div(
-    ^.className := "space-y-1",
-    label.map(text => <.div(^.className := "text-xs font-medium text-muted-foreground", text)),
-    <.iframe(
-      ^.title := accessibleName,
-      ^.className := "h-80 w-full rounded-md border border-border bg-background",
-      VdomAttr("sandbox")        := "",
-      VdomAttr("referrerPolicy") := "no-referrer",
-      VdomAttr("srcDoc")         := themedHtml
-    )
-  )
-
 /** A draft's body text box. It renders only when mounted, so to show other
   * text or make it editable, remake it with a new key.
   *
@@ -91,6 +70,15 @@ private object BodyEditor:
 object DraftCard:
   final case class Props(draft: DraftSummary, call: RpcCall, onChanged: Callback)
 
+  /** What the card shows around the draft's fields, kept when the fields are reloaded. `conversation` is that of the
+    * message a reply answers, once loaded.
+    */
+  final case class View(
+      conversation: Option[Either[String, Conversation]],
+      showConversation: Boolean,
+      showPreview: Boolean
+  )
+
   final case class State(
       /** The `updatedAt` of the version the fields were last loaded from. Unlike `baseline`, saving doesn't change it. */
       loadedVersion: String,
@@ -101,7 +89,8 @@ object DraftCard:
       body: String,
       replacingCustomHtml: Boolean,
       busy: Boolean,
-      error: Option[String]
+      error: Option[String],
+      view: View
   ):
     def dirty: Boolean =
       to != baseline.to.mkString(", ") ||
@@ -121,7 +110,9 @@ object DraftCard:
     def supersededBy(draft: DraftSummary): Boolean =
       js.Date.parse(draft.updatedAt) > js.Date.parse(baseline.updatedAt)
 
-  private def stateFrom(draft: DraftSummary, busy: Boolean = false, error: Option[String] = None): State =
+  private val initialView = View(conversation = None, showConversation = false, showPreview = false)
+
+  private def stateFrom(draft: DraftSummary, view: View = initialView): State =
     State(
       loadedVersion = draft.updatedAt,
       baseline = draft,
@@ -130,8 +121,9 @@ object DraftCard:
       subject = draft.subject,
       body = draft.text,
       replacingCustomHtml = false,
-      busy = busy,
-      error = error
+      busy = false,
+      error = None,
+      view = view
     )
 
   final class Backend($ : BackendScope[Props, State]):
@@ -152,8 +144,8 @@ object DraftCard:
       if state.dirty && !state.supersededBy(props.draft) then
         val base    = state.baseline
         val changes = js.Dynamic.literal("draftId" -> props.draft.draftId)
-        if state.to != base.to.mkString(", ") then changes.updateDynamic("to")(splitAddresses(state.to).toJSArray)
-        if state.cc != base.cc.mkString(", ") then changes.updateDynamic("cc")(splitAddresses(state.cc).toJSArray)
+        if state.to != base.to.mkString(", ") then changes.updateDynamic("to")(EmailAddress.splitList(state.to).toJSArray)
+        if state.cc != base.cc.mkString(", ") then changes.updateDynamic("cc")(EmailAddress.splitList(state.cc).toJSArray)
         if state.subject != base.subject then changes.updateDynamic("subject")(state.subject)
         if state.body != base.text then changes.updateDynamic("text")(state.body)
         props.call("saveDraft", changes).toFuture.onComplete { result =>
@@ -172,7 +164,26 @@ object DraftCard:
       edit(s => f(s, value))
 
     def adopt(draft: DraftSummary): Callback =
-      $.modState(_ => stateFrom(draft))
+      $.modState(s => stateFrom(draft, s.view))
+
+    private def modView(f: View => View): Callback =
+      $.modState(s => s.copy(view = f(s.view)))
+
+    def loadConversation: Callback =
+      $.props.flatMap { props =>
+        if !props.draft.isReply then Callback.empty
+        else
+          Callback.future(
+            props
+              .call("replyContext", js.Dynamic.literal("messageId" -> props.draft.inReplyTo))
+              .toFuture
+              .map(result => modView(_.copy(conversation = Some(Right(result.asInstanceOf[Conversation])))))
+              .recover { case e => modView(_.copy(conversation = Some(Left(errorMessage(e))))) }
+          )
+      }
+
+    private def addCc(field: String): Callback =
+      edit(s => s.copy(cc = if s.cc.isBlank then field else s"${s.cc.stripTrailing}, $field"))
 
     /** Loads a later version of the draft (agent revision, refetch) unless
       * that would clobber unsaved edits.
@@ -209,19 +220,83 @@ object DraftCard:
           )
       }
 
+    /** The message a reply answers, open, with the rest of its conversation on request. */
+    private def replyingTo(draft: DraftSummary, view: View): VdomNode =
+      view.conversation match
+        case None =>
+          <.div(^.className := "text-xs text-muted-foreground", "Loading the message this replies to…")
+        case Some(Left(message)) =>
+          <.div(^.className := "text-xs text-destructive", s"Couldn't load the message this replies to: $message")
+        case Some(Right(conversation)) =>
+          val messages = conversation.messages.toVector
+          val answered = messages.indexWhere(_.messageId == draft.inReplyTo)
+          val newer    = messages.size - 1 - answered
+          React.Fragment(
+            <.div(
+              ^.className := "space-y-2 rounded-md border-l-2 border-primary bg-background p-3",
+              <.div(^.className := "text-xs font-medium text-muted-foreground", "Replying to"),
+              if answered < 0 then
+                <.div(^.className := "text-xs text-muted-foreground", "That message isn't in its conversation.")
+              else MessageView.Component(MessageView.Props(messages(answered), Correspondents.of(messages))),
+              <.div(
+                ^.className := "text-xs text-destructive",
+                if newer == 1 then "A later message has come in since this one."
+                else s"$newer later messages have come in since this one."
+              ).when(answered >= 0 && newer > 0),
+              toggle(
+                s"Whole conversation (${messages.size} messages)",
+                view.showConversation,
+                modView(v => v.copy(showConversation = !v.showConversation))
+              )
+            ),
+            if view.showConversation then
+              ConversationView.Component(ConversationView.Props(messages, Some(draft.inReplyTo)))
+            else EmptyVdom
+          )
+
+    /** The conversation's addresses that the reply isn't addressed to, each with a button to Cc it. */
+    private def leftOff(s: State): TagMod =
+      s.view.conversation.flatMap(_.toOption).fold(TagMod.empty) { conversation =>
+        val addressed = (EmailAddress.splitList(s.to) ++ EmailAddress.splitList(s.cc)).flatMap(EmailAddress.bare).toSet
+        val missing   = conversation.participants.toList.filterNot(p => EmailAddress.bare(p).exists(addressed))
+        <.div(
+          ^.className := "space-y-1.5 rounded-md border border-border bg-accent/50 px-3 py-2 text-xs",
+          <.div(^.className := "font-medium", "Earlier in this conversation, but not on this reply:"),
+          missing.map { participant =>
+            <.div(
+              ^.key       := participant,
+              ^.className := "flex items-center justify-between gap-2",
+              <.span(^.className := "min-w-0 truncate", participant),
+              <.button(
+                ^.`type`    := "button",
+                ^.className := "shrink-0 rounded-md border border-border px-2 py-0.5 hover:bg-accent",
+                ^.onClick --> addCc(participant),
+                "Add to Cc"
+              )
+            ): VdomNode
+          }.toVdomArray
+        ).when(missing.nonEmpty)
+      }
+
+    private def sendLabel(recipients: List[String]): String =
+      recipients match
+        case Nil           => "Send"
+        case first :: Nil  => s"Send to ${EmailAddress.label(first)}"
+        case first :: more => s"Send to ${EmailAddress.label(first)} +${more.size}"
+
     def render(props: Props, s: State): VdomElement =
-      val draft   = props.draft
-      val stale   = s.dirty && s.supersededBy(draft)
-      val canSend = s.body.trim.nonEmpty && (draft.isReply || splitAddresses(s.to).nonEmpty)
+      val draft      = props.draft
+      val stale      = s.dirty && s.supersededBy(draft)
+      val to         = EmailAddress.splitList(s.to)
+      val recipients = to ++ EmailAddress.splitList(s.cc)
+      val canSend    = s.body.trim.nonEmpty && to.nonEmpty
       <.div(
         ^.className := "space-y-3 rounded-lg border border-border bg-card p-4 text-sm",
         <.div(
-          ^.className := "flex items-center justify-between",
-          <.div(
-            ^.className := "font-medium",
-            if draft.isReply then "Reply draft awaiting review" else "Draft awaiting review"
-          ),
-          <.div(^.className := "font-mono text-xs text-muted-foreground", draft.draftId)
+          ^.className := "flex items-baseline justify-between gap-2",
+          ^.title     := s"Draft ${draft.draftId}",
+          <.div(^.className := "shrink-0 font-medium", if draft.isReply then "Reply to review" else "Email to review"),
+          <.div(^.className := "min-w-0 truncate text-xs text-muted-foreground", draft.subject).when(draft.isReply)
         ),
         <.div(
           ^.className := "flex items-center justify-between rounded-md border border-border bg-accent/50 px-3 py-2 text-xs",
@@ -233,28 +308,21 @@ object DraftCard:
             "Load latest"
           )
         ).when(stale),
-        if draft.isReply then
-          <.div(
-            ^.className := "space-y-0.5 text-xs text-muted-foreground",
-            <.div(s"To: ${draft.to.mkString(", ")}").when(draft.to.nonEmpty),
-            <.div(s"Subject: ${draft.subject}").when(draft.subject.nonEmpty)
+        replyingTo(draft, s.view).when(draft.isReply),
+        field("To")(
+          <.input(^.className := inputClass, ^.value := s.to, ^.onChange ==> setField((st, v) => st.copy(to = v)))
+        ),
+        field("Cc")(
+          <.input(^.className := inputClass, ^.value := s.cc, ^.onChange ==> setField((st, v) => st.copy(cc = v)))
+        ),
+        leftOff(s).when(draft.isReply),
+        field("Subject")(
+          <.input(
+            ^.className := inputClass,
+            ^.value     := s.subject,
+            ^.onChange ==> setField((st, v) => st.copy(subject = v))
           )
-        else
-          React.Fragment(
-            field("To")(
-              <.input(^.className := inputClass, ^.value := s.to, ^.onChange ==> setField((st, v) => st.copy(to = v)))
-            ),
-            field("Cc")(
-              <.input(^.className := inputClass, ^.value := s.cc, ^.onChange ==> setField((st, v) => st.copy(cc = v)))
-            ),
-            field("Subject")(
-              <.input(
-                ^.className := inputClass,
-                ^.value     := s.subject,
-                ^.onChange ==> setField((st, v) => st.copy(subject = v))
-              )
-            )
-          ),
+        ).unless(draft.isReply),
         field(if s.bodyLocked then "Plain-text version" else "Body (Markdown)")(
           BodyEditor.Component.withKey(s"${s.loadedVersion} locked=${s.bodyLocked}")(
             BodyEditor.Props(s.body, s.bodyLocked, text => edit(_.copy(body = text)))
@@ -273,9 +341,15 @@ object DraftCard:
             "Edit text"
           )
         ).when(s.bodyLocked),
-        // The saved reply's html, since the panel's draft lags behind it until the refetch.
-        formattedEmailContent(s.baseline.html, Some("Preview"), "Formatted email preview")
-          .when(s.baseline.html.nonEmpty),
+        // The saved draft's html, since the panel's draft lags behind it until the refetch.
+        <.div(
+          ^.className := "space-y-1",
+          toggle("Preview as formatted email", s.view.showPreview, modView(v => v.copy(showPreview = !v.showPreview))),
+          <.div(
+            ^.className := "rounded-md border border-border p-2",
+            EmailHtmlFrame.Component(EmailHtmlFrame.Props(s.baseline.html, "Formatted email preview"))
+          ).when(s.view.showPreview)
+        ).when(s.baseline.html.nonEmpty),
         <.div(
           ^.className := "space-y-0.5 text-xs text-muted-foreground",
           <.div(^.className := "font-medium", "Attachments"),
@@ -300,7 +374,7 @@ object DraftCard:
               (^.title := "Waiting for your edits to save").when(s.dirty),
               ^.className := "rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50",
               ^.onClick --> send,
-              "Send"
+              sendLabel(recipients)
             )
           )
         )
@@ -311,6 +385,7 @@ object DraftCard:
     .initialStateFromProps(p => stateFrom(p.draft))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
+    .componentDidMount(_.backend.loadConversation)
     .componentDidUpdate(x => x.backend.reconcile(x.currentProps.draft))
     .componentWillUnmount(x => Callback(x.backend.cancelTimer()))
     .build
@@ -320,7 +395,7 @@ object EmailThreadCard:
 
   final case class State(
       expanded: Boolean,
-      messages: Option[Vector[EmailMessage]],
+      conversation: Option[Conversation],
       error: Option[String]
   )
 
@@ -331,10 +406,7 @@ object EmailThreadCard:
           props
             .call("threadMessages", js.Dynamic.literal("emailThreadId" -> props.thread.emailThreadId))
             .toFuture
-            .map { result =>
-              val messages = result.asInstanceOf[ThreadMessagesResult].messages.toVector
-              $.modState(_.copy(messages = Some(messages), error = None))
-            }
+            .map(result => $.modState(_.copy(conversation = Some(result.asInstanceOf[Conversation]), error = None)))
             .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
         )
       }
@@ -343,43 +415,8 @@ object EmailThreadCard:
       $.state.flatMap { s =>
         val opening = !s.expanded
         $.modState(_.copy(expanded = opening)) >>
-          (if opening && s.messages.isEmpty then load else Callback.empty)
+          (if opening && s.conversation.isEmpty then load else Callback.empty)
       }
-
-    private def renderMessage(m: EmailMessage): VdomElement =
-      val sent = m.direction == "sent"
-      <.div(
-        ^.key       := m.messageId,
-        ^.className := "space-y-1",
-        <.div(
-          ^.className := "flex items-center gap-2 text-xs text-muted-foreground",
-          <.span(
-            ^.className := ("rounded px-1.5 py-0.5 font-medium " +
-              (if sent then "bg-primary/10 text-primary" else "bg-accent text-accent-foreground")),
-            if sent then "Sent" else "Received"
-          ),
-          <.span(^.className := "truncate", m.from),
-          <.span(^.className := "ml-auto shrink-0", m.timestamp)
-        ),
-        if m.html.nonEmpty then
-          React.Fragment(
-            formattedEmailContent(m.html, None, "Formatted email message"),
-            if m.text.nonEmpty then
-              <.details(
-                ^.className := "text-xs text-muted-foreground",
-                <.summary(^.className := "cursor-pointer", "Plain-text version"),
-                <.div(^.className := "mt-2 whitespace-pre-wrap text-sm text-foreground", m.text)
-              )
-            else EmptyVdom
-          )
-        else <.div(^.className := "whitespace-pre-wrap", if m.text.nonEmpty then m.text else "(no text)"),
-        <.div(
-          ^.className := "text-xs text-muted-foreground",
-          m.attachments
-            .map(a => <.div(^.key := a.attachmentId, ^.className := "font-mono", s"📎 ${a.filename}"): VdomNode)
-            .toVdomArray
-        ).when(m.attachments.nonEmpty)
-      )
 
     def render(props: Props, s: State): VdomElement =
       val thread = props.thread
@@ -395,22 +432,28 @@ object EmailThreadCard:
               ^.className := "block truncate font-medium",
               if thread.subject.nonEmpty then thread.subject else "(no subject)"
             ),
-            <.span(^.className := "block truncate text-xs text-muted-foreground", s"with ${thread.counterparty}")
+            <.span(
+              ^.className := "block truncate text-xs text-muted-foreground",
+              s.conversation.fold(s"with ${thread.counterparty}") { c =>
+                val count = c.messages.length
+                s"with ${c.participants.map(EmailAddress.label).mkString(", ")} · $count message${if count == 1 then "" else "s"}"
+              }
+            )
           ),
           <.span(^.className := "text-xs text-muted-foreground", if s.expanded then "▾" else "▸")
         ),
         <.div(
-          ^.className := "space-y-3 border-t border-border px-4 py-3",
-          s.error.map(message => <.div(^.className := "text-xs text-destructive", message)),
-          <.div(^.className := "text-xs text-muted-foreground", "Loading…")
-            .when(s.messages.isEmpty && s.error.isEmpty),
-          s.messages.map(_.map(renderMessage: EmailMessage => VdomNode).toVdomArray)
+          ^.className := "border-t border-border px-4 py-2",
+          s.error.map(message => <.div(^.className := "py-1 text-xs text-destructive", message)),
+          <.div(^.className := "py-1 text-xs text-muted-foreground", "Loading…")
+            .when(s.conversation.isEmpty && s.error.isEmpty),
+          s.conversation.map(c => ConversationView.Component(ConversationView.Props(c.messages.toVector, None)))
         ).when(s.expanded)
       )
 
   val Component = ScalaComponent
     .builder[Props]("EmailThreadCard")
-    .initialState(State(expanded = false, messages = None, error = None))
+    .initialState(State(expanded = false, conversation = None, error = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .build
@@ -497,11 +540,7 @@ object DraftDirectiveCard:
   private val cardClass = "my-1 block w-full space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-left text-sm"
   private val mutedLine = "block truncate text-xs text-muted-foreground"
 
-  private def recipients(to: js.Array[String]): String =
-    to.toList match
-      case Nil           => ""
-      case first :: Nil  => first
-      case first :: more => s"$first +${more.size}"
+  private def names(fields: js.Array[String]): String = fields.map(EmailAddress.label).mkString(", ")
 
   private def formatTime(unixSeconds: Double): String =
     new js.Date(unixSeconds * 1000).toLocaleString()
@@ -527,12 +566,14 @@ object DraftDirectiveCard:
       )
 
     private def summaryLines(summary: DraftCardSummary, action: String): TagMod =
+      val cc = summary.cc.getOrElse(js.Array())
       val addressed = Seq(
-        Option(recipients(summary.to)).filter(_.nonEmpty).map("To: " + _),
-        Option(summary.subject).filter(_.nonEmpty).map("Subject: " + _)
+        Option.when(summary.to.nonEmpty)("To: " + names(summary.to)),
+        Option.when(cc.nonEmpty)("Cc: " + names(cc))
       ).flatten.mkString(" · ")
       TagMod(
         <.span(^.className := mutedLine, addressed).when(addressed.nonEmpty),
+        <.span(^.className := mutedLine, "Subject: " + summary.subject).when(summary.subject.nonEmpty),
         <.span(^.className := mutedLine, summary.preview).when(summary.preview.nonEmpty),
         <.span(
           ^.className := "flex items-center justify-between gap-2 text-xs text-muted-foreground",

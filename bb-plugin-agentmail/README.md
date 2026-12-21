@@ -35,6 +35,18 @@ Agents can't send email. The `agentmail_send` and `agentmail_reply` tools file
 a draft, which the user reviews, edits and sends (or discards) in the thread's
 Email panel. The thread gets a message when the user sends it.
 
+A reply draft shows the message it answers, and its conversation on request,
+even when that email thread belongs to another bb thread. It says so when
+later messages have come in. Its To and Cc can be edited like a new email's,
+and the addresses from earlier in the conversation that it leaves off are
+listed, each with a button to Cc it.
+
+The panel lists an email thread's messages oldest first, with the newest open
+and the rest folded to a line each. A message shows only what is new in it:
+the quoted history AgentMail found, and the signature where it is marked
+(Gmail's, Thunderbird's and Outlook's signature blocks, a `-- ` line, or
+AgentMail's footer), each open on request.
+
 A draft's body is Markdown. The email carries it twice: as written, for email
 clients that show plain text, and as HTML rendered from it. Line breaks are
 kept, and HTML in the body is escaped. The server renders the HTML on every
