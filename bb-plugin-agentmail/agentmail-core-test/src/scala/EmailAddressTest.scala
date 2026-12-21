@@ -11,17 +11,17 @@ class EmailAddressTest extends munit.FunSuite:
     assertEquals(EmailAddress.label("Pat Doe <pat@acme.example>"), "Pat Doe")
     assertEquals(EmailAddress.label("Pat@Acme.example"), "pat@acme.example")
 
-  test("distinct keeps the first field of each address, ignoring case, and leaves out excluded addresses"):
+  test("distinct keeps one field for each address, ignoring case, preferring one that names it"):
     val fields = List(
       "Agent <agent@mail.example>",
-      "Pat Doe <pat@acme.example>",
+      "pat@acme.example",
       "support@vendor.example",
-      "PAT@acme.example",
+      "Pat Doe <PAT@acme.example>",
       "not an address"
     )
     assertEquals(
       EmailAddress.distinct(fields, excluded = Set("agent@mail.example")),
-      List("Pat Doe <pat@acme.example>", "support@vendor.example")
+      List("Pat Doe <PAT@acme.example>", "support@vendor.example")
     )
 
   test("a typed list keeps display names whole, even with commas inside quotes"):

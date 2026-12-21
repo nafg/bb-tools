@@ -1270,8 +1270,8 @@ object Rpc:
       "attachments" -> attachments
     )
 
-  /** An email thread's messages for the panel, oldest first, and `participants`: every address on them, other than
-    * this inbox, once each.
+  /** An email thread's messages for the panel, oldest first; `participants`, every address on them, other than this
+    * inbox, once each; and `ownAddress`, this inbox's address.
     */
   private def conversation(client: AgentMailClient, inbox: String, emailThreadId: String): Future[js.Dynamic] =
     client.getThread(emailThreadId).map { thread =>
@@ -1280,7 +1280,8 @@ object Rpc:
       js.Dynamic.literal(
         "emailThreadId" -> emailThreadId,
         "messages"      -> messages.map(messageView(_, inbox)).toJSArray,
-        "participants"  -> EmailAddress.distinct(addresses, EmailAddress.bare(inbox).toSet).toJSArray
+        "participants"  -> EmailAddress.distinct(addresses, EmailAddress.bare(inbox).toSet).toJSArray,
+        "ownAddress"    -> EmailAddress.bare(inbox).getOrElse("")
       )
     }
 

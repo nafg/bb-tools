@@ -33,14 +33,18 @@ object EmailAddress:
   def label(field: String): String =
     displayName(field).orElse(bare(field)).getOrElse(field.trim)
 
-  /** `fields` that hold an address, the first of each address only, leaving out the addresses in `excluded`, which
-    * must be bare.
+  /** One field for each address in `fields`, in the order the addresses first appear: the first that names it, else
+    * the first. Leaves out fields that hold no address, and the addresses in `excluded`, which must be bare.
     */
   def distinct(fields: Seq[String], excluded: Set[String]): List[String] =
-    fields
-      .flatMap(field => bare(field).filterNot(excluded).map(_ -> field))
-      .distinctBy(_._1)
-      .map(_._2)
+    val byAddress = fields.flatMap(field => bare(field).filterNot(excluded).map(_ -> field))
+    byAddress
+      .map(_._1)
+      .distinct
+      .map { address =>
+        val forAddress = byAddress.collect { case (`address`, field) => field }
+        forAddress.find(displayName(_).nonEmpty).getOrElse(forAddress.head)
+      }
       .toList
 
   /** The addresses typed in `text`, as fields: separated by commas, semicolons or line breaks, except inside quotes or

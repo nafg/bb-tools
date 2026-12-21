@@ -187,9 +187,9 @@ private def shortTime(timestamp: String): String =
     if date.getFullYear() != now.getFullYear() then options.updateDynamic("year")("numeric")
     localeString(date, options)
 
-/** Who wrote and received the messages of one conversation, named for a reader. `ownAddresses` are this inbox's. */
-final case class Correspondents(ownAddresses: Set[String]):
-  private def isOwn(field: String): Boolean = EmailAddress.bare(field).exists(ownAddresses)
+/** Who wrote and received the messages of one conversation, named for a reader. `ownAddress` is this inbox's, bare. */
+final case class Correspondents(ownAddress: String):
+  private def isOwn(field: String): Boolean = ownAddress.nonEmpty && EmailAddress.bare(field).contains(ownAddress)
 
   def sender(message: EmailMessage): String =
     if message.direction == "sent" then "You" else EmailAddress.label(message.from)
@@ -198,9 +198,8 @@ final case class Correspondents(ownAddresses: Set[String]):
     fields.map(f => if isOwn(f) then "you" else EmailAddress.label(f)).mkString(", ")
 
 object Correspondents:
-  /** This inbox's addresses are the senders of the messages it sent. */
-  def of(messages: Iterable[EmailMessage]): Correspondents =
-    Correspondents(messages.filter(_.direction == "sent").flatMap(m => EmailAddress.bare(m.from)).toSet)
+  def of(conversation: Conversation): Correspondents =
+    Correspondents(conversation.ownAddress)
 
 /** One message, open: who sent it to whom and when, what it says, and its signature and whole original on request.
   * With `onFold`, clicking the line that says who sent it to whom folds it.
@@ -265,7 +264,8 @@ object MessageView:
   * each, and a long run of folded messages in the middle folded to one line.
   */
 object ConversationView:
-  final case class Props(messages: Vector[EmailMessage], highlighted: Option[String])
+  final case class Props(conversation: Conversation, highlighted: Option[String]):
+    val messages: Vector[EmailMessage] = conversation.messages.toVector
 
   final case class State(open: Set[String], showAll: Boolean)
 
@@ -299,7 +299,7 @@ object ConversationView:
     .initialStateFromProps(initialState)
     .render { $ =>
       val props          = $.props
-      val correspondents = Correspondents.of(props.messages)
+      val correspondents = Correspondents.of(props.conversation)
       def flip(id: String) = $.modState(s => s.copy(open = if s.open(id) then s.open - id else s.open + id))
       <.div(
         ^.className := "divide-y divide-border",

@@ -52,13 +52,14 @@ trait EmailMessage extends js.Object:
   val direction: String // "sent" | "received"
   val attachments: js.Array[EmailAttachment]
 
-/** The backend's `threadMessages` and `replyContext` result: an email thread's messages, oldest first, and every
-  * address on them but this inbox's.
+/** The backend's `threadMessages` and `replyContext` result: an email thread's messages, oldest first, every address
+  * on them but this inbox's, and this inbox's address.
   */
 trait Conversation extends js.Object:
   val emailThreadId: String
   val messages: js.Array[EmailMessage]
   val participants: js.Array[String]
+  val ownAddress: String // bare; empty when the inbox isn't configured
 
 /** signal increments when a realtime change lands for this thread; components
   * refetch when it moves.

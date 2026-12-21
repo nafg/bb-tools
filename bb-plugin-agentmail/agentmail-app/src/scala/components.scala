@@ -237,7 +237,7 @@ object DraftCard:
               <.div(^.className := "text-xs font-medium text-muted-foreground", "Replying to"),
               if answered < 0 then
                 <.div(^.className := "text-xs text-muted-foreground", "That message isn't in its conversation.")
-              else MessageView.Component(MessageView.Props(messages(answered), Correspondents.of(messages))),
+              else MessageView.Component(MessageView.Props(messages(answered), Correspondents.of(conversation))),
               <.div(
                 ^.className := "text-xs text-destructive",
                 if newer == 1 then "A later message has come in since this one."
@@ -250,7 +250,7 @@ object DraftCard:
               )
             ),
             if view.showConversation then
-              ConversationView.Component(ConversationView.Props(messages, Some(draft.inReplyTo)))
+              ConversationView.Component(ConversationView.Props(conversation, Some(draft.inReplyTo)))
             else EmptyVdom
           )
 
@@ -447,7 +447,7 @@ object EmailThreadCard:
           s.error.map(message => <.div(^.className := "py-1 text-xs text-destructive", message)),
           <.div(^.className := "py-1 text-xs text-muted-foreground", "Loading…")
             .when(s.conversation.isEmpty && s.error.isEmpty),
-          s.conversation.map(c => ConversationView.Component(ConversationView.Props(c.messages.toVector, None)))
+          s.conversation.map(c => ConversationView.Component(ConversationView.Props(c, None)))
         ).when(s.expanded)
       )
 
