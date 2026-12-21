@@ -87,9 +87,24 @@ class AgentMailClient(apiKey: String, inboxId: String)(using ExecutionContext):
   def getMessage(messageId: String): Future[js.Dynamic] =
     request("GET", s"$inboxPath/messages/${URLEncoder.encode(messageId, "UTF-8")}", None)
 
-  /** Thread with its messages. */
+  /** Thread with all its messages, oldest first. AgentMail pages a thread's messages newest page first, so this
+    * fetches every page and puts the messages in order.
+    */
   def getThread(threadId: String): Future[js.Dynamic] =
-    request("GET", s"$inboxPath/threads/${URLEncoder.encode(threadId, "UTF-8")}", None)
+    val threadPath = s"$inboxPath/threads/${URLEncoder.encode(threadId, "UTF-8")}?limit=100"
+    def pages(pageToken: Option[String], newerPages: List[js.Array[js.Dynamic]]): Future[(js.Dynamic, List[js.Array[js.Dynamic]])] =
+      val url = pageToken.fold(threadPath)(t => s"$threadPath&page_token=${URLEncoder.encode(t, "UTF-8")}")
+      request("GET", url, None).flatMap { page =>
+        val messages = page.messages.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].getOrElse(js.Array())
+        val oldestPageFirst = messages :: newerPages
+        page.next_page_token.asInstanceOf[js.UndefOr[String | Null]].toOption.flatMap(Option(_)) match
+          case Some(next) if next.nonEmpty => pages(Some(next), oldestPageFirst)
+          case _                           => Future.successful((page, oldestPageFirst))
+      }
+    pages(None, Nil).map { (lastPage, oldestPageFirst) =>
+      lastPage.updateDynamic("messages")(js.Array(oldestPageFirst.flatMap(_.toSeq)*))
+      lastPage
+    }
 
   /** Attachment metadata including a temporary download_url. */
   def getAttachment(messageId: String, attachmentId: String): Future[js.Dynamic] =
