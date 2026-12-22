@@ -115,6 +115,17 @@ trait PlanJs extends js.Object:
   val handEntered: js.Array[HandEnteredJs]
   val blockers: js.Array[String]
 
+/** The drafts a set of stretches would go out in, each making one Zoho entry. */
+trait EntriesJs extends js.Object:
+  val plans: js.Array[PlanJs]
+
+trait SentJs extends js.Object:
+  /** `billingcore.SubmissionRecord`s in their wire form. */
+  val submissions: js.Array[js.Any]
+
+  /** Why the entries after these were not sent, or null when all were. */
+  val failure: String | Null
+
 /** A value of the wire that the page cannot do without, as `decode` reads it. One it cannot read is an error, never
   * taken for something else: what is billed depends on it.
   */

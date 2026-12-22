@@ -54,6 +54,8 @@ object ReplyView:
   given Aux[Reply.Decided, DecidedJs]                     = as
   given Aux[Reply.Plan, PlanJs]                           = as
   given Aux[Reply.Submission, js.Any]                     = as
+  given Aux[Reply.Entries, EntriesJs]                     = as
+  given Aux[Reply.Sent, SentJs]                           = as
   given Aux[Reply.Deleted, js.Any]                        = as
   given Aux[Reply.Submissions, SubmissionsResult]         = as
   given Aux[Reply.Catalog, CatalogResult]                 = as

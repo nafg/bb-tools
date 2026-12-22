@@ -23,16 +23,14 @@ object SessionsView:
     event: RealtimeEventJs | Null,
     at: Option[Long],
     goTo: String => Callback)
-  /** `draft` is the set of ticked stretch keys; `plans` how far the server has priced the ticked stretches, per billing
-    * root that has any; `shared` the session's shared stretches, decided or not, by billing root, read whatever is
-    * ticked (None until read).
+  /** `draft` is the set of ticked stretch keys; `shared` the session's shared stretches, decided or not, by billing
+    * root, read whatever is ticked (None until read).
     */
   final case class State(
     screen: Option[SessionScreenJs],
     reading: Reading,
     error: Option[String],
     draft: Set[String],
-    plans: Map[String, Pricing],
     shared: Option[Vector[(String, Vector[SharedBlock])]],
     saving: Saving,
     /** The keys of the mark the pointer is over, whose full detail shows in the card at the corner. */
@@ -59,10 +57,10 @@ object SessionsView:
     folding: Map[String, Boolean],
     /** The shared stretches whose decision panel is open, by their keys, and where it was asked for. */
     deciding: Option[Deciding],
-    /** The last send or settle made here, as the server recorded it, until dismissed. */
-    sent: Option[SubmissionRecord],
-    /** Entry notes being edited and not saved yet, by billing root and day. */
-    notes: Map[(String, String), String],
+    /** The ticked stretches whose Zoho entries are being prepared and confirmed, while that dialog is open. */
+    preparing: Option[Vector[EntriesDialog.Part]] = None,
+    /** What the last send or settle made here did, in a line. */
+    outcome: Option[String] = None,
     /** Shared-stretch decisions made here (none: taken back), shown at once over whatever was read until a reading of
       * the shared stretches begun after they were all saved arrives.
       */
@@ -76,26 +74,12 @@ object SessionsView:
     /** While a save runs, nothing else that changes billing is offered. */
     def busy: Boolean = saving != Saving.Idle
 
-    /** While decisions made here are saving, or the session is read again after them, what the ticks cost may not be
-      * what is shown, so nothing is sent or settled.
-      */
-    def unsettled: Boolean = decisionSaves > 0 || unsaved.nonEmpty || loading
-
-    /** The priced plan of a billing root's ticked stretches, once it has come. */
-    def planOf(root: String): Option[PlanJs] = plans.get(root).collect { case Pricing.Priced(plan) => plan }
-
   /** Whether a change the page asked for is being saved; one at a time. */
   enum Saving:
     case Idle
 
     /** `progress` is how far it has got, when it is made of steps that can be counted. */
     case Running(progress: Option[Count])
-
-  /** Where the pricing of a billing root's ticked stretches stands. */
-  enum Pricing:
-    case Pending
-    case Priced(plan: PlanJs)
-    case Failed(why: String)
 
   /** Which session screen to read. */
   enum Read:
@@ -332,35 +316,16 @@ object SessionsView:
               leaving = Set.empty,
               writing = writing,
               written = if writing.isEmpty then 0 else st.written,
-              draft = saved.fold(Set.empty[String])(_.intersect(draftable))
+              // What is ticked now stays ticked; a session opened takes back the ticks it was left with.
+              draft = (if sameSession then st.draft else saved.getOrElse(Set.empty)).intersect(draftable)
             ),
-          price >> loadShared >> summarizeSession.unless_(sameSession)
+          saveDraft >> loadShared >> summarizeSession.unless_(sameSession)
         )
       }
 
     private def keysByRoot(screen: SessionScreenJs, draft: Set[String]): Map[String, Vector[String]] =
       val th = threadsOf(screen)
       screen.stretches.toVector.filter(l => draft(l.key)).groupMap(l => th.rootOf(l.threadId))(_.key)
-
-    /** Asks the server to price what is ticked, one request per billing root. */
-    def price: Callback =
-      $.props.zip($.state).flatMap { (p, s) =>
-        s.screen.fold(Callback.empty) { screen =>
-          if screen.current >= 0 then savedDrafts(screen.sessions(screen.current).start) = s.draft
-          val byRoot = keysByRoot(screen, s.draft)
-          // A reply for ticks that have changed since is dropped: the pricing of the new ticks is on its way.
-          def priced(root: String, pricing: Pricing): Callback =
-            $.modState(st => if st.draft == s.draft then st.copy(plans = st.plans + (root -> pricing)) else st)
-          $.modState(_.copy(plans = byRoot.keys.map(_ -> Pricing.Pending).toMap)) >>
-            Callback.sequence(byRoot.toVector.map { (root, keys) =>
-              Callback.future(
-                rpc(p.call, BillingRpc.Draft(root, subthreads = true, DraftPick.Keys(keys.toSet)))
-                  .map(plan => priced(root, Pricing.Priced(plan)))
-                  .recover { case e => priced(root, Pricing.Failed(errorMessage(e))) }
-              )
-            })
-        }
-      }
 
     /** The billing roots of the open session's client threads, and the session's span. */
     private def sessionRoots(screen: SessionScreenJs): Option[(Vector[String], Period)] =
@@ -411,12 +376,6 @@ object SessionsView:
               .recover { case e => $.modState(_.copy(saving = Saving.Idle, error = Some(errorMessage(e)))) }
           )
       }
-
-    /** Starts the existing summary run for the ticked stretches of a billing root that have no line yet. */
-    private def writeSummaries(root: String): Callback =
-      $.state.flatMap(s =>
-        s.screen.fold(Callback.empty)(screen => summarize(root, keysByRoot(screen, s.draft).getOrElse(root, Vector.empty)))
-      )
 
     /** The unbilled stretches of the session's billing threads that have no model summary, by billing root: what can be
       * summarized before anything is ticked.
@@ -494,13 +453,13 @@ object SessionsView:
         if e.clientX > (from + to) / 2 then HoverAt(from + 16, width) else HoverAt(to - 16 - width, width)
       $.modState(s => if s.hover.contains(keys) && s.hoverAt == at then s else s.copy(hover = Some(keys), hoverAt = at))
 
-    /** Ticks or unticks, then prices: the price is asked once the new ticks are in the state, never before. */
+    /** Ticks or unticks. */
     private def tick(keys: Vector[String]): Callback =
       $.modState(
         s =>
           val on = keys.forall(s.draft)
-          s.copy(draft = if on then s.draft -- keys else s.draft ++ keys),
-        price
+          s.copy(draft = if on then s.draft -- keys else s.draft ++ keys, outcome = None),
+        saveDraft
       )
 
     /** Leaves out or puts back the stretches one at a time, counting them off as each is saved. */
@@ -532,7 +491,6 @@ object SessionsView:
 
     /** What the page is waiting on now, in the order the indicator lists them. */
     def busyNow(s: State): Vector[Busy] =
-      val pending = s.plans.values.count(_ == Pricing.Pending)
       Vector(
         Option.when(s.loading)(Busy("loading", "Loading", None)),
         Option.when(!s.loading && s.screen.exists(_.current >= 0) && s.shared.isEmpty)(
@@ -543,9 +501,6 @@ object SessionsView:
           case Saving.Idle              => None
         ,
         Option.when(s.decisionSaves > 0)(Busy("deciding", "Saving decisions", None)),
-        Option.when(pending > 0)(
-          Busy("pricing", "Pricing ticked time", Some(Count(s.plans.size - pending, s.plans.size, "thread")))
-        ),
         Option.when(s.writing.nonEmpty)(
           Busy("writing", "Writing summaries", Some(Count(s.written, s.written + s.writing.size, "thread")))
         )
@@ -591,8 +546,7 @@ object SessionsView:
       else shared.map((root, blocks) => root -> blocks.map(b => changes.get(b.key).fold(b)(d => b.copy(decision = d))))
 
     /** Decides stretches in the ledger of `root` (none takes a decision back), shown at once: the saves run behind, one
-      * after another, and the session is read again once none is left, which prices the ticks anew. Nothing is sent
-      * meanwhile (see `unsettled`). A refused save shows why, and the reading after it shows what stands.
+      * after another, and the session is read again once none is left. Nothing is sent meanwhile. A refused save shows why, and the reading after it shows what stands.
       */
     private def decideNow(root: String, changes: Vector[(BlockKey, Option[Allocation])]): Callback =
       $.props.flatMap { p =>
@@ -645,34 +599,74 @@ object SessionsView:
     private def undecideRun(root: String, keys: Vector[BlockKey]): Callback =
       decideNow(root, keys.map(_ -> None))
 
-    private def send(root: String, billed: Boolean): Callback =
-      $.props.zip($.state).flatMap { (p, s) =>
-        (s.screen, s.planOf(root)) match
-          case (Some(screen), Some(plan)) =>
-            val keys     = keysByRoot(screen, s.draft).getOrElse(root, Vector.empty)
-            val title    = threadsOf(screen).title(root)
-            val entries  = plan.entries.toVector.map(e =>
-              s"${Words.dayLabel(e.day)}  ${e.logTime}  ${ZohoEntries.notes(e.notes)}" +
-                (if e.lessMinutes > 0 then s"\n(${Words.lessMinutes(e.lessMinutes.toLong)})" else "")
-            ).mkString("\n\n")
-            val sentMs   = plan.entries.toVector.map(_.billedMinutes).sum * 60_000
-            val question =
-              if billed then
-                s"Send ${hoursMinutes(sentMs)} for \"$title\" to ${targetText(plan)} as ${counted(toZoho(plan), "Zoho entry")}?\n\n$entries\n\nThe ${keys.length} ticked stretches count as billed from then on."
-              else s"Mark the ${keys.length} ticked stretches of \"$title\" (${Durations.short(plan.totalMs.toLong)}) as settled without billing?"
-            if !dom.window.confirm(question) then Callback.empty
-            else
-              $.modState(_.copy(saving = Saving.Running(None))) >>
-                Callback.future(
-                  rpc(p.call, BillingRpc.Submit(root, subthreads = true, DraftPick.Keys(keys.toSet), billed, confirmedOf(plan)))
-                    .map(r =>
-                      $.modState(st => st.copy(saving = Saving.Idle, draft = st.draft -- keys, sent = recordOf(r))) >>
-                        reloadCurrent
-                    )
-                    .recover { case e => $.modState(_.copy(saving = Saving.Idle, error = Some(errorMessage(e)))) }
-                )
-          case _                          => Callback.empty
-      }
+    /** The ticked stretches by billing root, as the entries dialog and a settle take them. */
+    private def ticked(screen: SessionScreenJs, s: State): Vector[EntriesDialog.Part] =
+      val th = threadsOf(screen)
+      keysByRoot(screen, s.draft).toVector.sortBy(_._1).map((root, keys) => EntriesDialog.Part(root, th.title(root), keys))
+
+    /** Shows submissions just made without waiting for the session to be read again: their stretches take the state the
+      * ledger now gives them, and are no longer ticked or time to bill.
+      */
+    private def show(made: Vector[SubmissionRecord], outcome: String): Callback =
+      $.modState { st =>
+        def of(l: LedgerStretchJs) = made.find(r =>
+          st.draft(l.key) && r.spans.exists(sp => sp.threadId == l.threadId && sp.start <= l.start && sp.end >= l.end)
+        )
+        val screen = st.screen.map { sc =>
+          val covered = sc.stretches.toVector.filter(of(_).nonEmpty)
+          val done    = covered.map(_.durationMs).sum
+          js.Object.assign(
+            js.Object(),
+            sc,
+            js.Dynamic.literal(
+              "stretches" -> sc.stretches.map(l =>
+                of(l).fold(l) { r =>
+                  val state = if r.sentTo.isDefined then StretchState.Sent(r.id) else StretchState.Settled(r.id)
+                  js.Object.assign(js.Object(), l, js.Dynamic.literal("state" -> WireJs.toJs(state.encode)))
+                    .asInstanceOf[LedgerStretchJs]
+                }
+              ),
+              "sessions"  -> sc.sessions.zipWithIndex.map((ss, i) =>
+                if i != sc.current then ss
+                else
+                  js.Object.assign(js.Object(), ss, js.Dynamic.literal("unbilledMs" -> math.max(0, ss.unbilledMs - done)))
+                    .asInstanceOf[SessionRefJs]
+              )
+            )
+          ).asInstanceOf[SessionScreenJs] -> covered.map(_.key)
+        }
+        st.copy(
+          screen = screen.map(_._1),
+          draft = st.draft -- screen.fold(Vector.empty)(_._2),
+          outcome = Some(outcome)
+        )
+      } >> saveDraft
+
+    private def sent(made: Vector[SubmissionRecord]): Callback =
+      val entries = made.flatMap(_.entries).filter(_.timeEntryId.isDefined)
+      show(
+        made,
+        s"Sent ${counted(entries.length, "Zoho entry")}, ${hoursMinutes(entries.map(_.minutes).sum * 60_000.0)}. The Submissions tab can undo ${if made.length == 1 then "it" else "each"}."
+      ).when_(made.nonEmpty)
+
+    /** Marks the ticked stretches settled without billing, one billing root after another. */
+    private def settle(parts: Vector[EntriesDialog.Part]): Callback =
+      val count = parts.map(_.keys.length).sum
+      def from(p: Props, left: Vector[EntriesDialog.Part], made: Vector[SubmissionRecord]): Callback =
+        def done = $.modState(_.copy(saving = Saving.Idle)) >>
+          show(made, s"Settled ${counted(made.map(_.spans.length).sum, "stretch")} without billing.").when_(made.nonEmpty)
+        left match
+          case part +: rest =>
+            val pick = DraftPick.Keys(part.keys.toSet)
+            Callback.future(
+              rpc(p.call, BillingRpc.Draft(part.root, subthreads = true, pick))
+                .flatMap(plan => rpc(p.call, BillingRpc.Submit(part.root, subthreads = true, pick, billed = false, confirmedOf(plan))))
+                .map(r => from(p, rest, made ++ recordOf(r)))
+                .recover { case e => done >> $.modState(_.copy(error = Some(errorMessage(e)))) }
+            )
+          case _            => done
+      if !dom.window.confirm(s"Mark the $count ticked stretches as settled without billing?") then Callback.empty
+      else $.props.flatMap(p => $.modState(_.copy(saving = Saving.Running(None), error = None)) >> from(p, parts, Vector.empty))
 
     private def stateClass(st: StretchState, ticked: Boolean): String =
       val base = st match
@@ -1397,206 +1391,50 @@ object SessionsView:
         )
       }
 
-    /** Where a plan's entries go in Zoho, in words. */
-    private def targetText(plan: PlanJs): String =
-      if plan.target == null then "no Zoho project yet"
-      else
-        val t = plan.target.asInstanceOf[Target]
-        s"${t.customerName}: ${t.projectName} / ${t.taskName}"
-
-    /** Saves the notes of the root's entry on `day` (none goes back to the generated notes), then prices again. */
-    private def setNotes(root: String, day: String, text: Option[String]): Callback =
-      CivilDate.parseOption(day).fold($.modState(_.copy(error = Some(s"not a day: $day")))) { date =>
-        $.props.flatMap(p =>
-          Callback.future(
-            rpc(p.call, BillingRpc.SetNotes(root, date, text.filter(_.trim.nonEmpty)))
-              .map(_ => $.modState(st => st.copy(notes = st.notes - (root -> day))) >> price)
-              .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
-          )
-        )
-      }
-
-    /** How many Zoho entries the plan would create: one for each day it bills minutes on. */
-    private def toZoho(plan: PlanJs): Int = plan.entries.count(_.billedMinutes > 0)
-
-    /** Every day the plan bills, as it would be sent: date, time, and notes, which can be edited. */
-    private def entriesPreview(root: String, plan: PlanJs, s: State): VdomNode =
-      <.div(
-        ^.className := "space-y-1 text-xs",
-        <.div(
-          ^.className := "text-muted-foreground",
-          s"Send to Zoho creates ${counted(toZoho(plan), "entry")} in ${targetText(plan)}:"
-        ),
-        plan.entries.toVector.map { e =>
-          val shown = s.notes.getOrElse(root -> e.day, e.notes)
-          val sent  = ZohoEntries.notes(shown)
-          <.div(
-            ^.key       := e.day,
-            ^.className := "space-y-1 rounded border border-border px-2 py-1",
-            <.div(
-              ^.className := "flex flex-wrap gap-2",
-              <.span(^.className := "font-medium", Words.dayLabel(e.day)),
-              <.span(^.className := "font-medium tabular-nums", e.logTime),
-              <.span(^.className := "text-muted-foreground", s"(${Durations.short(e.exactMs.toLong)} recorded)"),
-              <.span(^.className := "text-muted-foreground", Words.lessMinutes(e.lessMinutes.toLong)).when(e.lessMinutes > 0),
-              <.span(
-                ^.className := "text-muted-foreground",
-                if e.notesEdited then "notes edited by you"
-                else if e.notesFromModel then "notes written by the model"
-                else "notes are the stretches' lines joined"
-              ),
-              <.span(^.className := "text-amber-600", s"notes cut to ${sent.length} characters").when(sent != shown)
-            ),
-            <.textarea(
-              ^.className := "w-full rounded-md border border-input bg-background px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              ^.rows      := 3,
-              ^.disabled  := s.busy,
-              ^.value     := shown,
-              ^.onChange ==> ((ev: ReactEventFromInput) =>
-                val v = ev.target.value
-                $.modState(st => st.copy(notes = st.notes.updated(root -> e.day, v)))
-              )
-            ),
-            <.div(
-              ^.className := "flex gap-2",
-              <.button(
-                ^.`type`    := "button",
-                ^.className := buttonClass,
-                ^.disabled  := (s.busy || shown == e.notes),
-                ^.onClick --> setNotes(root, e.day, Some(shown)),
-                "Save notes"
-              ),
-              <.button(
-                ^.`type`    := "button",
-                ^.className := buttonClass,
-                ^.disabled  := s.busy,
-                ^.onClick --> setNotes(root, e.day, None),
-                "Use the generated notes"
-              ).when(e.notesEdited)
-            )
-          )
-        }.toVdomArray
+    /** What is ticked and what can be done with it, in one line that is always there and stays in view, so ticking moves
+      * nothing.
+      */
+    private def tickedLine(s: State, screen: SessionScreenJs, th: Threads): VdomNode =
+      val runs     = sharedRuns(s.shared.getOrElse(Vector.empty))
+      val tickable = screen.stretches.toVector.filter(l =>
+        th.bills(l.threadId) && stateOf(l).draftable &&
+          undecidedIn(runs, Window(l.threadId, l.day, l.start.toLong, l.end.toLong)).isEmpty
       )
-
-    /** What the last send or settle made, as the server recorded it. */
-    private def sentCard(s: State, tz: String): VdomNode =
-      s.sent.fold(EmptyVdom: VdomNode) { r =>
-        <.div(
-          ^.className := "space-y-1 rounded-md border border-green-500/50 bg-green-500/10 px-3 py-2 text-xs",
-          <.div(
-            ^.className := "flex flex-wrap items-center gap-2",
-            <.span(
-              ^.className := "font-medium",
-              r.sentTo match
-                case Some(target) =>
-                  s"Sent to Zoho ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\" to ${Words.target(target)}"
-                case None         =>
-                  s"Settled without billing ${stamp(r.createdAt.toDouble, tz)}: \"${r.rootTitle}\", ${counted(r.spans.length, "stretch")}, ${Durations.short(r.spans.map(sp => sp.end - sp.start).sum)}"
-            ),
-            <.button(
-              ^.`type`    := "button",
-              ^.className := "ml-auto rounded px-1 text-muted-foreground hover:bg-muted",
-              ^.onClick --> $.modState(_.copy(sent = None)),
-              "✕"
-            )
-          ),
-          r.entries.map(e =>
-            <.div(
-              ^.key       := e.day,
-              ^.className := "rounded border border-border bg-background px-2 py-1",
-              <.div(
-                ^.className := "flex flex-wrap gap-2",
-                <.span(^.className := "font-medium", Words.dayLabel(e.day)),
-                <.span(^.className := "font-medium tabular-nums", ZohoEntries.logTime(e.minutes)),
-                <.span(
-                  ^.className := "text-muted-foreground",
-                  e.timeEntryId.fold("no Zoho entry: earlier sends that day already bill it")(id => s"Zoho entry $id")
-                )
-              ),
-              <.div(^.className := "whitespace-pre-wrap", e.notes)
-            )
-          ).toVdomArray
-        )
-      }
-
-    private def sendPanel(s: State, screen: SessionScreenJs, th: Threads): VdomNode =
-      val byRoot = keysByRoot(screen, s.draft)
-      if byRoot.isEmpty then
-        <.div(^.className := "text-xs text-muted-foreground", "Nothing is ticked. Click a stretch to tick it.")
-      else
-        <.div(
-          ^.className := "space-y-2",
-          byRoot.toVector.sortBy(_._1).map { (root, keys) =>
-            val plan     = s.planOf(root)
-            val blockers = plan.fold(Vector.empty[String])(_.blockers.toVector)
-            val missing  = screen.stretches.toVector.count(l => keys.contains(l.key) && !l.fromModel)
-            <.div(
-              ^.key       := root,
-              ^.className := cardClass,
-              <.div(
-                ^.className := "flex flex-wrap items-center gap-2",
-                <.span(^.className := "font-medium", th.title(root)),
-                <.span(
-                  ^.className := "text-xs text-muted-foreground",
-                  s.plans.get(root) match
-                    case Some(Pricing.Priced(pl)) =>
-                      s"${keys.length} stretches · ${Durations.short(pl.totalMs.toLong)} → " +
-                        pl.entries.map(e => s"${Words.dayLabel(e.day)} ${e.logTime}").mkString(", ")
-                    case Some(Pricing.Failed(why)) => s"could not be priced: $why"
-                    case Some(Pricing.Pending) | None => "pricing…"
-                )
-              ),
-              plan.filter(_.entries.length > 0).map(entriesPreview(root, _, s)),
-              plan.filter(_.handEntered.length > 0).map(pl =>
-                <.div(
-                  ^.className := "space-y-0.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs",
-                  <.div(
-                    ^.className := "font-medium",
-                    s"Already in Zoho on these dates, not from bb (${pl.handEntered.length}): check against the ticked stretches for double billing"
-                  ),
-                  pl.handEntered.toVector.map(h =>
-                    <.div(
-                      ^.key := h.timeEntryId,
-                      s"${h.date}: ${hoursMinutes(h.minutes * 60_000)} ${h.taskName} by ${h.userName}: ${h.notes} (${h.billedStatus})"
-                    )
-                  ).toVdomArray
-                )
-              ),
-              blockers.map(b => <.div(^.key := b, ^.className := "text-xs text-destructive", b)).toVdomArray,
-              <.div(
-                ^.className := "flex gap-2",
-                <.button(
-                  ^.`type`    := "button",
-                  ^.className := primaryButtonClass,
-                  // While lines are being written the notes may still change, and a send refuses notes that changed
-                  // after they were confirmed.
-                  ^.title     := (if s.writing.contains(root) then "Waiting for the lines being written" else ""),
-                  ^.disabled  := (s.busy || s.unsettled || plan.isEmpty || blockers.nonEmpty || s.writing.contains(root)),
-                  ^.onClick --> send(root, billed = true),
-                  "Send to Zoho"
-                ),
-                <.button(
-                  ^.`type`    := "button",
-                  ^.className := buttonClass,
-                  ^.title     := (if s.writing.contains(root) then "Waiting for the lines being written" else ""),
-                  ^.disabled  := (s.busy || s.unsettled || plan.isEmpty || s.writing.contains(root)),
-                  ^.onClick --> send(root, billed = false),
-                  "Settle without billing"
-                ),
-                <.button(
-                  ^.`type`    := "button",
-                  ^.className := buttonClass,
-                  ^.title     := "Asks a model to write a one-line summary of each ticked stretch that has none, and the notes for each day's entry.",
-                  ^.disabled  := (s.busy || s.writing.contains(root)),
-                  ^.onClick --> writeSummaries(root),
-                  s.writing.get(root).fold(s"Write summaries ($missing without one)")(since =>
-                    s"Writing summaries… ${elapsed(s.now - since)}"
-                  )
-                ).when(missing > 0 || s.writing.contains(root))
-              )
-            )
-          }.toVdomArray
-        )
+      val chosen   = screen.stretches.toVector.filter(l => s.draft(l.key))
+      val parts    = ticked(screen, s)
+      val idle     = s.busy || s.decisionSaves > 0 || parts.isEmpty
+      <.div(
+        // The shadow covers what scrolls by in the page's padding above it.
+        ^.className := "sticky top-0 z-50 flex h-9 items-center gap-2 overflow-hidden whitespace-nowrap border-b border-border bg-background text-xs shadow-[0_-1.5rem_0_0_var(--background)]",
+        <.progress(^.className := "h-1.5 w-24", VdomAttr("max") := math.max(1, tickable.length), ^.value := chosen.length.toString),
+        <.span(
+          ^.className := "tabular-nums",
+          s"${chosen.length} of ${counted(tickable.length, "stretch")} ticked" +
+            (if chosen.isEmpty then "" else s", ${Durations.short(chosen.map(_.durationMs).sum.toLong)} recorded")
+        ),
+        <.button(
+          ^.`type`    := "button",
+          ^.className := "rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50",
+          ^.disabled  := idle,
+          ^.onClick --> $.modState(_.copy(preparing = Some(parts), error = None)),
+          "Bill in Zoho…"
+        ),
+        <.button(
+          ^.`type`    := "button",
+          ^.className := buttonClass,
+          ^.disabled  := idle,
+          ^.onClick --> settle(parts),
+          "Settle without billing"
+        ),
+        <.button(
+          ^.`type`    := "button",
+          ^.className := buttonClass,
+          ^.disabled  := parts.isEmpty,
+          ^.onClick --> $.modState(_.copy(draft = Set.empty), saveDraft),
+          "Untick all"
+        ),
+        s.outcome.map(<.span(^.className := "truncate text-green-700 dark:text-green-400", _))
+      )
 
     def render(p: Props, s: State): VdomElement =
       val busy = busyNow(s)
@@ -1635,47 +1473,19 @@ object SessionsView:
               ^.className := "space-y-3",
               navigation(s, screen, tz, go),
               legend,
-              {
-                val waiting = unsummarized(screen)
-                val count   = waiting.values.map(_.size).sum
-                val since   = waiting.keys.flatMap(s.writing.get).minOption
-                <.button(
-                  ^.`type`    := "button",
-                  ^.className := buttonClass,
-                  ^.title     := "Asks a model to write a one-line summary of each unbilled stretch in this session that has none, ticked or not.",
-                  ^.disabled  := (s.busy || since.nonEmpty),
-                  ^.onClick --> summarizeSession,
-                  since.fold(s"Write summaries for this session ($count without one)")(t => s"Writing summaries… ${elapsed(s.now - t)}")
-                ).when(count > 0)
-              },
               s.hover.map(keys => detailCard(s, tz, screen, th, keys)),
               decisionPanel(p, s, tz, screen, th),
-              // Above the timeline, so nothing of it covers what opens from here.
-              <.div(
-                ^.className := "relative z-50 space-y-1",
-                {
-                  val runs     = sharedRuns(s.shared.getOrElse(Vector.empty))
-                  val tickable = screen.stretches.toVector.filter(l =>
-                    th.bills(l.threadId) && stateOf(l).draftable &&
-                      undecidedIn(runs, Window(l.threadId, l.day, l.start.toLong, l.end.toLong)).isEmpty
-                  )
-                  val ticked   = tickable.count(l => s.draft(l.key))
-                  <.div(
-                    ^.className := "flex items-center gap-2 text-xs text-muted-foreground",
-                    <.progress(^.className := "h-1.5 w-32", VdomAttr("max") := tickable.length, ^.value := ticked.toString),
-                    s"$ticked of ${tickable.length} tickable stretches ticked"
-                  ).when(tickable.nonEmpty)
-                },
-                unmarkedLine(screen, th),
-                sharedLine(s),
-                sentCard(s, tz),
-                sendPanel(s, screen, th)
+              s.preparing.map(parts =>
+                EntriesDialog.Component(EntriesDialog.Props(p.call, parts, tz, sent, $.modState(_.copy(preparing = None))))
               ),
-              // The timeline is often wider than the window. It scrolls in its own box, no taller than the page shows, so
+              unmarkedLine(screen, th),
+              sharedLine(s),
+              tickedLine(s, screen, th),
+              // The timeline is often wider than the window. It scrolls in its own box, no taller than the page shows below the line of what is ticked, so
               // the rest of the page stays put and the box's sticky header and thread names stay in view as it scrolls.
               // No padding on top: the header sticks below the padding, and what scrolls by would show through it.
               <.div(
-                ^.className := "isolate max-h-[100cqh] overflow-auto rounded-md border border-border px-2 pb-2",
+                ^.className := "isolate max-h-[calc(100cqh-2.25rem)] overflow-auto rounded-md border border-border px-2 pb-2",
                 timeline(p, s, tz, screen, th)
               )
             )
@@ -1684,7 +1494,7 @@ object SessionsView:
 
   val Component = ScalaComponent
     .builder[Props]("SessionsView")
-    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, Map.empty, shared = None, saving = Saving.Idle, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None, sent = None, notes = Map.empty))
+    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, shared = None, saving = Saving.Idle, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .componentDidMount(x => x.backend.read(Read.At(x.props.at)) >> x.backend.startClock)
