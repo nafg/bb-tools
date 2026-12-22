@@ -319,13 +319,19 @@ def plugin(bb: BbApi): Unit =
       js.Promise.resolve[Unit](())
   )
 
-  Rpc.register(bb, store, days => currentModel().flatMap(writer.dayNotes(_, days)), writeLines, (threadIds, from, to) =>
-    for
-      sessions <- recorder.sessionsFrom(from)
-      infos    <- reader.threads().map(_.filter(t => threadIds.contains(t.id)))
-      _        <- readAll(infos)
-      report   <- writeSummaries(infos, sessions, to)
-    yield report
+  Rpc.register(
+    bb,
+    store,
+    days => currentModel().flatMap(writer.dayNotes(_, days)),
+    days => currentModel().flatMap(writer.dayEntries(_, days)),
+    writeLines,
+    (threadIds, from, to) =>
+      for
+        sessions <- recorder.sessionsFrom(from)
+        infos    <- reader.threads().map(_.filter(t => threadIds.contains(t.id)))
+        _        <- readAll(infos)
+        report   <- writeSummaries(infos, sessions, to)
+      yield report
   )
 
   bb.cli.register(

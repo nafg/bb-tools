@@ -33,6 +33,21 @@ class PromptsTest extends munit.FunSuite:
     assertEquals(StretchKey.parse(window.key).map(_.text), Right(window.key))
     assert(StretchKey.parse("thr_1|2000|1000").isLeft)
 
+  test("a day's entries are read with the stretches each covers"):
+    val answer = "===DAY 2026-10-19===\n===ENTRY 1, 3===\nFixed\nprinting.\n===ENTRY 2===\nAdded search."
+    assertEquals(
+      Prompts.parseDayEntries(answer, Vector("2026-10-19" -> 3)),
+      Right(Map("2026-10-19" -> Vector(Vector(1, 3) -> "Fixed printing.", Vector(2) -> "Added search.")))
+    )
+
+  test("entries that leave out or repeat a stretch, or whose notes are empty or too long, are refused, not cut"):
+    def day(entries: String) = Prompts.parseDayEntries(s"===DAY 2026-10-19===\n$entries", Vector("2026-10-19" -> 2))
+    assert(day("===ENTRY 1===\nFixed printing.").isLeft)
+    assert(day("===ENTRY 1, 2===\nFixed printing.\n===ENTRY 2===\nAdded search.").isLeft)
+    assert(day("===ENTRY 1, 2===\n").isLeft)
+    assert(day(s"===ENTRY 1, 2===\n${"x" * 501}").isLeft)
+    assert(Prompts.parseDayEntries("===ENTRY 1===\nFixed.", Vector("2026-10-19" -> 1)).isLeft)
+
   test("day notes are read by day, whatever order they come in"):
     val answer = "===DAY 2026-10-20===\nFixed\nprinting.\n===DAY 2026-10-19===\nAdded search."
     assertEquals(

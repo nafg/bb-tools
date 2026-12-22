@@ -19,6 +19,8 @@ object Rpc:
 
   /** @param dayNotes
     *   the notes of each day's time entry, from the lines of that day's stretches
+    * @param dayEntries
+    *   each day's stretches grouped into time entries with their notes, from the lines of that day's stretches
     * @param writeLines
     *   writes the missing and stale lines of the stretches
     * @param writeSummaries
@@ -28,6 +30,7 @@ object Rpc:
     bb: BbApi,
     store: Store,
     dayNotes: Vector[(String, Vector[String])] => Future[Map[String, String]],
+    dayEntries: Vector[(String, Vector[String])] => Future[Map[String, Vector[(Vector[Int], String)]]],
     writeLines: Vector[StretchKey] => Future[WriteReport],
     writeSummaries: (Vector[String], Long, Long) => Future[WriteReport]
   )(using ExecutionContext): Unit =
@@ -45,6 +48,21 @@ object Rpc:
       dayNotes(days).map(written =>
         js.Dynamic.literal(
           "notes" -> written.toVector.map((day, text) => js.Dynamic.literal("day" -> day, "notes" -> text)).toJSArray
+        )
+      )
+
+    def entries(input: js.Dynamic): Future[js.Any] =
+      val days = input.days.asInstanceOf[js.Array[js.Dynamic]].toVector.map(d => str(d.day) -> strings(d.lines, "lines"))
+      dayEntries(days).map(written =>
+        js.Dynamic.literal(
+          "days" -> written.toVector.map((day, es) =>
+            js.Dynamic.literal(
+              "day"     -> day,
+              "entries" -> es.map((stretches, notes) =>
+                js.Dynamic.literal("stretches" -> stretches.map(_.toDouble).toJSArray, "notes" -> notes)
+              ).toJSArray
+            )
+          ).toJSArray
         )
       )
 
@@ -92,6 +110,7 @@ object Rpc:
       js.Dynamic.literal(
         ThreadSummariesRpc.StretchLines -> method,
         ThreadSummariesRpc.DayNotes     -> method,
+        ThreadSummariesRpc.DayEntries   -> method,
         ThreadSummariesRpc.Summaries    -> method,
         ThreadSummariesRpc.Ensure       -> method,
         ThreadSummariesRpc.AwaitRun     -> method
@@ -99,6 +118,7 @@ object Rpc:
       js.Dynamic.literal(
         ThreadSummariesRpc.StretchLines -> js.Any.fromFunction1(stretchLines),
         ThreadSummariesRpc.DayNotes     -> js.Any.fromFunction1((input: js.Dynamic) => notes(input).toJSPromise),
+        ThreadSummariesRpc.DayEntries   -> js.Any.fromFunction1((input: js.Dynamic) => entries(input).toJSPromise),
         ThreadSummariesRpc.Summaries    -> js.Any.fromFunction1(summaries),
         ThreadSummariesRpc.Ensure       -> js.Any.fromFunction1(ensure),
         ThreadSummariesRpc.AwaitRun     -> js.Any.fromFunction1((input: js.Dynamic) => awaitRun(input).toJSPromise)
