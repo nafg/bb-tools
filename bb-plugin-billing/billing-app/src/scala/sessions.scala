@@ -33,18 +33,10 @@ object SessionsView:
     draft: Set[String],
     shared: Option[Vector[(String, Vector[SharedBlock])]],
     saving: Saving,
-    /** The keys of the mark the pointer is over, whose full detail shows in the card at the corner. */
-    hover: Option[Vector[String]],
-    /** Where the hover card goes, in window pixels: inside the Sessions panel, on the side away from the pointer. */
-    hoverAt: HoverAt,
-    /** The billing roots whose summaries are being written, each with when this page first saw it being written. */
-    writing: Map[String, Double],
+    /** The billing roots whose summaries are being written. */
+    writing: Set[String],
     /** How many summary runs have ended since summaries last started being written, while others still run. */
     written: Int,
-    /** When each `Busy` activity under way began, by its id. */
-    since: Map[String, Double],
-    /** The time the busy indicator's clocks read, advanced every second while anything is under way. */
-    now: Double,
     /** The thread whose bill-to picker is open under its box's name. */
     picking: Option[String],
     /** The bb projects, with the Zoho projects each bills to, read the first time a picker opens. */
@@ -55,8 +47,8 @@ object SessionsView:
       * is folded when it has nothing left to review.
       */
     folding: Map[String, Boolean],
-    /** The shared stretches whose decision panel is open, by their keys, and where it was asked for. */
-    deciding: Option[Deciding],
+    /** The shared stretches whose decision panel is open, by their keys. */
+    deciding: Option[Vector[String]],
     /** The ticked stretches whose Zoho entries are being prepared and confirmed, while that dialog is open. */
     preparing: Option[Vector[EntriesDialog.Part]] = None,
     /** What the last send or settle made here did, in a line. */
@@ -105,9 +97,6 @@ object SessionsView:
         case Running(Some(_: Read.At)) if read == Read.Again => this
         case Running(_)                                        => Running(Some(read))
 
-  /** A decision panel asked for at a point of the window, for the shared stretches with these keys. */
-  final case class Deciding(keys: Vector[String], x: Double, y: Double)
-
   /** Back-to-back shared stretches of the same threads, decided alike, in the ledger of `root`: one strip on the
     * timeline, decided with one click.
     */
@@ -150,9 +139,6 @@ object SessionsView:
       case Some(ms) if ms <= 0            => Share.NoneOfIt
       case Some(ms) if ms >= b.durationMs => Share.All
       case Some(_)                        => Share.Part
-
-  /** The hover card's horizontal place: its left edge and its width. */
-  final case class HoverAt(left: Double, width: Double)
 
   /** `done` of `of` things, `unit` naming one of them. */
   final case class Count(done: Int, of: Int, unit: String)
@@ -267,11 +253,6 @@ object SessionsView:
       Option.when(nobodys >= 1000)(s"${Durations.toTheSecond(nobodys)} to nobody")
     Option.when(parts.nonEmpty)(parts.mkString(", "))
 
-  /** A running time as `42s`, or `3:07` from a minute on. */
-  private def elapsed(ms: Double): String =
-    val secs = math.max(0, (ms / 1000).toInt)
-    if secs < 60 then s"${secs}s" else f"${secs / 60}:${secs % 60}%02d"
-
   /** `n` of a noun given in the singular: `1 thread`, `3 stretches`. */
   private def counted(n: Int, noun: String): String =
     if n == 1 then s"$n $noun"
@@ -337,7 +318,7 @@ object SessionsView:
         val sameSession = before.screen.flatMap(sessionRoots).map(_._2.start) == sessionRoots(r).map(_._2.start)
         $.modState(
           st =>
-            val writing = r.summarizing.toVector.map(root => root -> st.writing.getOrElse(root, js.Date.now())).toMap
+            val writing = r.summarizing.toSet
             st.copy(
               screen = Some(r),
               shared = if sameSession then st.shared else None,
@@ -432,7 +413,7 @@ object SessionsView:
       */
     private def summarize(root: String, keys: Vector[String]): Callback =
       $.props.flatMap { p =>
-        $.modState(st => st.copy(writing = st.writing + (root -> st.writing.getOrElse(root, js.Date.now())), error = None)) >>
+        $.modState(st => st.copy(writing = st.writing + root, error = None)) >>
           Callback.future(
             rpc(p.call, BillingRpc.Summarize(root, subthreads = true, DraftPick.Keys(keys.toSet)))
               .map(_ => Callback.empty)
@@ -469,18 +450,11 @@ object SessionsView:
           )
       }
 
-    private def setHover(keys: Option[Vector[String]]): Callback =
-      $.modState(s => if s.hover == keys then s else s.copy(hover = keys))
+    private val hoverCard = Ref.toScalaComponent(HoverCard.Component)
 
-    /** The card is fixed to the window but placed inside this panel, which may share the window with others. */
     private def startHover(keys: Vector[String], e: ReactMouseEvent): Callback =
-      val panel = Option(e.currentTarget.asInstanceOf[dom.Element].closest("[data-sessions-panel]"))
-        .map(_.getBoundingClientRect())
-      val (from, to) = panel.fold((0.0, dom.window.innerWidth.toDouble))(r => (r.left, r.right))
-      val width      = math.min(480.0, to - from - 32)
-      val at         =
-        if e.clientX > (from + to) / 2 then HoverAt(from + 16, width) else HoverAt(to - 16 - width, width)
-      $.modState(s => if s.hover.contains(keys) && s.hoverAt == at then s else s.copy(hover = Some(keys), hoverAt = at))
+      val panel = e.currentTarget.asInstanceOf[dom.Element].closest("[data-sessions-panel]").getBoundingClientRect()
+      hoverCard.foreachCB(_.backend.show(keys, e.clientX, panel))
 
     /** Ticks or unticks. */
     private def tick(keys: Vector[String]): Callback =
@@ -534,29 +508,6 @@ object SessionsView:
           Busy("writing", "Writing summaries", Some(Count(s.written, s.written + s.writing.size, "thread")))
         )
       ).flatten
-
-    /** Keeps `since` to the activities under way: one that has just begun begins now; one that has ended is dropped. */
-    def trackBusy: Callback =
-      $.state.flatMap { s =>
-        val ids = busyNow(s).map(_.id).toSet
-        if ids == s.since.keySet then Callback.empty
-        else
-          val now = js.Date.now()
-          $.modState(st => st.copy(since = ids.map(id => id -> st.since.getOrElse(id, now)).toMap, now = now))
-      }
-
-    private var clockTimer: Option[Int] = None
-
-    /** Advances `now` every second, re-drawing the running times, while anything is under way. */
-    def startClock: Callback =
-      Callback {
-        clockTimer = Some(dom.window.setInterval(
-          () => $.state.flatMap(s => $.modState(_.copy(now = js.Date.now())).when_(s.since.nonEmpty)).runNow(),
-          1000
-        ))
-      }
-
-    def stopClock: Callback = Callback(clockTimer.foreach(dom.window.clearInterval))
 
     /** Keeps the ticks of the open session where the next reload will find them. */
     private def saveDraft: Callback =
@@ -928,7 +879,7 @@ object SessionsView:
       <.div(
         ^.key       := keys.head,
         ^.onMouseEnter ==> ((e: ReactMouseEvent) => startHover(keys, e)),
-        ^.onMouseLeave --> setHover(None),
+        ^.onMouseLeave --> hoverCard.foreachCB(_.backend.hide),
         ^.className := s"absolute overflow-hidden rounded border px-1 text-[10px] leading-tight $cls " +
           (if canTick || waiting || unmarked then "cursor-pointer " else "") + (if keys.exists(s.leaving) then "animate-pulse opacity-60" else ""),
         ^.style     := {
@@ -944,7 +895,7 @@ object SessionsView:
         ^.onClick ==> ((e: ReactMouseEvent) =>
           if s.busy then Callback.empty
           else if waiting then
-            $.modState(_.copy(deciding = Some(Deciding(toDecide.head.keys, e.clientX, e.clientY))))
+            $.modState(_.copy(deciding = Some(toDecide.head.keys)))
           else if canTick then tick(keys)
           else if unmarked then $.state.flatMap(st => if st.picking.contains(threadId) then Callback.empty else togglePicker(threadId))
           else Callback.empty
@@ -959,7 +910,7 @@ object SessionsView:
               ^.title     := s"Part of this time was shared with other threads and is still to decide (${counted(toDecide.length, "shared stretch")}). Click to decide.",
               ^.className := "shrink-0 rounded bg-amber-500 px-1 text-[9px] font-semibold leading-[13px] text-white hover:bg-amber-600",
               ^.onClick ==> ((e: ReactMouseEvent) =>
-                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(Deciding(run.keys, e.clientX, e.clientY))))
+                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(run.keys)))
               ),
               if toDecide.length == 1 then "shared: decide" else s"${toDecide.length} shared: decide"
             )
@@ -1220,7 +1171,7 @@ object SessionsView:
                 (if run.blocks.length > 1 then s" (${run.blocks.length} stretches)" else "") + s" · $status",
               ^.className := "absolute z-20 cursor-pointer rounded-sm hover:ring-2 hover:ring-primary " +
                 (if share == Share.Undecided then "border border-amber-500 " else "") +
-                (if s.deciding.exists(_.keys == run.keys) then "ring-2 ring-primary" else ""),
+                (if s.deciding.contains(run.keys) then "ring-2 ring-primary" else ""),
               ^.style     := {
                 val st = sharedStyle(share)
                 st.updateDynamic("left")(cols.left(box.column) + cols.width(box.column) - StripPx - 1)
@@ -1230,7 +1181,7 @@ object SessionsView:
                 st
               },
               ^.onClick ==> ((e: ReactMouseEvent) =>
-                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(Deciding(run.keys, e.clientX, e.clientY))))
+                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(run.keys)))
               )
             ): VdomNode
           }
@@ -1275,11 +1226,10 @@ object SessionsView:
         )
       )
 
-    /** What is ticked, priced per billing root, with what stops a send, and the buttons to send or settle. */
-    /** Everything the old per-day card said about a stretch, for the mark under the pointer. */
-    private def detailCard(s: State, tz: String, screen: SessionScreenJs, th: Threads, keys: Vector[String]): VdomNode =
+    /** All there is to say of the stretches with these keys, for the mark under the pointer. */
+    private def detailCard(s: State, tz: String, screen: SessionScreenJs, th: Threads, keys: Vector[String]): Option[TagMod] =
       val lines = screen.stretches.toVector.filter(l => keys.contains(l.key)).sortBy(_.start)
-      lines.headOption.fold(EmptyVdom: VdomNode) { first =>
+      lines.headOption.map { first =>
         val last     = lines.last
         val total    = lines.map(_.durationMs).sum
         val messages = lines.flatMap(_.messages.toVector)
@@ -1303,10 +1253,7 @@ object SessionsView:
               case StretchState.Unbilled            => "Unbilled"
         val summary   = lines.map(_.summary).filter(_.nonEmpty).mkString(" ")
         val shown     = messages.take(12)
-        <.div(
-          // Opposite the pointer, so it never hides the stretch being pointed at; above the send panel (z-50).
-          ^.style     := js.Dynamic.literal("left" -> s.hoverAt.left, "width" -> s.hoverAt.width),
-          ^.className := "pointer-events-none fixed bottom-4 z-[70] max-h-[70vh] space-y-1 overflow-hidden rounded-md border border-border bg-card p-3 text-xs shadow-lg",
+        TagMod(
           <.div(^.className := "font-semibold", first.title),
           <.div(
             ^.className := "tabular-nums",
@@ -1335,9 +1282,6 @@ object SessionsView:
         )
       }
 
-    /** How many shared stretches of the session are still to decide, and the one click that gives each with a single
-      * client thread to it. The stretches themselves are the striped strips on the timeline.
-      */
     /** Scrolls the thread's box into view and opens its bill-to picker. */
     private def jumpTo(id: String): Callback =
       Callback(
@@ -1371,6 +1315,9 @@ object SessionsView:
           ).toVdomArray
         )
 
+    /** How many shared stretches of the session are still to decide, and the one click that gives each with a single
+      * client thread to it. The stretches themselves are the striped strips on the timeline.
+      */
     private def sharedLine(s: State): VdomNode =
       val runs  = sharedRuns(s.shared.getOrElse(Vector.empty)).filter(_.toDecide)
       val sole  = runs.flatMap(_.blocks).count(b => b.toDecide && b.billable.size == 1)
@@ -1398,7 +1345,7 @@ object SessionsView:
     private def decisionPanel(p: Props, s: State, tz: String, screen: SessionScreenJs, th: Threads): VdomNode =
       val runs  = sharedRuns(s.shared.getOrElse(Vector.empty))
       val areas = OverlapArea.group(runs)(_.start, _.end)
-      s.deciding.flatMap(d => areas.find(_.exists(_.keys.exists(d.keys.contains)))).fold(EmptyVdom: VdomNode) { area =>
+      s.deciding.flatMap(d => areas.find(_.exists(_.keys.exists(d.contains)))).fold(EmptyVdom: VdomNode) { area =>
         val byId = area.map(r => r.keys.mkString(" ") -> r).toMap
         def pieces(run: SharedRun) = run.blocks.map(b => b.key -> b.durationMs)
         def decisionOf(run: SharedRun): Option[Allocation] =
@@ -1419,7 +1366,7 @@ object SessionsView:
         // The next area below with something to decide, else the first one above.
         val (above, below) = areas.filterNot(_ eq area).filter(_.exists(_.toDecide)).partition(_.head.start < area.head.start)
         val nextArea       = (below ++ above).headOption.map(a =>
-          $.modState(st => st.copy(deciding = st.deciding.map(_.copy(keys = a.find(_.toDecide).fold(Vector.empty)(_.keys)))))
+          $.modState(_.copy(deciding = a.find(_.toDecide).map(_.keys)))
         )
         val threads = area.flatMap(_.threadIds).distinct.toSet
         // What was said in the area's threads, the user's messages and the agent's replies, once each.
@@ -1452,13 +1399,13 @@ object SessionsView:
                   next => run.blocks.forall(_.allows(next))
                 )
               ),
-              openAt = area.find(_.keys.exists(s.deciding.toVector.flatMap(_.keys).contains)).fold("")(_.keys.mkString(" ")),
+              openAt = area.find(_.keys.exists(s.deciding.toVector.flatten.contains)).fold("")(_.keys.mkString(" ")),
               progress = OverlapAreaView.Progress(due.length - left.length, due.length, left.map(_.durationMs).sum),
               nextArea = nextArea,
               title = th.title,
               signals = signalsOf(screen),
               said = said,
-            present = screen.stretches.toVector.filter(l => threads(l.threadId)).map(l => (l.threadId, l.start.toLong, l.end.toLong)),
+              present = screen.stretches.toVector.filter(l => threads(l.threadId)).map(l => (l.threadId, l.start.toLong, l.end.toLong)),
               timeZone = tz,
               busy = s.busy,
               // A refused decision says why in the panel, where it was made.
@@ -1538,7 +1485,7 @@ object SessionsView:
                 <.span(b.words + "…"),
                 count.map(c => <.progress(^.className := "h-1.5 w-16", VdomAttr("max") := c.of, ^.value := c.done.toString)),
                 count.map(c => <.span(^.className := "tabular-nums text-muted-foreground", s"${c.done} of ${counted(c.of, c.unit)}")),
-                <.span(^.className := "tabular-nums text-muted-foreground", elapsed(s.now - s.since.getOrElse(b.id, s.now)))
+                <.span(^.className := "tabular-nums text-muted-foreground", RunningTime.Component())
               )
             }.toVdomArray
           ).when(busy.nonEmpty)
@@ -1554,7 +1501,7 @@ object SessionsView:
               ^.className := "space-y-3",
               navigation(s, screen, tz, go),
               legend,
-              s.hover.map(keys => detailCard(s, tz, screen, th, keys)),
+              HoverCard.Component.withRef(hoverCard)(HoverCard.Props(detailCard(s, tz, screen, th, _))),
               decisionPanel(p, s, tz, screen, th),
               s.preparing.map(parts =>
                 EntriesDialog.Component(EntriesDialog.Props(
@@ -1582,16 +1529,14 @@ object SessionsView:
 
   val Component = ScalaComponent
     .builder[Props]("SessionsView")
-    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, shared = None, saving = Saving.Idle, hover = None, hoverAt = HoverAt(0, 480), writing = Map.empty, written = 0, since = Map.empty, now = js.Date.now(), picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None))
+    .initialState(State(None, reading = Reading.Idle, error = None, Set.empty, shared = None, saving = Saving.Idle, writing = Set.empty, written = 0, picking = None, projects = None, leaving = Set.empty, folding = Map.empty, deciding = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(x => x.backend.read(Read.At(x.props.at)) >> x.backend.startClock)
+    .componentDidMount(x => x.backend.read(Read.At(x.props.at)))
     .componentDidUpdate(x =>
-      x.backend.trackBusy >>
-        x.backend.read(Read.At(x.currentProps.at)).when_(x.prevProps.at != x.currentProps.at) >>
+      x.backend.read(Read.At(x.currentProps.at)).when_(x.prevProps.at != x.currentProps.at) >>
         (arrived(x.prevProps.event, x.currentProps.event) match
           case Some(event) => x.backend.onEvent(event)
           case None        => Callback.empty)
     )
-    .componentWillUnmount(_.backend.stopClock)
     .build

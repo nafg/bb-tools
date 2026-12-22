@@ -252,58 +252,49 @@ def errorMessage(e: Throwable): String =
 
 def nullable[A](value: A | Null): Option[A] = Option(value.asInstanceOf[A])
 
+/** Instants in words, in a given zone. A zone's formatter is made once and kept: making one is slow, and a screen
+  * shows hundreds of times.
+  */
+private final class TimeWords(locale: String, fields: (String, js.Any)*):
+  private val byZone = scala.collection.mutable.Map.empty[String, js.Dynamic]
+
+  def apply(ms: Double, timeZone: String): String =
+    byZone.getOrElseUpdate(
+      timeZone,
+      js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
+        locale,
+        js.Dictionary(fields :+ ("timeZone" -> (timeZone: js.Any))*)
+      )
+    ).format(new js.Date(ms)).asInstanceOf[String]
+
+private val clockWords        = TimeWords("en-US", "hourCycle" -> "h12", "hour" -> "numeric", "minute" -> "2-digit")
+private val clockSecondsWords =
+  TimeWords("en-US", "hourCycle" -> "h12", "hour" -> "numeric", "minute" -> "2-digit", "second" -> "2-digit")
+private val shortDayWords     = TimeWords("en-US", "month" -> "short", "day" -> "numeric")
+private val localDayWords     = TimeWords("en-CA", "year" -> "numeric", "month" -> "2-digit", "day" -> "2-digit")
+private val stampWords        = TimeWords(
+  "en-US",
+  "hourCycle" -> "h12",
+  "month"     -> "short",
+  "day"       -> "numeric",
+  "hour"      -> "numeric",
+  "minute"    -> "2-digit"
+)
+
 /** `2:05 PM` of an instant in the given zone. */
-def clock(ms: Double, timeZone: String): String =
-  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
-    "en-US",
-    js.Dynamic.literal("timeZone" -> timeZone, "hourCycle" -> "h12", "hour" -> "numeric", "minute" -> "2-digit")
-  )
-  format.format(new js.Date(ms)).asInstanceOf[String]
+def clock(ms: Double, timeZone: String): String = clockWords(ms, timeZone)
 
 /** `2:05:32 PM` of an instant in the given zone. */
-def clockSeconds(ms: Double, timeZone: String): String =
-  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
-    "en-US",
-    js.Dynamic.literal(
-      "timeZone"  -> timeZone,
-      "hourCycle" -> "h12",
-      "hour"      -> "numeric",
-      "minute"    -> "2-digit",
-      "second"    -> "2-digit"
-    )
-  )
-  format.format(new js.Date(ms)).asInstanceOf[String]
+def clockSeconds(ms: Double, timeZone: String): String = clockSecondsWords(ms, timeZone)
 
 /** `Oct 18` of an instant in the given zone. */
-def shortDay(ms: Double, timeZone: String): String =
-  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
-    "en-US",
-    js.Dynamic.literal("timeZone" -> timeZone, "month" -> "short", "day" -> "numeric")
-  )
-  format.format(new js.Date(ms)).asInstanceOf[String]
+def shortDay(ms: Double, timeZone: String): String = shortDayWords(ms, timeZone)
 
 /** `2026-10-18`: the local calendar day of an instant in the given zone. */
-def localDay(ms: Double, timeZone: String): String =
-  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
-    "en-CA",
-    js.Dynamic.literal("timeZone" -> timeZone, "year" -> "numeric", "month" -> "2-digit", "day" -> "2-digit")
-  )
-  format.format(new js.Date(ms)).asInstanceOf[String]
+def localDay(ms: Double, timeZone: String): String = localDayWords(ms, timeZone)
 
 /** `Oct 18, 2:05 PM` of an instant in the given zone. */
-def stamp(ms: Double, timeZone: String): String =
-  val format = js.Dynamic.newInstance(js.Dynamic.global.Intl.DateTimeFormat)(
-    "en-US",
-    js.Dynamic.literal(
-      "timeZone"  -> timeZone,
-      "hourCycle" -> "h12",
-      "month"     -> "short",
-      "day"       -> "numeric",
-      "hour"      -> "numeric",
-      "minute"    -> "2-digit"
-    )
-  )
-  format.format(new js.Date(ms)).asInstanceOf[String]
+def stamp(ms: Double, timeZone: String): String = stampWords(ms, timeZone)
 
 def hoursMinutes(ms: Double): String = billingcore.Durations.hoursMinutes(ms.toLong)
 

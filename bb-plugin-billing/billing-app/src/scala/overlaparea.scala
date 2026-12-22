@@ -72,14 +72,10 @@ object OverlapAreaView:
     openThread: String => Callback,
     close: Callback)
 
-  /** `pointing` is the thread's part of a stretch under the pointer, by stretch id and thread: the whole part shows
-    * as what a click gives.
-    */
   final case class State(
     splitting: Option[String],
     minutes: Map[String, String],
-    error: Option[String],
-    pointing: Option[(String, String)] = None)
+    error: Option[String])
 
   // Each thread's column has narrow tracks, one per kind of span in a fixed place, where a bar runs from the span's
   // start to its end, so spans at the same time run side by side; and beside them a lane where what was said is pinned
@@ -87,7 +83,8 @@ object OverlapAreaView:
   private val NotInIt   = "repeating-linear-gradient(45deg, rgb(161 161 170 / 0.25) 0 4px, transparent 4px 8px)"
   private val Undecided = "rgb(244 63 94 / 0.10)"
   private val Edge      = "rgb(82 82 91)"
-  private val Has       = "rgb(22 163 74 / 0.12)"
+  /** The classes that fill a part that has its stretch. */
+  private val Has       = "bg-green-600/12"
   private val Grace     = "rgb(113 113 122)"
   private val link      = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
 
@@ -117,6 +114,9 @@ object OverlapAreaView:
   /** The least height of a band, so its decision and choices fit beside it, and of a row with something said in it. */
   private val BandMinPx = 58.0
   private val SaidMinPx = 46.0
+
+  /** The line at the top of a thread's part of a stretch that says who has it, or under the pointer what a click does. */
+  private val LabelPx = 15
 
   /** The track's bar, as a background layer. */
   private def bar(t: Track): String =
@@ -185,7 +185,7 @@ object OverlapAreaView:
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
         <.span(^.className := "font-medium text-foreground", "Stretches"),
         <.span("run between the dark lines; click a thread's part of one to give it that stretch, again to take it back;"),
-        item(<.span(^.className := "inline-block h-3 w-5 rounded-sm border", ^.style := js.Dynamic.literal("background" -> Has)), "has the stretch"),
+        item(<.span(^.className := s"inline-block h-3 w-5 rounded-sm border $Has"), "has the stretch"),
         item(<.span(^.className := "inline-block h-3 w-5 rounded-sm border", ^.style := js.Dynamic.literal("backgroundImage" -> NotInIt)), "not part of the stretch")
       )
     )
@@ -315,7 +315,8 @@ object OverlapAreaView:
       val heights   =
         val base = rows.map((a, b) => OverlapArea.heightPx(b - a)).toArray
         rows.zipWithIndex.foreach { case ((a, b), i) =>
-          if said.exists(m => m.at >= a && m.at < b) then base(i) = math.max(base(i), SaidMinPx)
+          if said.exists(m => m.at >= a && m.at < b) then
+            base(i) = math.max(base(i), SaidMinPx + (if p.shared.exists(_.start == a) then LabelPx else 0))
         }
         p.shared.foreach { sh =>
           val in = rows.indices.filter(i => sh.start <= rows(i)._1 && rows(i)._2 <= sh.end)
@@ -327,6 +328,11 @@ object OverlapAreaView:
       def sharedAt(from: Long, to: Long): Option[Shared] = p.shared.find(sh => sh.start <= from && to <= sh.end)
       // A dark line where a stretch begins or ends, across the whole row.
       def edgeAt(from: Long): Boolean = p.shared.exists(sh => sh.start == from || sh.end == from)
+
+      // The grid rows a stretch spans.
+      def rowsOf(sh: Shared): String =
+        val span = rows.count(r => sh.start <= r._1 && r._2 <= sh.end)
+        s"${rows.indexWhere(_._1 == sh.start) + 2} / span ${math.max(span, 1)}"
 
       def cell(t: String, column: Int, row: Int, from: Long, to: Long): VdomNode =
         val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
@@ -340,52 +346,20 @@ object OverlapAreaView:
         val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band      = sharedAt(from, to)
         val member    = band.exists(_.threadIds.contains(t))
-        // What a click on the thread's part of the stretch makes the decision: give the stretch to it, or take it back.
-        val next      = band.map(sh => if sh.decision.contains(Allocation.WholeTo(t)) then None else Some(Allocation.WholeTo(t)))
-        val clickable = member && !p.busy && band.zip(next).exists((sh, n) => sh.allows(n))
-        val pointed   = clickable && band.exists(sh => s.pointing.contains(sh.id -> t))
-        val has       = member && band.flatMap(_.decision).exists {
-          case Allocation.WholeTo(x)   => x == t
-          case Allocation.Portions(ms) => ms.get(t).exists(_ > 0)
-          case Allocation.Nobody       => false
-        }
         val layers    = bars ++ Option.when(band.nonEmpty && !member)(NotInIt)
         <.div(
           ^.key       := s"$t-$row",
+          // What lies over a thread's part of a stretch leaves the pointer to the part.
           ^.className := "relative overflow-hidden border-l border-border py-0.5 pr-1 text-[10px] leading-tight" +
-            (if clickable then " cursor-pointer" else ""),
+            (if member then " pointer-events-none" else ""),
           ^.style     := js.Dynamic.literal(
             "gridRow"         -> (row + 2),
             "gridColumn"      -> (column + 3),
             "paddingLeft"     -> s"${TracksPx + 6}px",
-            "backgroundColor" -> (if pointed then "rgb(37 99 235 / 0.08)" else if has then Has else "transparent"),
             "backgroundImage" -> (if layers.isEmpty then "none" else layers.mkString(", ")),
             "borderTop"       -> (if edgeAt(from) then s"1px solid $Edge" else "")
           ),
-          band.filter(_ => clickable).map(sh =>
-            TagMod(
-              ^.onMouseEnter --> $.modState(_.copy(pointing = Some(sh.id -> t))),
-              ^.onMouseLeave --> $.modState(st => if st.pointing.contains(sh.id -> t) then st.copy(pointing = None) else st),
-              ^.onClick --> (if sh.decision.contains(Allocation.WholeTo(t)) then p.undo(sh.id)
-                             else p.decide(sh.id, Allocation.WholeTo(t)))
-            )
-          ).whenDefined,
-          // Who has the stretch, once, at the top of that thread's part of it.
-          band.filter(sh => has && !pointed && sh.start == from).map(sh =>
-            <.div(
-              ^.className := "mb-0.5 inline-block rounded bg-green-700 px-1 font-medium text-white",
-              sh.decision match
-                case Some(Allocation.Portions(ms)) => s"✓ has ${Durations.short(ms.getOrElse(t, 0L))} of it"
-                case _                             => "✓ has this stretch"
-            )
-          ),
-          // What a click does, once, at the top of the thread's part of the stretch under the pointer.
-          band.filter(sh => pointed && sh.start == from).map(sh =>
-            <.div(
-              ^.className := "mb-0.5 inline-block rounded bg-blue-600 px-1 font-medium text-white",
-              if sh.decision.contains(Allocation.WholeTo(t)) then s"Take it back from ${p.title(t)}" else s"Give to ${p.title(t)}"
-            )
-          ),
+          <.div(^.style := js.Dynamic.literal("height" -> LabelPx)).when(member && band.exists(_.start == from)),
           grace.map(track =>
             <.div(
               ^.className := "pointer-events-none absolute top-0 bottom-0",
@@ -412,6 +386,33 @@ object OverlapAreaView:
               m.text
             )
           ).toVdomArray
+        )
+
+      // A thread's part of a stretch, under the rows it spans: a click gives the stretch to the thread, or takes it back.
+      def part(sh: Shared, t: String): VdomNode =
+        val whole     = sh.decision.contains(Allocation.WholeTo(t))
+        val clickable = !p.busy && sh.allows(if whole then None else Some(Allocation.WholeTo(t)))
+        val has       = sh.decision.flatMap {
+          case Allocation.WholeTo(x)   => Option.when(x == t)("✓ has this stretch")
+          case Allocation.Portions(ms) => ms.get(t).filter(_ > 0).map(v => s"✓ has ${Durations.short(v)} of it")
+          case Allocation.Nobody       => None
+        }
+        val label     = "rounded px-1 text-[10px] font-medium leading-tight text-white"
+        <.div(
+          ^.key       := s"part-${sh.id}-$t",
+          ^.className := "group/part overflow-hidden py-0.5 " + (if has.nonEmpty then Has else "") +
+            (if clickable then " cursor-pointer hover:bg-blue-600/10" else ""),
+          ^.style     := js.Dynamic.literal(
+            "gridRow"     -> rowsOf(sh),
+            "gridColumn"  -> (lanes.indexOf(t) + 3),
+            "paddingLeft" -> s"${TracksPx + 6}px"
+          ),
+          (^.onClick --> (if whole then p.undo(sh.id) else p.decide(sh.id, Allocation.WholeTo(t)))).when(clickable),
+          has.map(<.div(^.className := s"$label inline-block bg-green-700" + (if clickable then " group-hover/part:hidden" else ""), _)),
+          <.div(
+            ^.className := s"$label hidden bg-blue-600 group-hover/part:inline-block",
+            if whole then s"Take it back from ${p.title(t)}" else s"Give to ${p.title(t)}"
+          ).when(clickable)
         )
 
       <.div(
@@ -485,13 +486,12 @@ object OverlapAreaView:
                 clockSeconds(from.toDouble, p.timeZone)
               )
             }.toVdomArray,
+            p.shared.flatMap(sh => sh.threadIds.map(part(sh, _))).toVdomArray,
             (for
               ((from, to), i) <- rows.zipWithIndex
               (t, j)          <- lanes.zipWithIndex
             yield cell(t, j, i, from, to)).toVdomArray,
             p.shared.map { sh =>
-              val first = rows.indexWhere(_._1 == sh.start)
-              val span  = rows.count(r => sh.start <= r._1 && r._2 <= sh.end)
               <.div(
                 ^.key       := s"end-${sh.id}",
                 VdomAttr("data-to-decide") := sh.toDecide.toString,
@@ -499,7 +499,7 @@ object OverlapAreaView:
                 ^.className := "border-l border-border",
                 ^.style     := js.Dynamic.literal(
                   "gridColumn"      -> 1,
-                  "gridRow"         -> s"${first + 2} / span ${math.max(span, 1)}",
+                  "gridRow"         -> rowsOf(sh),
                   "backgroundColor" -> (if sh.toDecide then Undecided else "transparent"),
                   "borderLeft"      -> (if sh.toDecide then "3px solid rgb(225 29 72)" else ""),
                   "borderTop"       -> s"1px solid $Edge",

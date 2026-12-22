@@ -37,29 +37,18 @@ object EntriesDialog:
     /** They went out. */
     case Sent(plans: Vector[PlanJs])
 
-  /** `began` is when it opened, `now` the time its clock reads while entries are being prepared. */
   final case class State(
     stages: Map[String, Stage],
     sending: Boolean,
-    failure: Option[String],
-    began: Double,
-    now: Double)
+    failure: Option[String])
 
   final class Backend($ : BackendScope[Props, State]):
-    private var ticker: Option[js.timers.SetIntervalHandle]  = None
     private val onKey: js.Function1[dom.KeyboardEvent, Unit] = e => if e.key == "Escape" then close.runNow()
 
     def start: Callback =
-      Callback {
-        dom.window.addEventListener("keydown", onKey)
-        ticker = Some(js.timers.setInterval(1000)($.modState(_.copy(now = js.Date.now())).runNow()))
-      } >> $.props.flatMap(p => Callback.traverse(p.parts)(prepare))
+      Callback(dom.window.addEventListener("keydown", onKey)) >> $.props.flatMap(p => Callback.traverse(p.parts)(prepare))
 
-    def stop: Callback =
-      Callback {
-        dom.window.removeEventListener("keydown", onKey)
-        ticker.foreach(js.timers.clearInterval)
-      }
+    def stop: Callback = Callback(dom.window.removeEventListener("keydown", onKey))
 
     /** Closes it, unless entries are on their way to Zoho. */
     private def close: Callback = $.state.flatMap(s => $.props.flatMap(_.close).unless_(s.sending))
@@ -69,7 +58,7 @@ object EntriesDialog:
 
     private def prepare(part: Part): Callback =
       $.props.flatMap(p =>
-        $.modState(s => s.copy(stages = s.stages.updated(part.root, Stage.Preparing), failure = None, began = js.Date.now())) >>
+        $.modState(s => s.copy(stages = s.stages.updated(part.root, Stage.Preparing), failure = None)) >>
           Callback.future(
             rpc(p.call, BillingRpc.PrepareEntries(part.root, subthreads = true, DraftPick.Keys(part.keys.toSet)))
               .map(r => stage(part.root, Stage.Ready(r.plans.toVector, r.plans.toVector.map(_.entries(0).notes))))
@@ -214,8 +203,8 @@ object EntriesDialog:
           case Stage.Preparing           =>
             <.div(
               ^.className := "text-muted-foreground",
-              s"Grouping ${part.keys.length} ${if part.keys.length == 1 then "stretch" else "stretches"} into entries… " +
-                s"${math.max(0, ((s.now - s.began) / 1000).toInt)}s"
+              s"Grouping ${part.keys.length} ${if part.keys.length == 1 then "stretch" else "stretches"} into entries… ",
+              RunningTime.Component()
             )
           case Stage.Failed(why)         =>
             <.div(
@@ -287,7 +276,7 @@ object EntriesDialog:
 
   val Component = ScalaComponent
     .builder[Props]("EntriesDialog")
-    .initialStateCallback(CallbackTo(js.Date.now()).map(now => State(Map.empty, sending = false, failure = None, now, now)))
+    .initialState(State(Map.empty, sending = false, failure = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .componentDidMount(_.backend.start)
