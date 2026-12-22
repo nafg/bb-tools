@@ -6,7 +6,7 @@
     "bbPluginSdk": "^0.6.157"
   },
   "scripts": {
-    "build": "bleep --directory .. link billing && cp ../.bleep/projects/billing/builds/normal/link-output/debug/js/main.js server.js && bleep --directory .. link billing-app && cp ../.bleep/projects/billing-app/builds/normal/link-output/debug/js/main.js app-core.cjs",
+    "build": "bleep --directory .. link billing && cp ../.bleep/projects/billing/builds/normal/link-output/debug/js/main.js server.js && bleep --directory .. link --release billing-app && cp ../.bleep/projects/billing-app/builds/normal/link-output/release/js/main.js app-core.cjs",
     "test": "bleep --directory .. test billing-core-test",
     "reload": "npm run build && bb plugin build . && bb plugin reload billing"
   },
