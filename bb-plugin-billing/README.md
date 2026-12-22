@@ -148,7 +148,10 @@ session is in the page's address, so a reload keeps it.
   was on screen, when you spoke, wrote or listened, and each thread's signals
   on either side that bridged its gap across a stretch. Each shared stretch is
   a band across it; a click in a thread's column inside a band gives the
-  stretch to that thread, and the band's edge offers nobody or a split.
+  stretch to that thread, and the band's edge offers nobody or a split. What
+  you said and typed stands out over what only suggests where you were. A bar
+  shows how many of the session's stretches are decided, and once an area has
+  none left, a button goes on to the next that has.
   Decisions are keyed by the stretch itself. "Give each to its only client thread" decides every
   stretch that has exactly one.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the

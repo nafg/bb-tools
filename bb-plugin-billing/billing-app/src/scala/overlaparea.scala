@@ -42,8 +42,18 @@ object OverlapAreaView:
   /** A message in one of the area's threads: the user's, or the agent's reply. */
   final case class Said(threadId: String, at: Long, byUser: Boolean, text: String)
 
+  /** How far the deciding of a session's shared stretches is: how many are decided, of how many, and how long those
+    * left last together.
+    */
+  final case class Progress(decided: Int, of: Int, leftMs: Long):
+    def left: Int = of - decided
+
   final case class Props(
     shared: Vector[Shared],
+    /** Of the whole session, this area included. */
+    progress: Progress,
+    /** Opens the session's next area with a stretch to decide, if another has one. */
+    nextArea: Option[Callback],
     title: String => String,
     /** Every signal of the session; the ones around the area are picked here. */
     signals: Vector[Signal],
@@ -79,18 +89,24 @@ object OverlapAreaView:
   private val Grace     = "rgb(113 113 122)"
   private val link      = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
 
-  /** Each kind of span, in its track's place left to right: its colour and its name. */
-  private val Tracks = Vector(
-    SignalKind.Speech   -> ("rgb(14 165 233)", "You spoke"),
-    SignalKind.Playback -> ("rgb(139 92 246)", "Reply read aloud"),
-    SignalKind.View     -> ("rgb(245 158 11)", "Active"),
-    SignalKind.Turn     -> ("rgb(161 161 170)", "Agent at work")
-  )
+  /** The track of one kind of span: `left` and `width` are its place in a column, in pixels. */
+  private final case class Track(kind: SignalKind, colour: String, name: String, left: Int, width: Int)
 
-  /** A track's width, and the room between tracks. */
-  private val TrackPx = 6
-  private val GapPx   = 2
-  private val TracksPx = Tracks.length * (TrackPx + GapPx)
+  /** The tracks, left to right. Speaking is the surest sign of whose time it was, so its track is the widest; the
+    * agent's work says the least of what the user did, so its track is thin and pale.
+    */
+  private val Tracks: Vector[Track] =
+    Vector(
+      (SignalKind.Speech, "rgb(2 132 199)", "You spoke", 14),
+      (SignalKind.Playback, "rgb(139 92 246)", "Reply read aloud", 6),
+      (SignalKind.View, "rgb(245 158 11)", "Active", 5),
+      (SignalKind.Turn, "rgb(161 161 170 / 0.6)", "Agent at work", 3)
+    ).foldLeft(Vector.empty[Track]) { case (before, (kind, colour, name, width)) =>
+      before :+ Track(kind, colour, name, before.lastOption.fold(0)(t => t.left + t.width) + 2, width)
+    }
+
+  /** The width of all the tracks. */
+  private val TracksPx = Tracks.last.left + Tracks.last.width + 2
 
   /** The colour of what each speaker said. */
   private val You   = "rgb(5 150 105)"
@@ -100,25 +116,53 @@ object OverlapAreaView:
   private val BandMinPx = 58.0
   private val SaidMinPx = 46.0
 
-  /** The bar of the track in place `i`, as a background layer. */
-  private def bar(i: Int, colour: String): String =
-    val from = i * (TrackPx + GapPx) + GapPx
-    s"linear-gradient(to right, transparent ${from}px, $colour ${from}px, $colour ${from + TrackPx}px, transparent ${from + TrackPx}px)"
+  /** The track's bar, as a background layer. */
+  private def bar(t: Track): String =
+    val to = t.left + t.width
+    s"linear-gradient(to right, transparent ${t.left}px, ${t.colour} ${t.left}px, ${t.colour} ${to}px, transparent ${to}px)"
+
+  /** The card of something said: filled when the user said it, plain when the agent did. */
+  private def saidStyle(byUser: Boolean): js.Object =
+    js.Dynamic.literal(
+      "borderLeft"      -> s"3px solid ${if byUser then You else Agent}",
+      "backgroundColor" -> (if byUser then "rgb(5 150 105 / 0.22)" else "var(--card)")
+    )
+
+  /** How far the session's deciding is, as a bar and in words, with how much of what is left is in this area. */
+  private def progressLine(p: Progress, here: Int): VdomNode =
+    if p.left == 0 then
+      <.span(
+        ^.className := "rounded bg-green-100 px-1.5 py-0.5 font-semibold text-green-800",
+        s"✓ All ${p.of} shared stretches of this session are decided"
+      )
+    else
+      <.span(
+        ^.className := "flex items-center gap-2",
+        <.span(
+          ^.className := "inline-block h-2 w-40 overflow-hidden rounded-full bg-muted",
+          <.span(^.className := "block h-full bg-green-600", ^.style := js.Dynamic.literal("width" -> s"${100.0 * p.decided / p.of}%"))
+        ),
+        <.span(^.className := "font-semibold tabular-nums", s"${p.decided} of ${p.of} decided"),
+        <.span(
+          ^.className := "tabular-nums text-muted-foreground",
+          s"in this session; ${p.left} left, ${Durations.short(p.leftMs)}" + (if here == 0 then ", none of them here" else s", $here of them here")
+        )
+      )
 
   /** What each look means, at the top. */
   private def key: VdomNode =
     def item(swatch: VdomNode, words: String) =
       <.span(^.key := words, ^.className := "flex items-center gap-1", swatch, words)
-    def said(colour: String, words: String) =
-      item(<.span(^.className := "inline-block h-3 w-5 rounded-sm border bg-card", ^.style := js.Dynamic.literal("borderLeft" -> s"3px solid $colour")), words)
+    def said(byUser: Boolean, words: String) =
+      item(<.span(^.className := "inline-block h-3 w-5 rounded-sm border", ^.style := saidStyle(byUser)), words)
     <.div(
       ^.className := "space-y-1 text-[11px] text-muted-foreground",
       <.div(
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
         <.span(^.className := "font-medium text-foreground", "Tracks"),
         <.span("a bar runs from start to end, each kind in its own track:"),
-        Tracks.map((_, look) =>
-          item(<.span(^.className := "inline-block h-3 w-1.5 rounded-sm", ^.style := js.Dynamic.literal("background" -> look._1)), look._2)
+        Tracks.map(t =>
+          item(<.span(^.className := "inline-block h-3", ^.style := js.Dynamic.literal("background" -> t.colour, "width" -> s"${t.width}px")), t.name)
         ).toVdomArray,
         item(
           <.span(
@@ -132,8 +176,8 @@ object OverlapAreaView:
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
         <.span(^.className := "font-medium text-foreground", "What was said"),
         <.span("pinned to its moment:"),
-        said(You, "you"),
-        said(Agent, "the agent")
+        said(true, "you"),
+        said(false, "the agent")
       ),
       <.div(
         ^.className := "flex flex-wrap items-center gap-x-3 gap-y-1",
@@ -274,13 +318,13 @@ object OverlapAreaView:
 
       def cell(t: String, column: Int, row: Int, from: Long, to: Long): VdomNode =
         val covering  = evidence.filter(g => g.threadId == t && g.end > g.start && g.start < to && g.end > from)
-        val bars      = Tracks.zipWithIndex.collect { case ((k, (colour, _)), i) if covering.exists(_.kind == k) => bar(i, colour) }
+        val bars      = Tracks.filter(k => covering.exists(_.kind == k.kind)).map(bar)
         // Present with no activity: counted only because the grace period joins two of its activities. The bar of the
         // activity before the gap carries on through it, dotted, in that activity's track.
         val grace     = Option.when(bars.isEmpty && p.present.exists((th, a, b) => th == t && a < to && b > from)) {
           val ofThread = evidence.filter(g => g.threadId == t && g.end > g.start)
           ofThread.filter(_.end <= from).maxByOption(_.end).orElse(ofThread.filter(_.start >= to).minByOption(_.start))
-        }.flatten.flatMap(g => Tracks.zipWithIndex.find(_._1._1 == g.kind)).map { case ((_, (colour, _)), i) => (i, colour) }
+        }.flatten.flatMap(g => Tracks.find(_.kind == g.kind))
         val messages  = said.filter(m => m.threadId == t && m.at >= from && m.at < to)
         val band      = sharedAt(from, to)
         val member    = band.exists(_.threadIds.contains(t))
@@ -330,22 +374,23 @@ object OverlapAreaView:
               if sh.decision.contains(Allocation.WholeTo(t)) then s"Take it back from ${p.title(t)}" else s"Give to ${p.title(t)}"
             )
           ),
-          grace.map((i, colour) =>
+          grace.map(track =>
             <.div(
               ^.className := "pointer-events-none absolute top-0 bottom-0",
               // The same width and place as the bar it carries on, broken into dashes.
               ^.style     := js.Dynamic.literal(
-                "left"            -> s"${i * (TrackPx + GapPx) + GapPx}px",
-                "width"           -> s"${TrackPx}px",
-                "backgroundImage" -> s"repeating-linear-gradient(to bottom, $colour 0 4px, transparent 4px 8px)"
+                "left"            -> s"${track.left}px",
+                "width"           -> s"${track.width}px",
+                "backgroundImage" -> s"repeating-linear-gradient(to bottom, ${track.colour} 0 4px, transparent 4px 8px)"
               )
             )
           ),
           messages.map(m =>
             <.div(
               ^.key       := s"${m.at}",
-              ^.className := "relative mb-0.5 line-clamp-3 break-words rounded-sm border border-border bg-card px-1",
-              ^.style     := js.Dynamic.literal("borderLeft" -> s"3px solid ${if m.byUser then You else Agent}"),
+              ^.className := "relative mb-0.5 line-clamp-3 break-words rounded-sm border border-border px-1" +
+                (if m.byUser then " font-medium" else " text-muted-foreground"),
+              ^.style     := saidStyle(m.byUser),
               // The tick from the tracks to the card marks the moment.
               <.span(
                 ^.className := "absolute top-1 h-px",
@@ -369,17 +414,16 @@ object OverlapAreaView:
               ^.className := "text-sm font-medium",
               s"Shared time ${clockSeconds(start.toDouble, p.timeZone)}–${clockSeconds(end.toDouble, p.timeZone)}"
             ),
-            <.span(
-              ^.className := (if toDecide > 0 then "rounded bg-rose-100 px-1.5 py-0.5 font-semibold text-rose-800"
-                              else "rounded bg-green-100 px-1.5 py-0.5 text-green-800"),
-              if toDecide > 0 then s"$toDecide of ${p.shared.length} to decide" else "all decided"
-            ),
+            progressLine(p.progress, toDecide),
             <.button(
               ^.`type`    := "button",
               ^.className := buttonClass,
               ^.onClick ==> nextToDecide,
               "Next to decide ↓"
             ).when(toDecide > 0),
+            p.nextArea.filter(_ => toDecide == 0).map(next =>
+              <.button(^.`type` := "button", ^.className := primaryButtonClass, ^.onClick --> next, "Next shared time →")
+            ).whenDefined,
             <.button(
               ^.`type`    := "button",
               ^.className := buttonClass + " ml-auto",

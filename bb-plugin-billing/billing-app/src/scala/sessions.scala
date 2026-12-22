@@ -1344,6 +1344,13 @@ object SessionsView:
         def undo(id: String): Callback =
           byId.get(id).fold(Callback.empty)(run => undecideRun(run.root, run.blocks.filter(_.decision.nonEmpty).map(_.key)))
         val close   = $.modState(_.copy(deciding = None))
+        val due     = runs.filter(_.blocks.exists(_.billable.nonEmpty))
+        val left    = due.filter(_.toDecide)
+        // The next area below with something to decide, else the first one above.
+        val (above, below) = areas.filterNot(_ eq area).filter(_.exists(_.toDecide)).partition(_.head.start < area.head.start)
+        val nextArea       = (below ++ above).headOption.map(a =>
+          $.modState(st => st.copy(deciding = st.deciding.map(_.copy(keys = a.find(_.toDecide).fold(Vector.empty)(_.keys)))))
+        )
         val threads = area.flatMap(_.threadIds).distinct.toSet
         // What was said in the area's threads, the user's messages and the agent's replies, once each.
         val said    = screen.stretches.toVector.filter(l => threads(l.threadId)).flatMap(l =>
@@ -1375,6 +1382,8 @@ object SessionsView:
                   next => run.blocks.forall(_.allows(next))
                 )
               ),
+              progress = OverlapAreaView.Progress(due.length - left.length, due.length, left.map(_.durationMs).sum),
+              nextArea = nextArea,
               title = th.title,
               signals = signalsOf(screen),
               said = said,
