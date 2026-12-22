@@ -399,12 +399,11 @@ final class Service(
     resolveWithContext(Seq(threadId)).map(_.resolution.resolved.getOrElse(threadId, Resolved.Unchosen))
 
   /** What the store says about every thread's recording: the submissions' spans and the struck-out stretches, as the
-    * ledger cuts with them, the time decisions gave to other threads, and how many submissions touch each thread.
+    * ledger cuts with them, and how many submissions touch each thread.
     */
   private final case class Covered(
     covering: Vector[CoveredBy],
     struck: Coverage,
-    givenAway: GivenAway,
     submissionsOf: String => Int)
 
   private def ledgerOf(): Covered =
@@ -414,19 +413,26 @@ final class Service(
     Covered(
       subs.flatMap(sub => sub.spans.map(sp => CoveredBy(sub.id, billed = sub.sentTo.isDefined, sp))),
       struck,
-      GivenAway.of(store.decisions()),
       t => counts.getOrElse(t, 0)
     )
+
+  /** The time decisions gave to other threads, on the days of `split`: every thread's recording, deleted ones included,
+    * because a shared stretch is known by all the threads in it.
+    */
+  private def givenAwayIn(split: Seq[DayInterval]): GivenAway = GivenAway.of(Decisions.applying(split, store.decisions()))
+
+  private def givenAwayBetween(from: Long, to: Long, cal: IntlCalendar): Future[GivenAway] =
+    recordedIntervals(from, to).map(_.fold(m => throw new RuntimeException(m), all => givenAwayIn(Intervals.splitByDay(all, cal))))
 
   /** The totals of a thread's own recording as the ledger would cut it, without the conversation (so no stretch is told
     * apart as in Zoho by hand).
     */
-  private def totalsOf(threadId: String, led: Covered, split: Seq[DayInterval]): Totals =
+  private def totalsOf(threadId: String, led: Covered, gone: GivenAway, split: Seq[DayInterval]): Totals =
     Ledger.totals(Ledger.of(
       split.filter(_.threadId == threadId).map(i => Window(i.threadId, i.day, i.start, i.end)),
       led.covering,
       led.struck,
-      led.givenAway,
+      gone,
       Map.empty
     ))
 
@@ -485,7 +491,7 @@ final class Service(
             // The account counts the whole recording, from before the oldest listed thread began.
             val from = threadIds.flatMap(t => ctx.summaries.get(t).map(_.createdAt - 24 * 3600_000L)).filter(_ > 0)
               .minOption.fold(since)(math.min(_, since))
-            intervalsOfLiveThreads(cal.dayStart(from), now).map(_.map { all =>
+            intervalsOfLiveThreads(cal.dayStart(from), now).zip(givenAwayBetween(cal.dayStart(from), now, cal)).map((read, gone) => read.map { all =>
               val split = Intervals.splitByDay(all, cal)
               val led   = ledgerOf()
               Overview(
@@ -497,7 +503,7 @@ final class Service(
                   account(
                     t,
                     ctx,
-                    totalsOf(t, led, split),
+                    totalsOf(t, led, gone, split),
                     led.submissionsOf(t),
                     all.filter(_.threadId == t)
                   )
@@ -561,13 +567,14 @@ final class Service(
           for
             everyone  <- resolveWithContext(allIds)
             led0       = ledgerOf()
+            gone      <- givenAwayBetween(from, now, cal)
             billable   = (t: String) => billsTo(everyone, t).isDefined
             billing    = allIds.filter(billable)
             // What is still to bill leaves out time in Zoho by hand, so it takes the timer traces of every thread that
             // bills (their conversations are read once and kept for a couple of minutes).
             msgs0     <- Future.traverse(billing)(t => conversationOf(t).map(t -> _)).map(_.toMap)
             traces0   <- timerTraces(everyone, cal, all, billing, windows.map(_.day).distinct.sorted, msgs0)
-            unbilledMs = Ledger.of(windows, led0.covering, led0.struck, led0.givenAway, traces0)
+            unbilledMs = Ledger.of(windows, led0.covering, led0.struck, gone, traces0)
                            .filter(l => l.state == StretchState.Unbilled && billable(l.window.threadId))
                            .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.keptMs))
                            .groupMapReduce(_._1)(_._2)(_ + _)
@@ -582,7 +589,7 @@ final class Service(
                                  now, cal, sessions, unbilledMs, None, Vector.empty, Vector.empty, Map.empty, Map.empty, summarizing, Vector.empty
                                )
                              )
-                           case Some(s) => sessionDetail(now, cal, all, split, windows, sessions, unbilledMs, traces0, s)
+                           case Some(s) => sessionDetail(now, cal, all, split, windows, sessions, unbilledMs, gone, traces0, s)
           yield Right(result)
       }
     }
@@ -633,6 +640,7 @@ final class Service(
     windows: Vector[Window],
     sessions: Vector[Session],
     unbilledMs: Map[Long, Long],
+    gone: GivenAway,
     knownTraces: Map[String, Vector[ZohoTrace]],
     s: Session): Future[SessionScreenResult] =
     val inSplit = windows.filter(w => Sessions.containing(sessions, w).contains(s))
@@ -656,7 +664,7 @@ final class Service(
                       WindowMaxMs
                     )
                   )
-      stretches = Ledger.of(inSession, led.covering, led.struck, led.givenAway, traces)
+      stretches = Ledger.of(inSession, led.covering, led.struck, gone, traces)
       described <- summaries.lines(stretches.map(_.window))
     yield
       val titles    = ctx.summaries.map((t, sm) => t -> sm.title)
@@ -677,7 +685,7 @@ final class Service(
         unbilledMs,
         Some(s),
         ctx.summaries.keys.toVector.map(t =>
-          account(t, ctx, totalsOf(t, led, split), led.submissionsOf(t), all.filter(_.threadId == t))
+          account(t, ctx, totalsOf(t, led, gone, split), led.submissionsOf(t), all.filter(_.threadId == t))
         ),
         lines,
         titles,
@@ -808,6 +816,7 @@ final class Service(
                      case Left(error) => Future.successful(Left(error))
                      case Right(raw)  =>
                        val split = Intervals.splitByDay(raw, cal)
+                       val gone  = givenAwayIn(split)
                        Future.traverse(coveredIds)(t => conversationOf(t).map(t -> _)).map(_.toMap).flatMap { messages =>
                          // Long windows are cut at the user's message times, so each line is one stretch of work.
                          val withSplit = split.flatMap { i =>
@@ -841,7 +850,7 @@ final class Service(
                                            cal.nextDayStart
                                          )
                                        ).withDefaultValue(Vector.empty)
-                           stretches = Ledger.of(windows, led.covering, led.struck, led.givenAway, traces)
+                           stretches = Ledger.of(windows, led.covering, led.struck, gone, traces)
                            // Shared stretches that touch anything a draft could hold or a decision gave away, so every
                            // decision on the thread's open time can be seen and changed.
                            open      = stretches.filter(l =>
@@ -884,7 +893,7 @@ final class Service(
                                            ctx,
                                            if coveredIds.contains(t) then
                                              Ledger.totals(stretches.filter(_.window.threadId == t))
-                                           else totalsOf(t, led, split),
+                                           else totalsOf(t, led, gone, split),
                                            led.submissionsOf(t),
                                            raw.filter(_.threadId == t)
                                          )

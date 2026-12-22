@@ -13,3 +13,9 @@ class DurationsTest extends FunSuite:
     assertEquals(Durations.short(59_400), "59s")
     assertEquals(Durations.short(59_600), "1m")
     assertEquals(Durations.short(6 * 60_000 - 1), "6m")
+
+  test("a length that must add up reads to the second below an hour"):
+    assertEquals(
+      Vector(4_625L, 59_600L, 229_000L, 240_000L, 3_600_000L).map(Durations.toTheSecond),
+      Vector("5s", "1m", "3m 49s", "4m", Durations.short(3_600_000L))
+    )

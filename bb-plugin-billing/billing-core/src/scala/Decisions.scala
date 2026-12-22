@@ -127,6 +127,13 @@ object Decisions:
       }.map(b.key -> _)
     }.toMap
 
+  /** The decisions of `stored` that still apply: those of the shared stretches as `recording` (every thread's, whole
+    * days) is cut now. One stored for a stretch that is now cut otherwise decides nothing.
+    */
+  def applying(recording: Seq[DayInterval], stored: Map[BlockKey, Allocation]): Map[BlockKey, Allocation] =
+    val byDay = recording.groupBy(_.day)
+    stored.groupBy(_._1.day).flatMap((day, own) => resolve(Overlaps.blocks(day, byDay.getOrElse(day, Nil)), own))
+
   /** The threads of the shared stretch `key` whose time in it was `sent` to Zoho, in part or whole. */
   def sentFor(key: BlockKey, sent: Coverage): Set[String] =
     key.threadIds.filter(t => sent.uncovered(t, key.start, key.end) != Vector((key.start, key.end)))

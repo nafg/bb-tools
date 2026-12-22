@@ -41,6 +41,12 @@ class SubmissionsTest extends munit.FunSuite:
       assertEquals(w.durationMs - gone.givenMs("a", w.start, w.end), billed, clues(w))
     assertEquals(gone.gotMs("a", at(35), at(50)), Map("scratch" -> 150_000L))
 
+  test("a decision stored for a stretch the recording is no longer cut into gives nothing away"):
+    val now     = BlockKey(Day, at(30), at(40), Set("a", "scratch")) -> Allocation.WholeTo("a")
+    val old     = BlockKey(Day, at(25), at(45), Set("a", "scratch")) -> Allocation.WholeTo("scratch")
+    val another = BlockKey("2026-10-18", at(30), at(40), Set("a", "scratch")) -> Allocation.WholeTo("scratch")
+    assertEquals(Decisions.applying(recording, Map(now, old, another)), Map(now))
+
   test("decision keys do not depend on the draft"):
     val early = Submissions.plan(Seq("a"), Vector(win("a", 0, 50)), recording, Map.empty, billability)
     val late  = Submissions.plan(Seq("a"), Vector(win("a", 35, 50)), recording, Map.empty, billability)

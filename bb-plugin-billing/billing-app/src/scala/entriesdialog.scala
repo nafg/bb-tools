@@ -129,7 +129,7 @@ object EntriesDialog:
     private def entry(p: Props, s: State, part: Part, plan: PlanJs, i: Int, text: String): VdomNode =
       val e        = plan.entries(0)
       val nothing  = e.billedMinutes == 0
-      val recorded = Durations.short(e.exactMs.toLong)
+      val recorded = Durations.toTheSecond(e.exactMs.toLong)
       <.div(
         ^.key       := s"${part.root}-$i",
         ^.className := "space-y-1 rounded border border-border p-2",

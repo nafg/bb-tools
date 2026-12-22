@@ -254,15 +254,15 @@ object SessionsView:
     val (kept, whole) = (Durations.short(keptMs), Durations.short(durationMs))
     if kept == whole then whole else s"$kept of $whole"
 
-  /** Where the time of stretches that their threads did not keep went: `3m 49s went to A, 8s to B`; none when they kept
+  /** Where the time of stretches that their threads did not keep went: `3m 49s to A, 8s to B`; none when they kept
     * it all.
     */
   private def whereItWent(s: State, lines: Vector[LedgerStretchJs], title: String => String): Option[String] =
     val gone    = givenOf(s)
     val to      = lines.flatMap(l => gone.gotMs(l.threadId, l.start.toLong, l.end.toLong)).groupMapReduce(_._1)(_._2)(_ + _)
     val nobodys = lines.map(l => gone.givenMs(l.threadId, l.start.toLong, l.end.toLong)).sum - to.values.sum
-    val parts   = to.toVector.sortBy(-_._2).map((t, ms) => s"${Durations.short(ms)} to ${title(t)}") ++
-      Option.when(nobodys >= 1000)(s"${Durations.short(nobodys)} to nobody")
+    val parts   = to.toVector.sortBy(-_._2).map((t, ms) => s"${Durations.toTheSecond(ms)} to ${title(t)}") ++
+      Option.when(nobodys >= 1000)(s"${Durations.toTheSecond(nobodys)} to nobody")
     Option.when(parts.nonEmpty)(parts.mkString(", "))
 
   /** A running time as `42s`, or `3:07` from a minute on. */
@@ -1286,7 +1286,7 @@ object SessionsView:
           ),
           whereItWent(s, lines, th.title).filter(_ => th.bills(first.threadId) && states.exists(_.draftable)).map { went =>
             val gone = givenOf(s)
-            <.div(^.className := "tabular-nums", s"${Durations.short(lines.map(keptMs(s, gone, _)).sum)} of it is this thread's; you gave $went.")
+            <.div(^.className := "tabular-nums", s"${Durations.toTheSecond(lines.map(keptMs(s, gone, _)).sum)} of it is this thread's; you gave $went.")
           }.whenDefined,
           <.div(^.className := "text-muted-foreground", stateLine),
           <.div(
