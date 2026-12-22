@@ -139,9 +139,9 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
     * the numbers (from 1) of the lines each entry covers, and its notes.
     */
   def dayEntries(model: Model, days: Vector[(String, Vector[String])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
-    model.ask(Prompts.System, Prompts.dayEntries(days)).map { answer =>
+    model.ask(Prompts.EntriesSystem, Prompts.dayEntries(days)).map { answer =>
       store.recordRun("", "entries", model.model, answer.usage)
-      orFail(answer.text, Prompts.parseDayEntries(answer.text, days.map((day, lines) => day -> lines.size)))
+      orFail(answer.text, Prompts.parseDayEntries(answer.text, days))
     }
 
   private def writeSummaries(model: Model, thread: ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =

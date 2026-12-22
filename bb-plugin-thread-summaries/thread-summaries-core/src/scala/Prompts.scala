@@ -190,40 +190,46 @@ object Prompts:
 
   private def entryMarker(stretches: Vector[Int]): String = s"===ENTRY ${stretches.mkString(", ")}==="
 
+  /** What `dayEntries` is asked under: the user waits for its answer. */
+  val EntriesSystem: String =
+    "You prepare a client's invoice. Answer in exactly the format asked for, with nothing before or after it."
+
   /** The prompt for the time entries of each day: the day's stretches, numbered from 1 in order, grouped into one entry
-    * per piece of work, each with its notes.
+    * per piece of work. The lines already are what a client may read, so notes are asked for only where an entry joins
+    * several, which keeps the answer short.
     */
   def dayEntries(days: Vector[(String, Vector[String])]): String =
-    s"""Below are days of work done for a client, each with the invoice line of every stretch of work that day, numbered.
-       |For each day, group the stretches into time entries, one entry per distinct piece of work: stretches that were
-       |the same piece of work go in one entry, different work in separate entries, so the client can see what the
-       |different things done were. Every stretch goes in exactly one entry. Write each entry's notes as the client
-       |will read them: one paragraph of at most 450 characters, in plain past tense, that tells what that work
-       |accomplished. Drop repetition. Say only what the lines say.
+    s"""Below are the invoice lines of the stretches of work done for a client on each day, numbered. Group each day's
+       |stretches into time entries, so the client can see what the different things done were: stretches that were the
+       |same piece of work go in one entry, different work in separate entries. Every stretch goes in exactly one entry.
        |
-       |$InvoiceRules
+       |An entry of one stretch needs no notes: its line is used as it is. For an entry of several stretches write its
+       |notes from their lines: one paragraph of at most 450 characters, in plain past tense, saying what that work
+       |accomplished, without repetition and with nothing the lines do not say.
        |
-       |Answer in exactly this format, every day in turn, each of its entries under it with the numbers of its stretches:
+       |Answer at once, without deliberating, in exactly this format, every day in turn with its entries under it:
        |${dayMarker("<the day>")}
        |${entryMarker(Vector(1, 2))}
        |<the notes of the entry made of stretches 1 and 2>
        |${entryMarker(Vector(3))}
-       |<the notes of the entry made of stretch 3>
        |
        |THE DAYS:
        |${days.map((day, lines) => s"Day $day:\n" + lines.zipWithIndex.map((l, i) => s"  ${i + 1}. $l").mkString("\n")).mkString("\n\n")}""".stripMargin
 
-  /** The answer's entries, by day, each with the numbers of its stretches; `days` are the days with how many stretches
-    * each has. Every stretch of a day must be in exactly one of its entries, and no notes may be empty or longer than
-    * [[EntryNotesMax]]: an answer that breaks that is refused rather than cut.
+  /** The answer's entries, by day, each with the numbers of its stretches and its notes, which for one stretch are its
+    * line; `days` are the days asked about, with their lines. Every stretch of a day must be in exactly one of its
+    * entries, and no notes may be missing or longer than [[EntryNotesMax]]: an answer that breaks that is refused
+    * rather than cut.
     */
-  def parseDayEntries(answer: String, days: Vector[(String, Int)]): Either[String, Map[String, Vector[(Vector[Int], String)]]] =
+  def parseDayEntries(
+    answer: String,
+    days: Vector[(String, Vector[String])]): Either[String, Map[String, Vector[(Vector[Int], String)]]] =
     val starts = days.map((day, _) => day -> answer.indexOf(dayMarker(day)))
+    val Entry  = """===ENTRY ([0-9][0-9, ]*)===""".r
     starts.collectFirst { case (day, -1) => day } match
       case Some(day) => Left(s"the answer lacks entries for $day")
       case None      =>
-        val Entry = """===ENTRY ([0-9][0-9, ]*)===""".r
-        days.foldLeft(Right(Map.empty): Either[String, Map[String, Vector[(Vector[Int], String)]]]) { case (acc, (day, count)) =>
+        days.foldLeft(Right(Map.empty): Either[String, Map[String, Vector[(Vector[Int], String)]]]) { case (acc, (day, lines)) =>
           acc.flatMap { done =>
             val start   = answer.indexOf(dayMarker(day))
             val end     = starts.map(_._2).filter(_ > start).minOption.getOrElse(answer.length)
@@ -236,15 +242,17 @@ object Prompts:
                 section.substring(m.end, stop).replaceAll("\\s+", " ").trim
               )
             }
-            val covered = entries.flatMap(_._1)
-            if entries.isEmpty then Left(s"the answer has no entries for $day")
-            else if covered.sorted != (1 to count).toVector then
-              Left(s"the entries for $day do not put each of its $count stretches in exactly one entry")
+            if entries.flatMap(_._1).sorted != lines.indices.map(_ + 1).toVector then
+              Left(s"the entries for $day do not put each of its ${lines.size} stretches in exactly one entry")
             else
-              entries.collectFirst {
-                case (_, notes) if notes.isEmpty                 => s"an entry for $day has no notes"
+              val noted = entries.map {
+                case (Vector(only), _)  => Vector(only) -> lines(only - 1)
+                case (several, notes)   => several      -> notes
+              }
+              noted.collectFirst {
+                case (_, notes) if notes.isEmpty                => s"an entry for $day has no notes"
                 case (_, notes) if notes.length > EntryNotesMax => s"an entry for $day has notes longer than $EntryNotesMax characters"
-              }.toLeft(done + (day -> entries))
+              }.toLeft(done + (day -> noted))
           }
         }
 

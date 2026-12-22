@@ -67,6 +67,9 @@ def plugin(bb: BbApi): Unit =
   val recorder = Recorder(bb)
   val writer   = Writer(bb, store)
 
+  // At low effort it answers in under 3 seconds, where Haiku deliberates for 7 or more.
+  val DefaultEntriesModel = "claude-sonnet-5-5"
+
   val settings = bb.settings.define(
     js.Dynamic.literal(
       "model" -> js.Dynamic.literal(
@@ -78,6 +81,11 @@ def plugin(bb: BbApi): Unit =
         "type"    -> "string",
         "label"   -> "Effort level passed to claude (low, medium, high, xhigh, max); empty for the CLI's default",
         "default" -> ""
+      ),
+      "entriesModel" -> js.Dynamic.literal(
+        "type"    -> "string",
+        "label"   -> "Model that groups a day's stretches into time entries, at low effort: the user waits for it",
+        "default" -> DefaultEntriesModel
       ),
       "claudePath" -> js.Dynamic.literal(
         "type"    -> "string",
@@ -138,6 +146,16 @@ def plugin(bb: BbApi): Unit =
     val (parents, children) = infos.partition(_.contextThreadId.forall(p => !infos.exists(_.id == p)))
     def all(group: Vector[ThreadInfo]) = Future.traverse(group)(write).map(_.foldLeft(WriteReport.Empty)(_ + _))
     all(parents).flatMap(a => all(children).map(a + _))
+
+  /** The model that groups stretches into entries: a quick one, since the user waits for the answer. */
+  def entriesModel(): Future[Model] =
+    currentModel().zip(settings.get().toFuture).map((m, s) =>
+      m.copy(
+        model = Option(str(s.entriesModel).trim).filter(_.nonEmpty).getOrElse(DefaultEntriesModel),
+        effort = Some("low"),
+        timeoutMs = 60_000L
+      )
+    )
 
   /** Writes the missing and stale summaries of the threads' sessions starting in the range. The threads' events are
     * read already.
@@ -323,7 +341,7 @@ def plugin(bb: BbApi): Unit =
     bb,
     store,
     days => currentModel().flatMap(writer.dayNotes(_, days)),
-    days => currentModel().flatMap(writer.dayEntries(_, days)),
+    days => entriesModel().flatMap(writer.dayEntries(_, days)),
     writeLines,
     (threadIds, from, to) =>
       for

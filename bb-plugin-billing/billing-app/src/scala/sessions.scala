@@ -546,7 +546,8 @@ object SessionsView:
       else shared.map((root, blocks) => root -> blocks.map(b => changes.get(b.key).fold(b)(d => b.copy(decision = d))))
 
     /** Decides stretches in the ledger of `root` (none takes a decision back), shown at once: the saves run behind, one
-      * after another, and the session is read again once none is left. Nothing is sent meanwhile. A refused save shows why, and the reading after it shows what stands.
+      * after another, and the session is read again once none is left. Nothing is sent meanwhile. A
+      * refused save shows why, and the reading after it shows what stands.
       */
     private def decideNow(root: String, changes: Vector[(BlockKey, Option[Allocation])]): Callback =
       $.props.flatMap { p =>

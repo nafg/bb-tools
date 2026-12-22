@@ -15,6 +15,8 @@ tools, MCP servers or a saved session.
   before its first summarized session is read from its start once, in chunks.
 - **Stretch line**: what one stretch of your attention produced, worded for a
   client's invoice. It is written from the session's summary, so the two agree.
+- **Time entries**: a day's stretches grouped by the piece of work they were,
+  with an entry's notes, when billing asks. Not stored.
 
 A session closes after two hours in which you gave no thread your attention and
 no agent you set going was working. Every ten minutes the plugin looks for one
@@ -44,12 +46,14 @@ included. A session belongs to the range it starts in.
 
 ## RPC
 
-`stretchLines`, `dayNotes`, `summaries`, `ensure` and `awaitRun`, documented on
+`stretchLines`, `dayNotes`, `dayEntries`, `summaries`, `ensure` and `awaitRun`, documented on
 `ThreadSummariesRpc` in `thread-summaries-core`.
 
 ## Settings
 
-The model (Haiku by default), its effort level, the path of the `claude` CLI,
+The model (Haiku by default), its effort level, the model that groups stretches
+into time entries (Sonnet by default, at low effort, because the user waits for
+it), the path of the `claude` CLI,
 and how many threads are written at once. The CLI must be installed and logged
 in on the machine that runs the bb server.
 

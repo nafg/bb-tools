@@ -114,25 +114,28 @@ session is in the page's address, so a reload keeps it.
   nobody). Nothing leaves the screen when it is sent or left out: its mark
   changes.
 - **A draft is the ticked stretches.** Click a stretch to tick or untick it;
-  "leave out" strikes a stretch out of every send until "put back". The
-  server prices what is ticked, per billing root: the Zoho entries per day,
-  with their notes, which can be edited and saved before sending ("Use the
-  generated notes" goes back), then "Send to Zoho" or "Settle without
-  billing".
-- **Lines and notes.** Until it has a line, a stretch shows your first message
-  in it. Opening a session has the thread-summaries plugin
+  "leave out" strikes a stretch out of every send until "put back". A line
+  that stays in view says how much is ticked. "Bill in Zoho…" there opens a
+  dialog in which a model has grouped the ticked stretches into Zoho
+  entries, one per piece of work (`dayEntries` in
+  `bb-plugin-thread-summaries`), each with its time and its notes, which can
+  be edited; confirming sends exactly those. Each entry is a submission of
+  its own, so each can be undone alone; the day is still rounded up once.
+  "Settle without billing" marks the ticked stretches done instead. What was
+  sent or settled shows as such at once.
+- **Lines.** Until it has a line, a stretch shows your first message in it.
+  Opening a session has the thread-summaries plugin
   (`bb-plugin-thread-summaries`, which must be installed) write a line for
   each of its unbilled client stretches without one, from its summary of what
-  happened in the thread, agent work the stretch set going included, and one
-  paragraph per day from that day's lines; the paragraph is the entry's notes,
-  cached for that exact set of lines. "Write summaries" starts the same again,
-  and sending waits while lines are being written, since a send refuses notes
-  that changed after you confirmed them. Unbilled client stretches also get
-  their lines, unasked, when their session closes. The run
+  happened in the thread, agent work the stretch set going included. Unbilled
+  client stretches also get their lines, unasked, when their session closes,
+  and one still without a line gets it when its entries are prepared. The run
   can take minutes, so the request only starts it; the plugin publishes a
   `BillingEvent` on the "billing" realtime channel when it ends, and the
   screen reloads or says why it failed. Long stretches are cut at your own
-  messages into pieces of about an hour; lines are cached per stretch.
+  messages into pieces of about an hour; lines are cached per stretch. An
+  agent's send, and `bb billing send`, still make one entry a day, with one
+  paragraph written from that day's lines.
 - **Shared time to settle**: a stretch when two or more threads were open at
   once, cut anew whenever the set of open threads changes. Time you spent
   speaking to one thread is never shared: the activity recorder gives it to
