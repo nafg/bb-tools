@@ -75,8 +75,9 @@ enum BillingRpc[Reply]:
   case Submit(threadId: String, subthreads: Boolean, pick: DraftPick, billed: Boolean, confirmed: Confirmed)
       extends BillingRpc[Reply.Submission]
 
-  /** The draft's stretches grouped into Zoho entries, one per piece of work, each priced as if sent in turn, with its
-    * notes. A model does the grouping, so the reply takes some seconds; nothing is sent or changed.
+  /** The draft's stretches grouped into Zoho entries, one per piece of work, each with its notes and what
+    * was sent for its day before, so that they can be priced in the order they will go out. A model does the grouping,
+    * so the reply takes some seconds; nothing is sent or changed.
     */
   case PrepareEntries(threadId: String, subthreads: Boolean, pick: DraftPick) extends BillingRpc[Reply.Entries]
 

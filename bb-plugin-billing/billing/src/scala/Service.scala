@@ -62,19 +62,23 @@ final case class WindowLine(
   /** The conversation during the window, both sides, so the line can be checked against what happened. */
   messages: Vector[Message])
 
-/** A dated Zoho entry a submission would create, or none when it bills no minutes. `lessMinutes` is how many fewer it
-  * bills than `exactMs` rounded up alone, because rounding up earlier sends that day billed them. `notesFromModel` says
+/** A dated Zoho entry a submission would create, or none when it bills no minutes. `before` is what was sent for its
+  * day already, and the day's whole time is rounded up once, to a multiple of `incrementMinutes`. `notesFromModel` says
   * the notes are the model's paragraph for the day; otherwise they are the day's stretch lines joined, unless the user
   * edited them (`notesEdited`).
   */
 final case class EntryLine(
   day: String,
   exactMs: Long,
-  billedMinutes: Long,
-  lessMinutes: Long,
+  before: SentThatDay,
+  incrementMinutes: Int,
   notes: String,
   notesEdited: Boolean,
-  notesFromModel: Boolean)
+  notesFromModel: Boolean):
+  def billedMinutes: Long = ZohoEntries.billedMinutes(exactMs, before, incrementMinutes)
+
+  /** How many fewer it bills than its own time rounded up, because rounding up earlier sends that day billed them. */
+  def lessMinutes: Long = math.max(0, ZohoEntries.roundedUp(exactMs, incrementMinutes) - billedMinutes)
 
 /** A hand-entered Zoho entry on one of the submission's dates that this plugin did not create. */
 final case class HandEntered(entry: ZohoExistingEntry)
@@ -1085,15 +1089,14 @@ final class Service(
       rootTitle = l.titles.getOrElse(root, root)
       sent      = l.target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))
       entries   = p.totalsByDay.toVector.sortBy(_._1).map { (day, ms) =>
-                    val minutes = ZohoEntries.billedMinutes(ms, sent.getOrElse(day, SentThatDay.nothing), increment)
-                    val less    = math.max(0, ZohoEntries.roundedUp(ms, increment) - minutes)
+                    val before = sent.getOrElse(day, SentThatDay.nothing)
                     overrides.get(day) match
                       case Some(text) =>
                         EntryLine(
                           day,
                           ms,
-                          minutes,
-                          less,
+                          before,
+                          increment,
                           text,
                           notesEdited = true,
                           notesFromModel = false
@@ -1110,8 +1113,8 @@ final class Service(
                         EntryLine(
                           day,
                           ms,
-                          minutes,
-                          less,
+                          before,
+                          increment,
                           fromModel.getOrElse(joined),
                           notesEdited = false,
                           notesFromModel = fromModel.isDefined
@@ -1404,7 +1407,7 @@ final class Service(
     submitPlan(root, planOf(root, subthreads, pick), billed, confirmed)
 
   /** The draft `pick` names as the Zoho entries it would go out in, one draft each: its stretches grouped by the piece
-    * of work they were, with the notes for each, priced as if sent in turn. A stretch without a line gets one first.
+    * of work they were, with the notes for each, priced on its own. A stretch without a line gets one first.
     */
   def prepareEntries(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, Vector[PlanResult]]] =
     ledger(root, subthreads).flatMap {
@@ -1424,7 +1427,7 @@ final class Service(
                                             windows.groupBy(_.day).toVector.sortBy(_._1)
                                               .map((day, own) => day -> own.map(w => w -> WorkedStretch(lines(w.key), billableMs(l, w))))
                                           )
-                                plans  <- inTurn(l, groups)
+                                plans  <- draftsOf(l, groups)
                               yield Right(plans)
                             case without  =>
                               val why = if failures.isEmpty then "" else s": ${failures.mkString("; ")}"
@@ -1437,10 +1440,10 @@ final class Service(
   private def billableMs(l: LedgerResult, w: Window): Long =
     Submissions.plan(l.coveredIds, Vector(w), l.recording, store.decisions(), l.bills).totalMs
 
-  /** The drafts of `groups`, each with its notes, priced as if sent one after another. A group with too little time for
-    * an entry goes along with another of its day; a day with no billable time at all has no draft.
+  /** The drafts of `groups`, each with its notes and priced on its own. A group with too little time for an entry goes
+    * along with another of its day; a day with no billable time at all has no draft.
     */
-  private def inTurn(l: LedgerResult, groups: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
+  private def draftsOf(l: LedgerResult, groups: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
     def drafts(of: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
       of.foldLeft(Future.successful(Vector.empty[PlanResult])) { case (prior, (windows, notes)) =>
         for
@@ -1451,22 +1454,7 @@ final class Service(
     drafts(groups).flatMap { plans =>
       val proposed = groups.zip(plans).map { case ((windows, notes), p) => ProposedEntry(windows, p.entries.map(_.exactMs).sum, notes) }
       val kept     = ProposedEntry.joinSlivers(proposed).filter(_.exactMs > 0)
-      val whole    = if kept == proposed then Future.successful(plans) else drafts(kept.map(e => (e.windows, e.notes)))
-      for
-        ps        <- whole
-        increment <- incrementMinutes()
-      yield
-        val sent   = l.target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))
-        val billed = ps.zipWithIndex.groupBy((p, _) => p.entries.head.day).flatMap { (day, own) =>
-          own.map(_._2).zip(
-            ZohoEntries.billedInTurn(own.map(_._1.entries.head.exactMs), sent.getOrElse(day, SentThatDay.nothing), increment)
-          )
-        }
-        ps.zipWithIndex.map { (p, i) =>
-          p.copy(entries = p.entries.map(e =>
-            e.copy(billedMinutes = billed(i), lessMinutes = math.max(0, ZohoEntries.roundedUp(e.exactMs, increment) - billed(i)))
-          ))
-        }
+      if kept == proposed then Future.successful(plans) else drafts(kept.map(e => (e.windows, e.notes)))
     }
 
   /** What was sent of the entries of one confirmation, in turn, and why the rest was not. */

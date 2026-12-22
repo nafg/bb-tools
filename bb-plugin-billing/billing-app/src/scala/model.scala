@@ -80,6 +80,11 @@ trait UserMessageJs extends js.Object:
   val speaker: String
   val text: String
 
+/** A `billingcore.SentThatDay`. */
+trait SentBeforeJs extends js.Object:
+  val exactMs: Double
+  val minutes: Double
+
 trait EntryJs extends js.Object:
   val day: String
   val exactMs: Double
@@ -87,6 +92,10 @@ trait EntryJs extends js.Object:
 
   /** How many fewer minutes it bills than its own time rounded up: earlier sends that day billed them. */
   val lessMinutes: Double
+
+  /** What was sent before for its project, task and day. */
+  val sentBefore: SentBeforeJs
+  val incrementMinutes: Int
   val logTime: String
   val notes: String
   val notesEdited: Boolean

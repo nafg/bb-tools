@@ -247,6 +247,8 @@ object Json:
           "exactMs"        -> e.exactMs.toDouble,
           "billedMinutes"  -> e.billedMinutes.toDouble,
           "lessMinutes"    -> e.lessMinutes.toDouble,
+          "sentBefore"     -> js.Dynamic.literal("exactMs" -> e.before.exactMs.toDouble, "minutes" -> e.before.minutes.toDouble),
+          "incrementMinutes" -> e.incrementMinutes,
           "logTime"        -> ZohoEntries.logTime(e.billedMinutes),
           "notes"          -> e.notes,
           "notesEdited"    -> e.notesEdited,

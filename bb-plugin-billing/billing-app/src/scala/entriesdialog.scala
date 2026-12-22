@@ -35,7 +35,7 @@ object EntriesDialog:
     case Ready(plans: Vector[PlanJs], notes: Vector[String])
 
     /** They went out. */
-    case Sent
+    case Sent(plans: Vector[PlanJs])
 
   /** `began` is when it opened, `now` the time its clock reads while entries are being prepared. */
   final case class State(
@@ -77,6 +77,19 @@ object EntriesDialog:
           )
       )
 
+    private def wentOut(part: Part): Callback =
+      $.modState(s =>
+        s.stages.get(part.root) match
+          case Some(Stage.Ready(plans, _)) => s.copy(stages = s.stages.updated(part.root, Stage.Sent(plans)))
+          case _                           => s
+      )
+
+    /** Asks again for the entries not sent yet, when what they would send is no longer what was prepared. */
+    private def prepareAgain: Callback =
+      $.props.zip($.state).flatMap((p, s) =>
+        Callback.traverse(p.parts.filter(part => s.stages.get(part.root).exists { case _: Stage.Ready => true; case _ => false }))(prepare)
+      )
+
     private def edit(root: String, i: Int, text: String): Callback =
       $.modState(s =>
         s.stages.get(root) match
@@ -85,20 +98,42 @@ object EntriesDialog:
           case _                               => s
       )
 
-    private def toSend(plans: Vector[PlanJs], notes: Vector[String]): Vector[EntryToSend] =
-      plans.zip(notes).map { (plan, text) =>
+    /** The minutes each entry of the parts that are ready bills, by billing root: priced in the order they go out, after
+      * those already sent from here. Threads that bill to one Zoho project share its rounding, so none is priced alone.
+      */
+    private def minutesOf(p: Props, s: State): Map[String, Vector[Long]] =
+      val stages = p.parts.flatMap(part => s.stages.get(part.root).map(part.root -> _))
+      val sent   = stages.collect { case (root, Stage.Sent(plans)) => root -> plans }
+      val ready  = stages.collect { case (root, Stage.Ready(plans, _)) => root -> plans }
+      val all    = (sent ++ ready).flatMap((root, plans) => plans.map(root -> _))
+      val billed = ZohoEntries.billedInTurn(
+        all.map { (_, plan) =>
+          val e = plan.entries(0)
+          ZohoEntries.Outgoing(
+            (nullable(plan.target).map(t => t.projectId -> t.taskId), e.day),
+            e.exactMs.toLong,
+            SentThatDay(e.sentBefore.exactMs.toLong, e.sentBefore.minutes.toLong)
+          )
+        },
+        all.headOption.fold(1)(_._2.entries(0).incrementMinutes)
+      )
+      all.map(_._1).zip(billed).groupMap(_._1)(_._2)
+
+    private def toSend(plans: Vector[PlanJs], notes: Vector[String], minutes: Vector[Long]): Vector[EntryToSend] =
+      plans.zip(notes).zip(minutes).map { case ((plan, text), billed) =>
         val confirmed = confirmedOf(plan)
         EntryToSend(
           plan.windows.toVector.map(_.key).toSet,
-          confirmed.copy(entries = confirmed.entries.map(_.copy(notes = text.trim)))
+          confirmed.copy(entries = confirmed.entries.map(_.copy(billedMinutes = billed, notes = text.trim)))
         )
       }
 
     /** Sends each part's entries in turn, stopping at the first that cannot be sent; closes once all are out. */
     private def send: Callback =
       $.props.zip($.state).flatMap { (p, s) =>
-        val ready = p.parts.flatMap(part =>
-          s.stages.get(part.root).collect { case Stage.Ready(plans, notes) => part -> toSend(plans, notes) }
+        val minutes = minutesOf(p, s)
+        val ready   = p.parts.flatMap(part =>
+          s.stages.get(part.root).collect { case Stage.Ready(plans, notes) => part -> toSend(plans, notes, minutes(part.root)) }
         )
         def next(left: Vector[(Part, Vector[EntryToSend])], made: Vector[SubmissionRecord]): Callback =
           left match
@@ -108,7 +143,7 @@ object EntriesDialog:
                   .map { r =>
                     val all = made ++ records(r.submissions)
                     p.sent(all) >> (nullable(r.failure) match
-                      case None      => stage(part.root, Stage.Sent) >> next(rest, all)
+                      case None      => wentOut(part) >> next(rest, all)
                       case Some(why) => stopped(part, why, some = r.submissions.length > 0))
                   }
                   .recover { case e => stopped(part, errorMessage(e), some = false) }
@@ -128,9 +163,9 @@ object EntriesDialog:
 
     private def tooLong(notes: String): Boolean = notes.trim.length > ZohoEntries.NotesMaxLength
 
-    private def entry(p: Props, s: State, part: Part, plan: PlanJs, i: Int, text: String): VdomNode =
+    private def entry(p: Props, s: State, part: Part, plan: PlanJs, i: Int, text: String, minutes: Long): VdomNode =
       val e        = plan.entries(0)
-      val nothing  = e.billedMinutes == 0
+      val nothing  = minutes == 0
       val recorded = Durations.toTheSecond(e.exactMs.toLong)
       <.div(
         ^.key       := s"${part.root}-$i",
@@ -138,7 +173,7 @@ object EntriesDialog:
         <.div(
           ^.className := "flex flex-wrap items-baseline gap-x-2",
           <.span(^.className := "font-medium", Words.dayLabel(e.day)),
-          <.span(^.className := "text-sm font-semibold tabular-nums", if nothing then "Nothing new to bill" else hoursMinutes(e.billedMinutes * 60_000)),
+          <.span(^.className := "text-sm font-semibold tabular-nums", if nothing then "Nothing new to bill" else hoursMinutes(minutes * 60_000)),
           <.span(
             ^.className := "text-muted-foreground",
             p.whereItWent(plan.windows.toVector.map(_.key).toSet)
@@ -151,7 +186,7 @@ object EntriesDialog:
         ),
         if nothing && !tooLong(text) then
           <.div(
-            "A day's time is rounded up to a whole minute once, and what is already billed for this day covers this. Nothing goes to Zoho for it, so the client will not see:",
+            "A day's time is rounded up to a whole minute once, and what is billed before this for the day covers it. Nothing goes to Zoho for it, so the client will not see:",
             <.div(^.className := "text-muted-foreground", text)
           )
         else <.textarea(
@@ -170,7 +205,7 @@ object EntriesDialog:
         ).when(tooLong(text))
       )
 
-    private def partView(p: Props, s: State, part: Part): VdomNode =
+    private def partView(p: Props, s: State, part: Part, minutes: Vector[Long]): VdomNode =
       <.div(
         ^.key       := part.root,
         ^.className := "space-y-2",
@@ -188,7 +223,7 @@ object EntriesDialog:
               banner("error", why),
               <.button(^.`type` := "button", ^.className := buttonClass, ^.disabled := s.sending, ^.onClick --> prepare(part), "Try again")
             )
-          case Stage.Sent                => <.div(^.className := "text-green-700", "Sent.")
+          case Stage.Sent(_)             => <.div(^.className := "text-green-700", "Sent.")
           case Stage.Ready(plans, notes) =>
             val target = plans.headOption.flatMap(pl => nullable(pl.target))
             val byHand = plans.flatMap(_.handEntered.toVector).distinctBy(_.timeEntryId)
@@ -204,15 +239,18 @@ object EntriesDialog:
                   <.div(^.key := h.timeEntryId, s"${h.date}: ${hoursMinutes(h.minutes * 60_000)} ${h.taskName} by ${h.userName}: ${h.notes} (${h.billedStatus})")
                 ).toVdomArray
               )),
-              plans.zip(notes).zipWithIndex.map { case ((plan, text), i) => entry(p, s, part, plan, i, text) }.toVdomArray
+              plans.zip(notes).zip(minutes).zipWithIndex.map { case (((plan, text), billed), i) => entry(p, s, part, plan, i, text, billed) }.toVdomArray
             )
       )
 
     def render(p: Props, s: State): VdomElement =
-      val ready   = s.stages.values.collect { case Stage.Ready(plans, notes) => plans.zip(notes) }.flatten.toVector
+      val billed  = minutesOf(p, s)
+      val ready   = p.parts.flatMap(part =>
+        s.stages.get(part.root).toVector.collect { case Stage.Ready(_, notes) => notes.zip(billed(part.root)) }.flatten
+      )
       val waiting = p.parts.exists(part => s.stages.getOrElse(part.root, Stage.Preparing) == Stage.Preparing)
-      val inZoho  = ready.count(_._1.entries(0).billedMinutes > 0)
-      val minutes = ready.map(_._1.entries(0).billedMinutes).sum
+      val inZoho  = ready.count(_._2 > 0)
+      val minutes = ready.map(_._2).sum
       <.div(
         <.div(^.className := "fixed inset-0 z-[79] bg-black/20", ^.onClick --> close),
         <.div(
@@ -221,15 +259,21 @@ object EntriesDialog:
           ^.style     := js.Dynamic.literal("left" -> "50%", "top" -> "5vh", "transform" -> "translateX(-50%)", "width" -> "min(96vw, 46rem)"),
           <.div(
             ^.className := "min-h-0 flex-1 space-y-4 overflow-auto",
-            p.parts.map(partView(p, s, _)).toVdomArray
+            p.parts.map(part => partView(p, s, part, billed.getOrElse(part.root, Vector.empty))).toVdomArray
           ),
-          s.failure.map(banner("error", _)),
+          s.failure.map(why =>
+            banner(
+              "error",
+              <.div(why),
+              <.button(^.`type` := "button", ^.className := buttonClass + " mt-2", ^.onClick --> prepareAgain, "Prepare these again").when(ready.nonEmpty)
+            )
+          ),
           <.div(
             ^.className := "flex shrink-0 items-center gap-2 border-t border-border pt-2",
             <.button(
               ^.`type`    := "button",
               ^.className := primaryButtonClass,
-              ^.disabled  := (waiting || s.sending || ready.isEmpty || ready.exists((_, notes) => notes.trim.isEmpty || tooLong(notes))),
+              ^.disabled  := (waiting || s.sending || ready.isEmpty || ready.exists((notes, _) => notes.trim.isEmpty || tooLong(notes))),
               ^.onClick --> send,
               if s.sending then "Sending…"
               else if waiting || ready.isEmpty then "Send to Zoho"

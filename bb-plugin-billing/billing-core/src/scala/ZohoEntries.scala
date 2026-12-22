@@ -26,11 +26,19 @@ object ZohoEntries:
   def billedMinutes(exactMs: Long, before: SentThatDay, incrementMinutes: Int): Long =
     math.max(0, roundedUp(before.exactMs + exactMs, incrementMinutes) - before.minutes)
 
-  /** The minutes to bill for each of `exactMs`, one day's entries sent one after another, where `before` was sent. */
-  def billedInTurn(exactMs: Seq[Long], before: SentThatDay, incrementMinutes: Int): Vector[Long] =
-    exactMs.foldLeft((Vector.empty[Long], before)) { case ((billed, sent), ms) =>
-      val minutes = billedMinutes(ms, sent, incrementMinutes)
-      (billed :+ minutes, SentThatDay(sent.exactMs + ms, sent.minutes + minutes))
+  /** An entry about to be sent: the Zoho project, task and day it goes to (`slot`), its time, and what had been sent
+    * there when that was last read.
+    */
+  final case class Outgoing[Slot](slot: Slot, exactMs: Long, before: SentThatDay)
+
+  /** The minutes to bill for each of `entries` when they are sent in this order. Those read at different times agree:
+    * one read after some of the others went out has them in its `before`, and they are not counted twice.
+    */
+  def billedInTurn[Slot](entries: Seq[Outgoing[Slot]], incrementMinutes: Int): Vector[Long] =
+    entries.foldLeft((Vector.empty[Long], Map.empty[Slot, SentThatDay])) { case ((billed, sentTo), e) =>
+      val sent    = sentTo.get(e.slot).filter(_.exactMs >= e.before.exactMs).getOrElse(e.before)
+      val minutes = billedMinutes(e.exactMs, sent, incrementMinutes)
+      (billed :+ minutes, sentTo.updated(e.slot, SentThatDay(sent.exactMs + e.exactMs, sent.minutes + minutes)))
     }._1
 
   def logTime(minutes: Long): String = f"${minutes / 60}%02d:${minutes % 60}%02d"
