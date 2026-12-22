@@ -77,6 +77,15 @@ projects:
     - template-common
     - template-js
     folder: ./bb-plugin-billing/billing
+  # Runs the whole server, so under Scala.js only.
+  billing-test:
+    dependsOn: billing
+    extends:
+    - template-common
+    - template-js
+    isTestProject: true
+    dependencies: org.scalameta::munit:1.1.1
+    folder: ./bb-plugin-billing/billing-test
   billing-core:
     dependsOn: activity-core
     cross:

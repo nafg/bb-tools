@@ -5,9 +5,10 @@ parent design thread; dates are 2026.
 
 ## Settled
 
-- **Nothing is written to Zoho in tests.** The tests cover the pure logic; nothing in them talks to Zoho. The first real send is the user's own reviewed one
-  (Oct 2026). Backdated entries (`log_date` in the past) were never spiked on purpose; they work in practice: entries
-  dated Oct 8 were created on Oct 26.
+- **Nothing is written to Zoho in tests.** The tests of sending run the whole server against a fake
+  Zoho that refuses, breaks off or never answers. The first real send is the user's own reviewed one (Oct 2026).
+  Backdated entries (`log_date` in the past) were never spiked on purpose; they work in practice: entries dated Oct 8
+  were created on Oct 26.
 - **Credentials are plugin settings** (client id, secret, organization id, refresh token) entered by the user. No OAuth
   consent flow, and no reading of the older timer tool's token cache or config.
 - **Exact minutes are stored and shown.** One billing-increment setting (default 1 minute) is applied only when the
