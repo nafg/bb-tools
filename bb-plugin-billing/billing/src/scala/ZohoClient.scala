@@ -1,6 +1,7 @@
 package billing
 
 import bbplugin.Dyn.{number, str}
+import billingcore.{OpenInvoice, UninvoicedEntry, ZohoEntries, ZohoOpen, ZohoPlace}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 import scala.scalajs.js.URIUtils.encodeURIComponent
@@ -165,6 +166,31 @@ class ZohoClient(credentials: ZohoCredentials, log: String => Unit)(using Execut
       )
     })
 
+  private def placeOf(item: js.Dynamic): ZohoPlace =
+    ZohoPlace(str(item.customer_id), str(item.customer_name), str(item.project_name))
+
+  private def invoices(status: String): Future[Vector[OpenInvoice]] =
+    pages("/invoices", Seq("status" -> status), "invoices").map(_.map { i =>
+      // An invoice in another currency says what one unit of it is worth in the organization's.
+      val balance = number(i.balance).getOrElse(throw ZohoException(s"Zoho listed invoice ${str(i.invoice_number)} without a balance"))
+      OpenInvoice(
+        placeOf(i),
+        number = str(i.invoice_number),
+        day = str(i.date),
+        dueDay = str(i.due_date),
+        balanceCents = math.round(balance * number(i.exchange_rate).getOrElse(1.0) * 100),
+        draft = str(i.status) == "draft"
+      )
+    })
+
+  /** Every billable time entry on no invoice and every invoice not paid in full, of every customer and any age. */
+  def open(): Future[ZohoOpen] =
+    val entries = pages("/projects/timeentries", Seq("filter_by" -> "Status.Unbilled"), "time_entries")
+      .map(_.map(e => UninvoicedEntry(placeOf(e), str(e.log_date), ZohoEntries.minutesOf(str(e.log_time)))))
+    val unpaid  = invoices("unpaid")
+    val drafts  = invoices("draft")
+    for e <- entries; u <- unpaid; d <- drafts yield ZohoOpen(e, u ++ d)
+
   private def entryId(what: String)(json: js.Dynamic): Future[String] =
     val id = str(json.time_entry.time_entry_id)
     if id.isEmpty then Future.failed(ZohoException(s"Zoho $what returned no time_entry_id")) else Future.successful(id)
@@ -188,10 +214,7 @@ final case class ZohoExistingEntry(
   userName: String,
   notes: String,
   billedStatus: String):
-  def minutes: Long =
-    logTime.split(':') match
-      case Array(h, m) => h.toLongOption.getOrElse(0L) * 60 + m.toLongOption.getOrElse(0L)
-      case _           => 0L
+  def minutes: Long = ZohoEntries.minutesOf(logTime)
 
 object ZohoExistingEntry:
   def encode(entries: Vector[ZohoExistingEntry]): String =

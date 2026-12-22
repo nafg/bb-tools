@@ -434,11 +434,78 @@ final class Service(
     */
   private def givenAwayIn(split: Seq[DayInterval]): GivenAway = GivenAway.of(Decisions.applying(split, store.decisions()))
 
-  /** [[intervalsOfLiveThreads]], and the time decisions gave to other threads on those days. */
-  private def intervalsAndGivenAway(from: Long, to: Long, cal: IntlCalendar): Future[Either[String, (Vector[Interval], GivenAway)]] =
+  /** A reading of the recording: the intervals of threads that still exist, everyone's cut at local midnight (deleted
+    * threads' too, since a shared stretch is known by all the threads in it), and the time decisions gave to others.
+    */
+  private final case class Recorded(live: Vector[Interval], everyones: Vector[DayInterval], gone: GivenAway)
+
+  private def recorded(from: Long, to: Long, cal: IntlCalendar): Future[Either[String, Recorded]] =
     recordedIntervals(from, to).flatMap {
       case Left(error) => Future.successful(Left(error))
-      case Right(all)  => ofLiveThreads(all).map(live => Right((live, givenAwayIn(Intervals.splitByDay(all, cal)))))
+      case Right(all)  =>
+        val everyones = Intervals.splitByDay(all, cal)
+        ofLiveThreads(all).map(live => Right(Recorded(live, everyones, givenAwayIn(everyones))))
+    }
+
+  /** Everything recorded until some moment, cut at local midnight: where each thread bills, and every stretch in the
+    * state its ledger gives it.
+    */
+  private final case class History(
+    recorded: Recorded,
+    split: Vector[DayInterval],
+    windows: Vector[Window],
+    context: Context,
+    traces: Map[String, Vector[ZohoTrace]],
+    stretches: Vector[LedgerStretch]):
+    def bills(threadId: String): Boolean = billsTo(context, threadId).isDefined
+
+  private def history(now: Long, cal: IntlCalendar): Future[Either[String, History]] =
+    // From before anything was recorded, so no stretch is cut short and each has the same key here as in its ledger.
+    recorded(0L, now, cal).flatMap {
+      case Left(error) => Future.successful(Left(error))
+      case Right(rec)  =>
+        val split   = Intervals.splitByDay(rec.live, cal)
+        val windows = split.map(i => Window(i.threadId, i.day, i.start, i.end))
+        val ids     = windows.map(_.threadId).distinct
+        for
+          ctx    <- resolveWithContext(ids)
+          led     = ledgerOf()
+          billing = ids.filter(billsTo(ctx, _).isDefined)
+          // What is still to bill leaves out time in Zoho by hand, so it takes the timer traces of every thread that
+          // bills (their conversations are read once and kept for a couple of minutes).
+          msgs   <- Future.traverse(billing)(t => conversationSoFar(t).map(t -> _)).map(_.toMap)
+          traces <- timerTraces(ctx, cal, rec.live, billing, windows.map(_.day).distinct.sorted, msgs)
+        yield Right(History(rec, split, windows, ctx, traces, Ledger.of(windows, led.covering, led.struck, rec.gone, traces)))
+    }
+
+  /** Everything worked and not paid for, from recorded time to unpaid invoice. Zoho is read afresh. */
+  def outstanding(): Future[Either[String, Outstanding]] =
+    val now  = js.Date.now().toLong
+    val open = zoho.clientOrFail().flatMap(_.open()).map(Right(_)).recover { case e => Left(errorMessage(e)) }
+    for
+      (cal, _) <- calendar()
+      read     <- history(now, cal)
+      inZoho   <- open
+    yield read.map { h =>
+      val decisions = store.decisions()
+      val unbilled  = h.stretches.filter(_.state == StretchState.Unbilled).map(_.window).groupBy(_.threadId)
+      // What a send of all of these threads' unbilled time would bill, and what it would wait for.
+      def unsent(threads: Vector[String], bills: String => Boolean): Unsent =
+        Unsent.of(Submissions.plan(threads, threads.flatMap(unbilled), h.recorded.everyones, decisions, bills))
+      val (client, rest) = unbilled.keys.toVector.partition(h.bills)
+      val unchosen       = rest.filter(t => h.context.resolution.resolved.getOrElse(t, Resolved.Unchosen) == Resolved.Unchosen)
+      val projectOf      = (t: String) => h.context.summaries.get(t).fold("")(sm => h.context.projectNames.getOrElse(sm.projectId, sm.projectId))
+      Outstanding(
+        today = cal.dayOf(now),
+        noClient = unchosen.groupBy(projectOf).toVector.map { (name, threads) =>
+          val time = unsent(threads, unchosen.toSet)
+          // A stretch shared with a client thread waits for that client's decision, and is counted there.
+          name -> time.copy(toDecide = time.toDecide.filterNot(_.threadIds.exists(h.bills)))
+        }.filterNot(_._2.isEmpty).sortBy(_._1),
+        unsent = client.flatMap(t => billsTo(h.context, t).map(z => ZohoPlace(z.customerId, z.customerName, z.projectName) -> t))
+          .groupMap(_._1)(_._2).toVector.map((place, threads) => place -> unsent(threads, h.bills)).filterNot(_._2.isEmpty),
+        zoho = inZoho
+      )
     }
 
   /** The totals of a thread's own recording as the ledger would cut it, without the conversation (so no stretch is told
@@ -508,7 +575,7 @@ final class Service(
             // The account counts the whole recording, from before the oldest listed thread began.
             val from = threadIds.flatMap(t => ctx.summaries.get(t).map(_.createdAt - 24 * 3600_000L)).filter(_ > 0)
               .minOption.fold(since)(math.min(_, since))
-            intervalsAndGivenAway(cal.dayStart(from), now, cal).map(_.map { (all, gone) =>
+            recorded(cal.dayStart(from), now, cal).map(_.map { case Recorded(all, _, gone) =>
               val split = Intervals.splitByDay(all, cal)
               val led   = ledgerOf()
               Overview(
@@ -572,41 +639,23 @@ final class Service(
   private def screenOf(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
     val now = js.Date.now().toLong
     calendar().flatMap { (cal, _) =>
-      // From before anything was recorded, so no stretch is cut short and each has the same key here as in its ledger.
-      val from = 0L
-      intervalsAndGivenAway(from, now, cal).zip(agentSpansOfLiveThreads(from, now)).flatMap {
-        case (Left(error), _)                 => Future.successful(Left(error))
-        case (Right((all, gone)), agentSpans) =>
-          val split    = Intervals.splitByDay(all, cal)
-          val windows  = split.map(i => Window(i.threadId, i.day, i.start, i.end))
-          val sessions = Sessions.of(windows, agentSpans)
-          val allIds = windows.map(_.threadId).distinct
-          for
-            everyone  <- resolveWithContext(allIds)
-            led0       = ledgerOf()
-            billable   = (t: String) => billsTo(everyone, t).isDefined
-            billing    = allIds.filter(billable)
-            // What is still to bill leaves out time in Zoho by hand, so it takes the timer traces of every thread that
-            // bills (their conversations are read once and kept for a couple of minutes).
-            msgs0     <- Future.traverse(billing)(t => conversationSoFar(t).map(t -> _)).map(_.toMap)
-            traces0   <- timerTraces(everyone, cal, all, billing, windows.map(_.day).distinct.sorted, msgs0)
-            unbilledMs = Ledger.of(windows, led0.covering, led0.struck, gone, traces0)
-                           .filter(l => l.state == StretchState.Unbilled && billable(l.window.threadId))
-                           .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.keptMs))
-                           .groupMapReduce(_._1)(_._2)(_ + _)
-            // The session to open: the one asked for, else the oldest with something left to bill, else the latest.
-            chosen     = sessions.find(s => at.exists(a => s.start <= a && a <= s.end))
-                           .orElse(sessions.find(s => unbilledMs.getOrElse(s.start, 0L) > 0))
-                           .orElse(sessions.lastOption)
-            result    <- chosen match
-                           case None    =>
-                             Future.successful(
-                               SessionScreenResult(
-                                 now, cal, sessions, unbilledMs, None, Vector.empty, Vector.empty, Map.empty, Map.empty, summarizing, Vector.empty
-                               )
-                             )
-                           case Some(s) => sessionDetail(now, cal, all, split, windows, sessions, unbilledMs, gone, traces0, s)
-          yield Right(result)
+      history(now, cal).zip(agentSpansOfLiveThreads(0L, now)).flatMap {
+        case (Left(error), _)       => Future.successful(Left(error))
+        case (Right(h), agentSpans) =>
+          val sessions   = Sessions.of(h.windows, agentSpans)
+          val unbilledMs = h.stretches
+            .filter(l => l.state == StretchState.Unbilled && h.bills(l.window.threadId))
+            .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.keptMs))
+            .groupMapReduce(_._1)(_._2)(_ + _)
+          // The session to open: the one asked for, else the oldest with something left to bill, else the latest.
+          sessions.find(s => at.exists(a => s.start <= a && a <= s.end))
+            .orElse(sessions.find(s => unbilledMs.getOrElse(s.start, 0L) > 0))
+            .orElse(sessions.lastOption) match
+            case Some(s) => sessionDetail(now, cal, h, sessions, unbilledMs, s).map(Right(_))
+            case None    =>
+              Future.successful(Right(SessionScreenResult(
+                now, cal, sessions, unbilledMs, None, Vector.empty, Vector.empty, Map.empty, Map.empty, summarizing, Vector.empty
+              )))
       }
     }
 
@@ -651,15 +700,11 @@ final class Service(
   private def sessionDetail(
     now: Long,
     cal: IntlCalendar,
-    all: Vector[Interval],
-    split: Vector[DayInterval],
-    windows: Vector[Window],
+    h: History,
     sessions: Vector[Session],
     unbilledMs: Map[Long, Long],
-    gone: GivenAway,
-    knownTraces: Map[String, Vector[ZohoTrace]],
     s: Session): Future[SessionScreenResult] =
-    val inSplit = windows.filter(w => Sessions.containing(sessions, w).contains(s))
+    val inSplit = h.windows.filter(w => Sessions.containing(sessions, w).contains(s))
     val ids     = inSplit.map(_.threadId).distinct
     val days = inSplit.map(_.day).distinct.sorted
     // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
@@ -668,8 +713,8 @@ final class Service(
       ctx    <- resolveWithContext(ids)
       msgs   <- Future.traverse(ids)(t => conversationOf(t, s.end).map(t -> _)).map(_.toMap)
       // The billing threads' traces are known already, read over the whole history; only the others are worked out.
-      others  = ids.filterNot(knownTraces.contains)
-      traces <- timerTraces(ctx, cal, all, others, days, msgs).map(t => (knownTraces ++ t).withDefaultValue(Vector.empty))
+      others  = ids.filterNot(h.traces.contains)
+      traces <- timerTraces(ctx, cal, h.recorded.live, others, days, msgs).map(t => (h.traces ++ t).withDefaultValue(Vector.empty))
       sigs   <- signals
       led     = ledgerOf()
       // Long windows are cut at the user's message times exactly as the thread ledgers cut them, so a stretch here
@@ -681,7 +726,7 @@ final class Service(
                       WindowMaxMs
                     )
                   )
-      stretches = Ledger.of(inSession, led.covering, led.struck, gone, traces)
+      stretches = Ledger.of(inSession, led.covering, led.struck, h.recorded.gone, traces)
       described <- summaries.lines(stretches.map(_.window))
     yield
       val titles    = ctx.summaries.map((t, sm) => t -> sm.title)
@@ -702,7 +747,7 @@ final class Service(
         unbilledMs,
         Some(s),
         ctx.summaries.keys.toVector.map(t =>
-          account(t, ctx, totalsOf(t, led, gone, split), led.submissionsOf(t), all.filter(_.threadId == t))
+          account(t, ctx, totalsOf(t, led, h.recorded.gone, h.split), led.submissionsOf(t), h.recorded.live.filter(_.threadId == t))
         ),
         lines,
         titles,

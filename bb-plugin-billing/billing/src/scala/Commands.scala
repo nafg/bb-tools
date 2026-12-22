@@ -55,6 +55,7 @@ type Served[R] = R match
   case Reply.Mapping         => MappingReply
   case Reply.ProjectMappings => ProjectMappingsReply
   case Reply.Report          => Service#Report
+  case Reply.Outstanding     => Outstanding
   case Reply.Audit           => Service#Audit
 
 /** The one door: every request of the contract, from the page, the CLI or the agent, runs here. A failure is a failed
@@ -175,3 +176,4 @@ final class Commands(
       case BillingRpc.SetProjectMapping(projectId, zohoList) => projectMappings.set(projectId, zohoList).map(_ => ())
       case BillingRpc.SetProjectNotClientWork(projectId, on) => projectMappings.setNotClientWork(projectId, on)
       case BillingRpc.Report(customerId, from, to)           => service.report(customerId, from.iso, to.iso)
+      case BillingRpc.Outstanding                            => service.outstanding().flatMap(orFail)

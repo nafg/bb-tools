@@ -2,17 +2,41 @@ package billing
 
 import bbplugin.BbApi
 import bbplugin.Dyn.str
-import billingcore.DraftPick
+import billingcore.{BillingRpc, DraftPick}
 
 import scala.concurrent.ExecutionContext
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
 
-/** Native tools: only sending needs one, because it waits for the user's confirmation and a shell command would time
-  * out waiting. Everything else is `bb billing …`.
+/** Native tools. Sending needs one, because it waits for the user's confirmation and a shell command would time out
+  * waiting; what each client owes has one so that a thread that keeps the books finds it. Everything else is
+  * `bb billing …`.
   */
 object AgentTools:
+  private def failed(message: String): js.Any =
+    js.Dynamic.literal("content" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> message)), "isError" -> true)
+
   def register(bb: BbApi, service: Service, commands: Commands)(using ExecutionContext): Unit =
+    bb.agents.registerTool(
+      js.Dynamic.literal(
+        "name"         -> "billing_clients",
+        "description"  ->
+          ("What is worked and not paid for, per client and Zoho Books project, stage by stage: shared time still to decide, " +
+            "time ready to send, time in Zoho on no invoice, and unpaid invoices with their due dates. Also the time of threads nobody has " +
+            "said are client work or not. Reads bb's recording and Zoho Books now; changes nothing."),
+        "presentation" -> js.Dynamic.literal(
+          "label" -> js.Dynamic.literal(
+            "pending"   -> "Reading what clients have not paid for",
+            "completed" -> "Read what clients have not paid for"
+          )
+        ),
+        "parameters"   -> js.Dynamic.literal("type" -> "object", "properties" -> js.Dynamic.literal(), "additionalProperties" -> false),
+        "execute"      -> js.Any.fromFunction2 { (_: js.Dynamic, _: js.Dynamic) =>
+          commands.run(BillingRpc.Outstanding).map(o => Text.outstanding(o): js.Any)
+            .recover { case e => failed(errorMessage(e)) }.toJSPromise
+        }
+      )
+    )
     bb.agents.registerTool(
       js.Dynamic.literal(
         "name"         -> "billing_send_thread",
@@ -63,10 +87,7 @@ object AgentTools:
             toolCtx.signal
           ).map {
             case Right(text) => text: js.Any
-            case Left(error) => js.Dynamic.literal(
-                "content" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> error)),
-                "isError" -> true
-              ): js.Any
+            case Left(error) => failed(error)
           }.toJSPromise
         }
       )

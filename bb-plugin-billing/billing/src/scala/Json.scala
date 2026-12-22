@@ -138,6 +138,7 @@ object Json:
           project(id, name, zoho, out.notClientWork(id), out.catalog)
         ).toJSArray)
       case _: BillingRpc.Report                         => report(out)
+      case _: BillingRpc.Outstanding.type               => WireJs.toJs(out.encode)
       case _: (BillingRpc.SetExcluded | BillingRpc.SetNotes | BillingRpc.Decide | BillingRpc.Undecide |
             BillingRpc.Assign | BillingRpc.MarkUnbillable | BillingRpc.ClearMapping | BillingRpc.SetProjectMapping |
             BillingRpc.SetProjectNotClientWork) =>

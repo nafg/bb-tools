@@ -64,6 +64,7 @@ object ReplyView:
   given Aux[Reply.Mapping, MappingResult]                 = as
   given Aux[Reply.ProjectMappings, ProjectMappingsResult] = as
   given Aux[Reply.Report, ReportResult]                   = as
+  given Aux[Reply.Outstanding, js.Any]                    = as
 
 /** The event the backend published, when the latest realtime message is one the contract knows. */
 private def billingEvent(e: RealtimeEventJs | Null): Option[BillingEvent] =
@@ -927,7 +928,9 @@ object ReportView:
     .componentDidMount(_.backend.loadCatalog)
     .build
 
-/** The plugin page: what to bill, the bb-project-to-Zoho setup, past submissions, and the client report. */
+/** The plugin page: what to bill, the sessions, what clients owe, the bb-project-to-Zoho setup, past submissions, and the
+  * client report.
+  */
 object ReviewPage:
   val Component = ScalaFnComponent[ReviewPageProps] { props =>
     val openThread: String => Callback       = id => Callback(props.openThread(id))
@@ -935,6 +938,7 @@ object ReviewPage:
     val sub                                  = props.subPath.stripPrefix("/")
     val tab                                  =
       if sub.startsWith("report") then "report"
+      else if sub.startsWith("clients") then "clients"
       else if sub.startsWith("projects") then "projects"
       else if sub.startsWith("submissions") then "submissions"
       else if sub.startsWith("sessions") then "sessions"
@@ -956,6 +960,7 @@ object ReviewPage:
           ^.className := "flex gap-1 border-b border-border",
           tabButton("bill", "To bill"),
           tabButton("sessions", "Sessions"),
+          tabButton("clients", "Clients"),
           tabButton("projects", "Projects"),
           tabButton("submissions", "Submissions"),
           tabButton("report", "Client report")
@@ -966,6 +971,7 @@ object ReviewPage:
             // `sessions/<epoch ms>` opens the session holding that instant.
             val at = sub.stripPrefix("sessions").stripPrefix("/").toLongOption
             SessionsView.Component(SessionsView.Props(props.call, openThread, props.event, at, goTo))
+          case "clients"     => ClientsView.Component(ClientsView.Props(props.call, goTo))
           case "projects"    => ProjectsView.Component(ProjectsView.Props(props.call))
           case "submissions" =>
             SubmissionsView.Component(SubmissionsView.Props(props.call, openThread, props.event))

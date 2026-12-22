@@ -18,6 +18,7 @@ object Reply:
   sealed trait Mapping
   sealed trait ProjectMappings
   sealed trait Report
+  sealed trait Outstanding
   sealed trait Audit
   sealed trait SessionScreen
   sealed trait SessionShared
@@ -107,6 +108,9 @@ enum BillingRpc[Reply]:
   case SetProjectNotClientWork(projectId: String, notClientWork: Boolean) extends BillingRpc[Reply.Ok]
   case Report(customerId: String, from: CivilDate, to: CivilDate)      extends BillingRpc[Reply.Report]
 
+  /** What is worked and not paid for, per client and Zoho project, from recorded time to unpaid invoice. */
+  case Outstanding extends BillingRpc[Reply.Outstanding]
+
   private def encodePeriod(p: Period): Wire =
     Wire.obj("start" -> Wire.Num(p.start.toDouble), "end" -> Wire.Num(p.end.toDouble))
 
@@ -120,7 +124,7 @@ enum BillingRpc[Reply]:
           SetProjectMapping(_, _) | SetProjectNotClientWork(_, _) => true
       case Overview(_) | SessionScreen(_) | SessionShared(_, _) | Draft(_, _, _) | Summarize(_, _, _) |
           SetNotes(_, _, _) | PrepareEntries(_, _, _) | Audit(_) | Submissions | Catalog(_) | Mapping(_) |
-          ProjectMappings | Report(_, _, _) => false
+          ProjectMappings | Report(_, _, _) | Outstanding => false
 
   /** The method name on the wire. */
   def method: String =
@@ -181,6 +185,7 @@ enum BillingRpc[Reply]:
       case MarkUnbillable(threadId)                      => Wire.obj("threadId" -> Str(threadId))
       case ClearMapping(threadId)                        => Wire.obj("threadId" -> Str(threadId))
       case ProjectMappings                               => Wire.obj()
+      case Outstanding                                   => Wire.obj()
       case SetProjectNotClientWork(projectId, on)        =>
         Wire.obj("projectId" -> Str(projectId), "notClientWork" -> Wire.Bool(on))
       case SetProjectMapping(projectId, zoho)            =>
@@ -246,6 +251,7 @@ object BillingRpc:
     "markUnbillable",
     "clearMapping",
     "projectMappings",
+    "outstanding",
     "setProjectMapping",
     "setProjectNotClientWork",
     "report"
@@ -321,6 +327,7 @@ object BillingRpc:
       case "markUnbillable"    => required("threadId").map(MarkUnbillable.apply)
       case "clearMapping"      => required("threadId").map(ClearMapping.apply)
       case "projectMappings"   => Right(ProjectMappings)
+      case "outstanding"       => Right(Outstanding)
       case "setProjectMapping" =>
         required("projectId").map(projectId =>
           SetProjectMapping(

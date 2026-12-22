@@ -125,6 +125,11 @@ object Cli:
       "bb billing project-unbillable <bb project name|id> [--off]"
     ),
     (
+      "clients",
+      "What is worked and not paid for, per client and Zoho project: shared time to decide, time ready to send, time in Zoho on no invoice, unpaid invoices; and time nobody has said is client work or not",
+      "bb billing clients"
+    ),
+    (
       "report",
       "Time sent to Zoho for a customer in a date range, per thread, as Markdown",
       "bb billing report --customer <name|id> --from yyyy-MM-dd --to yyyy-MM-dd"
@@ -378,6 +383,8 @@ object Cli:
                 )
           }
         }
+      case Some("clients")                   =>
+        commands.run(BillingRpc.Outstanding).map(o => ok(Text.outstanding(o)))
       case Some("report")                    =>
         orErr(for
           customer <- flags.get("customer").toRight("--customer is required")

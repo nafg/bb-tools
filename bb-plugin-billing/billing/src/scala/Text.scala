@@ -117,6 +117,38 @@ object Text:
       p.handEnteredError.fold("")(e => s"\nCould not read Zoho's existing entries: $e")
     ).filter(_.nonEmpty).mkString("\n")
 
+  /** Everything worked and not paid for, stage by stage, per client and Zoho project. */
+  def outstanding(o: Outstanding): String =
+    def inBb(u: Unsent)                       =
+      Vector(
+        Option.when(u.toDecideMs > 0)(s"${Durations.short(u.toDecideMs)} shared with other threads, to decide"),
+        Option.when(u.readyMs > 0)(s"${Durations.short(u.readyMs)} ready to send to Zoho")
+      ).flatten.mkString("; ") + u.since.fold("")(s => s" (oldest ${s.day})")
+    def inZoho(z: ZohoOpen): Vector[String]   =
+      Option.when(z.entries.nonEmpty)(
+        s"in Zoho, not invoiced: ${hm(z.minutes * 60_000)} in ${z.entries.size} entries (oldest ${z.entries.map(_.day).min})"
+      ).toVector ++ Option.when(z.awaited.nonEmpty)(
+        s"invoiced, not paid: ${Words.dollars(z.awaitedCents)}: " + z.awaited.sortBy(_.day).map(i =>
+          s"${i.number} of ${i.day}, ${Words.dollars(i.balanceCents)}, ${if i.overdue(o.today) then "overdue since" else "due"} ${i.dueDay}"
+        ).mkString("; ")
+      ) ++ z.drafts.map(i => s"draft invoice, not sent: ${i.number} of ${i.day}, ${Words.dollars(i.balanceCents)}")
+    def section(title: String, lines: Seq[String]) = (s"## $title" +: lines.map("- " + _)).mkString("\n")
+    val unread   = o.zoho.left.toOption.map(e => s"Zoho could not be read, so what is in Zoho or invoiced is not shown: $e")
+    val noClient = Option.when(o.noClient.nonEmpty)(section(
+      "Not chosen whether client work",
+      o.noClient.map((name, u) => s"$name: ${Durations.short(u.readyMs + u.toDecideMs)}${u.since.fold("")(s => s" (oldest ${s.day})")}")
+    ))
+    val clients  = o.clients.map(c =>
+      section(
+        c.name,
+        c.projects.map(p =>
+          s"${if p.name.isEmpty then "no project" else p.name}: " +
+            (Option.when(!p.unsent.isEmpty)(s"in bb: ${inBb(p.unsent)}").toVector ++ p.zoho.fold(_ => Vector.empty, inZoho)).mkString("\n  ")
+        )
+      )
+    )
+    (Vector(s"# Worked and not paid for, ${o.today}") ++ unread ++ noClient ++ clients).mkString("\n\n")
+
   def trace(t: ZohoTrace, cal: Calendar): String =
     t match
       case ZohoTrace.TimerRan(s, e, d)      =>

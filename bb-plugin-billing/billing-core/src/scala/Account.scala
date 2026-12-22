@@ -183,6 +183,18 @@ object Words:
 
   def target(t: ZohoTarget): String = s"${t.customerName}: ${t.projectName} / ${t.taskName}"
 
+  /** `Nov 23`, with the year when it is not that of `today`: `Feb 20, 2025`. Both days are `yyyy-MM-dd`. */
+  def shortDay(day: String, today: String): String =
+    CivilDate.parseOption(day).fold(day) { d =>
+      val month = Vector("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")(d.month - 1)
+      s"$month ${d.day}${if day.take(4) == today.take(4) then "" else s", ${d.year}"}"
+    }
+
+  /** `$1,163.79` */
+  def dollars(cents: Long): String =
+    val whole = (cents / 100).toString.reverse.grouped(3).mkString(",").reverse
+    f"$$$whole.${cents % 100}%02d"
+
   /** Why an entry bills `minutes` fewer than its own time rounded up. */
   def lessMinutes(minutes: Long): String =
     s"$minutes ${if minutes == 1 then "minute" else "minutes"} less: rounding up earlier sends that day already billed ${if minutes == 1 then "it" else "them"}"

@@ -35,6 +35,12 @@ object ZohoEntries:
 
   def logTime(minutes: Long): String = f"${minutes / 60}%02d:${minutes % 60}%02d"
 
+  /** The minutes of a time Zoho lists as [[logTime]] writes it, 0 when it is not one. */
+  def minutesOf(logTime: String): Long =
+    logTime.split(':') match
+      case Array(h, m) => h.toLongOption.getOrElse(0L) * 60 + m.toLongOption.getOrElse(0L)
+      case _           => 0L
+
   /** A day's stretch lines as one paragraph of notes, each line a sentence of its own. */
   def joinLines(lines: Seq[String]): String =
     lines.map(_.trim).filter(_.nonEmpty).map(l => if ".!?…".contains(l.last) then l else l + ".").mkString(" ")
