@@ -2,7 +2,7 @@ package billing
 
 import bbplugin.BbApi
 import bbplugin.Dyn.str
-import threadsummariescore.ThreadSummariesRpc
+import threadsummariescore.{ThreadSummariesRpc, WorkedStretch}
 
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
@@ -35,12 +35,17 @@ final class ThreadSummaries(bb: BbApi)(using ExecutionContext):
     call(ThreadSummariesRpc.DayNotes, input)
       .map(_.notes.asInstanceOf[js.Array[js.Dynamic]].iterator.map(n => str(n.day) -> str(n.notes)).toMap)
 
-  /** Each day's stretches grouped into time entries, one per piece of work, from their lines: by day, the places (from
-    * 0) of the lines each entry covers, with its notes.
+  /** Each day's stretches grouped into time entries, one per piece of work: by day, the places (from 0) of the
+    * stretches each entry covers, with its notes.
     */
-  def dayEntries(days: Vector[(String, Vector[String])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
+  def dayEntries(days: Vector[(String, Vector[WorkedStretch])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
     val input = js.Dynamic.literal(
-      "days" -> days.map((day, lines) => js.Dynamic.literal("day" -> day, "lines" -> lines.toJSArray)).toJSArray
+      "days" -> days.map((day, stretches) =>
+        js.Dynamic.literal(
+          "day"       -> day,
+          "stretches" -> stretches.map(s => js.Dynamic.literal("line" -> s.line, "ms" -> s.ms.toDouble)).toJSArray
+        )
+      ).toJSArray
     )
     call(ThreadSummariesRpc.DayEntries, input).map(
       _.days.asInstanceOf[js.Array[js.Dynamic]].iterator.map { d =>

@@ -43,6 +43,10 @@ class PromptsTest extends munit.FunSuite:
       Right(Map("2026-10-19" -> Vector(Vector(1, 3) -> "Found and fixed misprinted labels.", Vector(2) -> "Added search.")))
     )
 
+  test("only the stretches of under a minute are marked so when a day's entries are asked for"):
+    val prompt = Prompts.dayEntries(Vector("2026-10-19" -> Vector(WorkedStretch("Fixed it.", 60_000), WorkedStretch("Checked it.", 59_999))))
+    assert(prompt.endsWith("Day 2026-10-19:\n  1. Fixed it.\n  2. (under a minute) Checked it."), prompt)
+
   test("entries that leave out or repeat a stretch, or whose notes are missing or too long, are refused, not cut"):
     def day(entries: String) = Prompts.parseDayEntries(s"===DAY 2026-10-19===\n$entries", Vector("2026-10-19" -> Vector("a", "b")))
     assert(day("===ENTRY 1===\nFixed printing.").isLeft)

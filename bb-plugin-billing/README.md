@@ -121,6 +121,8 @@ session is in the page's address, so a reload keeps it.
   `bb-plugin-thread-summaries`), each with its time and its notes, which can
   be edited; confirming sends exactly those. Each entry is a submission of
   its own, so each can be undone alone; the day is still rounded up once.
+  Work of under a minute goes in the day's entry it has most to do with, or
+  failing that the nearest in time, whose notes then say what it was too.
   "Settle without billing" marks the ticked stretches done instead. What was
   sent or settled shows as such at once.
 - **Lines.** Until it has a line, a stretch shows your first message in it.

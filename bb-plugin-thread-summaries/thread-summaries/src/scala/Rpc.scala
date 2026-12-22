@@ -20,7 +20,7 @@ object Rpc:
   /** @param dayNotes
     *   the notes of each day's time entry, from the lines of that day's stretches
     * @param dayEntries
-    *   each day's stretches grouped into time entries with their notes, from the lines of that day's stretches
+    *   each day's stretches grouped into time entries with their notes
     * @param writeLines
     *   writes the missing and stale lines of the stretches
     * @param writeSummaries
@@ -30,7 +30,7 @@ object Rpc:
     bb: BbApi,
     store: Store,
     dayNotes: Vector[(String, Vector[String])] => Future[Map[String, String]],
-    dayEntries: Vector[(String, Vector[String])] => Future[Map[String, Vector[(Vector[Int], String)]]],
+    dayEntries: Vector[(String, Vector[WorkedStretch])] => Future[Map[String, Vector[(Vector[Int], String)]]],
     writeLines: Vector[StretchKey] => Future[WriteReport],
     writeSummaries: (Vector[String], Long, Long) => Future[WriteReport]
   )(using ExecutionContext): Unit =
@@ -52,7 +52,11 @@ object Rpc:
       )
 
     def entries(input: js.Dynamic): Future[js.Any] =
-      val days = input.days.asInstanceOf[js.Array[js.Dynamic]].toVector.map(d => str(d.day) -> strings(d.lines, "lines"))
+      val days = input.days.asInstanceOf[js.Array[js.Dynamic]].toVector.map(d =>
+        str(d.day) -> d.stretches.asInstanceOf[js.Array[js.Dynamic]].toVector.map(s =>
+          WorkedStretch(str(s.line), number(s.ms).getOrElse(throw new RuntimeException("ms must be a number")).toLong)
+        )
+      )
       dayEntries(days).map(written =>
         js.Dynamic.literal(
           "days" -> written.toVector.map((day, es) =>

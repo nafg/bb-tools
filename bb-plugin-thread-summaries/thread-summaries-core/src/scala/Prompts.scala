@@ -198,10 +198,14 @@ object Prompts:
     * per piece of work. The lines already are what a client may read, so notes are asked for only where an entry joins
     * several, which keeps the answer short.
     */
-  def dayEntries(days: Vector[(String, Vector[String])]): String =
+  def dayEntries(days: Vector[(String, Vector[WorkedStretch])]): String =
+    def numbered(stretches: Vector[WorkedStretch]) =
+      stretches.zipWithIndex.map((s, i) => s"  ${i + 1}. ${if s.underAMinute then "(under a minute) " else ""}${s.line}").mkString("\n")
     s"""Below are the invoice lines of the stretches of work done for a client on each day, numbered. Group each day's
        |stretches into time entries, so the client can see what the different things done were: stretches that were the
        |same piece of work go in one entry, different work in separate entries. Every stretch goes in exactly one entry.
+       |A stretch marked "(under a minute)" is too short for an entry of its own: put it in the day's entry it has most to
+       |do with, and have that entry's notes say what it was too, without saying how long it took.
        |
        |An entry of one stretch needs no notes: its line is used as it is. For an entry of several stretches write its
        |notes from their lines: one paragraph of at most 450 characters, in plain past tense, saying what that work
@@ -214,7 +218,7 @@ object Prompts:
        |${entryMarker(Vector(3))}
        |
        |THE DAYS:
-       |${days.map((day, lines) => s"Day $day:\n" + lines.zipWithIndex.map((l, i) => s"  ${i + 1}. $l").mkString("\n")).mkString("\n\n")}""".stripMargin
+       |${days.map((day, stretches) => s"Day $day:\n${numbered(stretches)}").mkString("\n\n")}""".stripMargin
 
   /** The answer's entries, by day, each with the numbers of its stretches and its notes, which for one stretch are its
     * line; `days` are the days asked about, with their lines. Every stretch of a day must be in exactly one of its

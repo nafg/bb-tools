@@ -135,13 +135,13 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
       orFail(answer.text, Prompts.parseDayNotes(answer.text, days.map(_._1))).view.mapValues(_.take(500)).toMap
     }
 
-  /** Each day's stretches grouped into time entries, one per piece of work, from the lines of that day's stretches:
-    * the numbers (from 1) of the lines each entry covers, and its notes.
+  /** Each day's stretches grouped into time entries, one per piece of work: the numbers (from 1) of the stretches
+    * each entry covers, and its notes.
     */
-  def dayEntries(model: Model, days: Vector[(String, Vector[String])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
+  def dayEntries(model: Model, days: Vector[(String, Vector[WorkedStretch])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
     model.ask(Prompts.EntriesSystem, Prompts.dayEntries(days)).map { answer =>
       store.recordRun("", "entries", model.model, answer.usage)
-      orFail(answer.text, Prompts.parseDayEntries(answer.text, days))
+      orFail(answer.text, Prompts.parseDayEntries(answer.text, days.map((day, stretches) => day -> stretches.map(_.line))))
     }
 
   private def writeSummaries(model: Model, thread: ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =

@@ -5,6 +5,7 @@ import activitycore.{AgentSpan, Window, Session, Sessions}
 import bbplugin.Dyn.{number, str}
 import bbplugin.{BbApi, BbSettingsHandle}
 import billingcore.*
+import threadsummariescore.WorkedStretch
 
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
@@ -1350,7 +1351,7 @@ final class Service(
                               for
                                 groups <- summaries.entries(
                                             windows.groupBy(_.day).toVector.sortBy(_._1)
-                                              .map((day, own) => day -> own.map(w => w -> lines(w.key)))
+                                              .map((day, own) => day -> own.map(w => w -> WorkedStretch(lines(w.key), billableMs(l, w))))
                                           )
                                 plans  <- inTurn(l, groups)
                               yield Right(plans)
@@ -1361,8 +1362,12 @@ final class Service(
         }
     }
 
-  /** The drafts of `groups`, each with its notes, priced as if sent one after another. A group whose time comes to
-    * nothing, given to other threads, goes along with another of its day.
+  /** The billable time of one stretch of the ledger: without its shared time that went to other threads. */
+  private def billableMs(l: LedgerResult, w: Window): Long =
+    Submissions.plan(l.coveredIds, Vector(w), l.recording, store.decisions(), l.bills).totalMs
+
+  /** The drafts of `groups`, each with its notes, priced as if sent one after another. A group with too little time for
+    * an entry goes along with another of its day; a day with no billable time at all has no draft.
     */
   private def inTurn(l: LedgerResult, groups: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
     def drafts(of: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
@@ -1373,16 +1378,9 @@ final class Service(
         yield done :+ p.copy(entries = p.entries.map(_.copy(notes = notes, notesEdited = false, notesFromModel = true)))
       }
     drafts(groups).flatMap { plans =>
-      val (timed, empty) = groups.zip(plans).partition(_._2.entries.nonEmpty)
-      val taken          = empty.flatMap(_._1._1).groupBy(_.day)
-      val whole          =
-        if empty.isEmpty then Future.successful(plans)
-        else
-          val firstOfDay = timed.map(_._1).groupBy(_._1.head.day).view.mapValues(_.head).toMap
-          drafts(timed.map { case (g @ (windows, notes), _) =>
-            val day = windows.head.day
-            if firstOfDay(day) eq g then (windows ++ taken.getOrElse(day, Vector.empty), notes) else g
-          })
+      val proposed = groups.zip(plans).map { case ((windows, notes), p) => ProposedEntry(windows, p.entries.map(_.exactMs).sum, notes) }
+      val kept     = ProposedEntry.joinSlivers(proposed).filter(_.exactMs > 0)
+      val whole    = if kept == proposed then Future.successful(plans) else drafts(kept.map(e => (e.windows, e.notes)))
       for
         ps        <- whole
         increment <- incrementMinutes()
