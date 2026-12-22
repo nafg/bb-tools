@@ -252,7 +252,9 @@ object SessionsView:
   /** `4m`, or `5s of 4m` when that is all that was kept of it. */
   private def keptOf(keptMs: Long, durationMs: Long): String =
     val (kept, whole) = (Durations.short(keptMs), Durations.short(durationMs))
-    if kept == whole then whole else s"$kept of $whole"
+    if kept == whole then whole
+    else if keptMs < 1000 then s"under 1s of $whole"
+    else s"$kept of $whole"
 
   /** Where the time of stretches that their threads did not keep went: `3m 49s to A, 8s to B`; none when they kept
     * it all.
