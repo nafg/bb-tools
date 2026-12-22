@@ -160,6 +160,16 @@ session is in the page's address, so a reload keeps it.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
   days of a send, for checking against double billing.
 
+The **Clients** tab shows what is worked and not paid for, per client and Zoho
+project, in the order it becomes money: shared time to decide, time ready to
+send, time in Zoho on no invoice (entered by hand or sent from bb), and unpaid
+invoices, overdue ones and unsent drafts marked. Time in bb is what a send of
+all of it would bill. A stretch two clients share is under both and counts once
+in the total. Below the table is the time of threads nobody has said are client
+work or not. Zoho is read each time the tab opens; when it cannot be, the tab
+says so instead of showing none. `bb billing clients` and the
+`billing_clients` tool print the same with every unpaid invoice.
+
 The **Submissions** tab lists every send and settle, newest first; any of
 them can be undone, in any order.
 
@@ -175,7 +185,7 @@ Everything on the page is also a `bb billing` command, documented for agents
 in the plugin's skill: `status`, `pending`, `threads`, `plan`, `exclude`,
 `include`, `settle`, `settle-all`, `unsettle`, `notes`, `send`, `skip`,
 `undo`, `submissions`, `assign`, `unbillable`, `clear`, `mapping`,
-`projects`, `project-zoho`, and `report`. Sending from an agent goes through
+`projects`, `project-zoho`, `clients`, and `report`. Sending from an agent goes through
 the `billing_send_thread` tool: it shows the plan in the thread's composer
 and writes to Zoho only when the user confirms there.
 

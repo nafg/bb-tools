@@ -1,6 +1,6 @@
 ---
 name: billing
-description: "Bill recorded bb thread time to Zoho Books: say which Zoho project a bb project or thread bills to, review a thread's stretches of work, settle time shared between threads, send a thread up to a moment after the user confirms, mark a thread settled without billing, and report time sent per customer. Use when the user talks about billing, invoicing, timesheets, client hours, Zoho Books, or which client a thread's work is for."
+description: "Bill recorded bb thread time to Zoho Books: say which Zoho project a bb project or thread bills to, review a thread's stretches of work, settle time shared between threads, send a thread up to a moment after the user confirms, mark a thread settled without billing, report time sent per customer, and list what each client has not paid for, from recorded time to unpaid invoice. Use when the user talks about billing, invoicing, unpaid or overdue invoices, timesheets, client hours, Zoho Books, or which client a thread's work is for."
 ---
 
 # Billing: recorded thread time to Zoho Books
@@ -77,6 +77,16 @@ every thread of it there); else not client work.
   billing anything. `bb billing undo <submission id>` deletes a submission's
   Zoho entries and makes the time unbilled again; `bb billing submissions`
   lists them.
+
+## What clients have not paid for
+
+`bb billing clients`, or the `billing_clients` tool, prints per client and Zoho
+project the shared time to decide, the time ready to send, the time in Zoho on
+no invoice, and each unpaid invoice with its due date; and the time of threads
+nobody has said are client work or not. It reads Zoho each time and changes
+nothing. A shared stretch is listed under every client in it, so the clients'
+times to decide do not add up. If it says Zoho could not be read, say so rather
+than reporting that nothing is owed.
 
 ## Reports
 

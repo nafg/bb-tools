@@ -54,6 +54,10 @@ class OutstandingTest extends munit.FunSuite:
     })
     assertEquals(Outstanding.decode(broken), None)
 
+  test("each amount is as old as its own oldest work"):
+    val u = Unsent(1_800_000, Set(shared, key(2, 4, "a", "b")), Some(moment(5)))
+    assertEquals((u.toDecideSince, u.readySince, u.since), (Some(moment(2)), Some(moment(5)), Some(moment(2))))
+
   test("a client whose Zoho part could not be read still shows its time in bb"):
     assertEquals(sample.copy(zoho = Left("down")).clients.map(_.name), Vector("Acme", "Beta"))
 

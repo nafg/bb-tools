@@ -31,9 +31,9 @@ object ClientsView:
 
     private val nothing: VdomElement = <.td(^.className := cell + " text-muted-foreground", "–")
 
-    /** The day the oldest of it was recorded, opening the session it is in. */
-    private def since(p: Props, o: Outstanding, u: Unsent): TagMod =
-      u.since.whenDefined(s =>
+    /** The day of the oldest work of an amount, opening the session it is in. */
+    private def since(p: Props, o: Outstanding, oldest: Option[Moment]): TagMod =
+      oldest.whenDefined(s =>
         <.button(
           ^.`type`    := "button",
           ^.className := "underline decoration-dotted underline-offset-2 hover:text-foreground",
@@ -44,8 +44,8 @@ object ClientsView:
 
     private def stages(p: Props, o: Outstanding, unsent: Unsent, zoho: Either[String, ZohoOpen]): TagMod =
       TagMod(
-        if unsent.toDecideMs == 0 then nothing else amount(Durations.short(unsent.toDecideMs), since(p, o, unsent)),
-        if unsent.readyMs == 0 then nothing else amount(Durations.short(unsent.readyMs), since(p, o, unsent)),
+        if unsent.toDecideMs == 0 then nothing else amount(Durations.short(unsent.toDecideMs), since(p, o, unsent.toDecideSince)),
+        if unsent.readyMs == 0 then nothing else amount(Durations.short(unsent.readyMs), since(p, o, unsent.readySince)),
         zoho match
           case Left(_)  => TagMod(amount("?"), amount("?"))
           case Right(z) =>
@@ -158,7 +158,7 @@ object ClientsView:
                     ^.key := name,
                     <.td(^.className := "py-1 pr-6", name),
                     <.td(^.className := "py-1 pr-3 text-right font-medium tabular-nums", Durations.short(u.readyMs + u.toDecideMs)),
-                    <.td(^.className := "py-1 text-xs text-muted-foreground", since(p, o, u))
+                    <.td(^.className := "py-1 text-xs text-muted-foreground", since(p, o, u.since))
                   )
                 ))
               )

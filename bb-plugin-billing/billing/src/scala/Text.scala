@@ -119,11 +119,12 @@ object Text:
 
   /** Everything worked and not paid for, stage by stage, per client and Zoho project. */
   def outstanding(o: Outstanding): String =
+    def oldest(m: Option[Moment])             = m.fold("")(s => s" (oldest ${s.day})")
     def inBb(u: Unsent)                       =
       Vector(
-        Option.when(u.toDecideMs > 0)(s"${Durations.short(u.toDecideMs)} shared with other threads, to decide"),
-        Option.when(u.readyMs > 0)(s"${Durations.short(u.readyMs)} ready to send to Zoho")
-      ).flatten.mkString("; ") + u.since.fold("")(s => s" (oldest ${s.day})")
+        Option.when(u.toDecideMs > 0)(s"${Durations.short(u.toDecideMs)} shared with other threads, to decide${oldest(u.toDecideSince)}"),
+        Option.when(u.readyMs > 0)(s"${Durations.short(u.readyMs)} ready to send to Zoho${oldest(u.readySince)}")
+      ).flatten.mkString("; ")
     def inZoho(z: ZohoOpen): Vector[String]   =
       Option.when(z.entries.nonEmpty)(
         s"in Zoho, not invoiced: ${hm(z.minutes * 60_000)} in ${z.entries.size} entries (oldest ${z.entries.map(_.day).min})"
@@ -136,7 +137,7 @@ object Text:
     val unread   = o.zoho.left.toOption.map(e => s"Zoho could not be read, so what is in Zoho or invoiced is not shown: $e")
     val noClient = Option.when(o.noClient.nonEmpty)(section(
       "Not chosen whether client work",
-      o.noClient.map((name, u) => s"$name: ${Durations.short(u.readyMs + u.toDecideMs)}${u.since.fold("")(s => s" (oldest ${s.day})")}")
+      o.noClient.map((name, u) => s"$name: ${Durations.short(u.readyMs + u.toDecideMs)}${oldest(u.since)}")
     ))
     val clients  = o.clients.map(c =>
       section(

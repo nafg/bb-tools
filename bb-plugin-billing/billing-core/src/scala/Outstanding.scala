@@ -9,22 +9,28 @@ final case class ZohoPlace(customerId: String, customerName: String, project: St
 final case class Moment(at: Long, day: String)
 
 /** Recorded time not sent to Zoho: `readyMs`, whose it is being settled, and the shared stretches still `toDecide`.
-  * `since` is where the oldest of it begins.
+  * `readySince` is the first work of the oldest day with time ready.
   */
-final case class Unsent(readyMs: Long, toDecide: Set[BlockKey], since: Option[Moment]):
+final case class Unsent(readyMs: Long, toDecide: Set[BlockKey], readySince: Option[Moment]):
+  def toDecideSince: Option[Moment] = toDecide.minByOption(_.start).map(k => Moment(k.start, k.day))
+  def since: Option[Moment]         = (readySince ++ toDecideSince).minByOption(_.at)
   def toDecideMs: Long = toDecide.iterator.map(k => k.end - k.start).sum
   def isEmpty: Boolean = readyMs == 0 && toDecide.isEmpty
 
   /** Both together; a shared stretch in both counts once. */
   def +(other: Unsent): Unsent =
-    Unsent(readyMs + other.readyMs, toDecide ++ other.toDecide, (since ++ other.since).minByOption(_.at))
+    Unsent(readyMs + other.readyMs, toDecide ++ other.toDecide, (readySince ++ other.readySince).minByOption(_.at))
 
 object Unsent:
   val none: Unsent = Unsent(0, Set.empty, None)
 
   /** What sending everything in `plan` would bill, and what must be decided first. */
   def of(plan: SubmissionPlan): Unsent =
-    Unsent(plan.totalMs, plan.undecided.map(_.key).toSet, plan.windows.minByOption(_.start).map(w => Moment(w.start, w.day)))
+    Unsent(
+      plan.totalMs,
+      plan.undecided.map(_.key).toSet,
+      plan.windows.filter(w => plan.totalsByDay.contains(w.day)).minByOption(_.start).map(w => Moment(w.start, w.day))
+    )
 
 /** Time logged in Zoho that is on no invoice. `day` is its local day. */
 final case class UninvoicedEntry(place: ZohoPlace, day: String, minutes: Long)
@@ -114,7 +120,7 @@ object Outstanding:
     Wire.obj(
       "readyMs"  -> Wire.Num(u.readyMs.toDouble),
       "toDecide" -> Wire.strings(u.toDecide.toVector.map(_.text).sorted),
-      "since"    -> Wire.opt(u.since.map(s => Wire.obj("at" -> Wire.Num(s.at.toDouble), "day" -> Wire.Str(s.day))))
+      "readySince" -> Wire.opt(u.readySince.map(s => Wire.obj("at" -> Wire.Num(s.at.toDouble), "day" -> Wire.Str(s.day))))
     )
 
   /** None when any part cannot be read: a part left out would read as nothing outstanding. */
@@ -129,7 +135,7 @@ object Outstanding:
     def unsent(v: Wire)                                            =
       for
         ready <- num(v, "readyMs"); keys <- each(v, "toDecide")(_.asStr.flatMap(BlockKey.parse))
-        since <- v.field("since").fold(Some(None))(s => num(s, "at").zip(str(s, "day")).map((at, day) => Some(Moment(at, day))))
+        since <- v.field("readySince").fold(Some(None))(s => num(s, "at").zip(str(s, "day")).map((at, day) => Some(Moment(at, day))))
       yield Unsent(ready, keys.toSet, since)
     def entry(v: Wire)                                             =
       for p <- v.field("place").flatMap(place); day <- str(v, "day"); minutes <- num(v, "minutes")
