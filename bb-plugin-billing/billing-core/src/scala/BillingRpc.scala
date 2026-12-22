@@ -5,6 +5,12 @@ object Reply:
   sealed trait Ok
   sealed trait Overview
   sealed trait Plan
+
+  /** The drafts a set of stretches would be sent as, one Zoho entry each. */
+  sealed trait Entries
+
+  /** What was sent of a set of entries, and why the rest was not. */
+  sealed trait Sent
   sealed trait Submission
   sealed trait Deleted
   sealed trait Submissions
@@ -68,6 +74,17 @@ enum BillingRpc[Reply]:
   case Submit(threadId: String, subthreads: Boolean, pick: DraftPick, billed: Boolean, confirmed: Confirmed)
       extends BillingRpc[Reply.Submission]
 
+  /** The draft's stretches grouped into Zoho entries, one per piece of work, each priced as if sent in turn, with its
+    * notes. A model does the grouping, so the reply takes some seconds; nothing is sent or changed.
+    */
+  case PrepareEntries(threadId: String, subthreads: Boolean, pick: DraftPick) extends BillingRpc[Reply.Entries]
+
+  /** Sends entries to Zoho in turn, each as a submission of its own with exactly the notes confirmed: one that would
+    * bill other minutes than were confirmed is refused, and the ones after a failure are not sent.
+    */
+  case SubmitEntries(threadId: String, subthreads: Boolean, entries: Vector[EntryToSend])
+      extends BillingRpc[Reply.Sent]
+
   /** Deletes a submission's Zoho entries and returns its stretches to unbilled. */
   case Undo(submissionId: String) extends BillingRpc[Reply.Deleted]
 
@@ -98,12 +115,12 @@ enum BillingRpc[Reply]:
     */
   def changesWhatIsBilled: Boolean =
     this match
-      case SetExcluded(_, _) | Decide(_, _, _, _) | Undecide(_) | SettleAll(_, _, _) | Submit(_, _, _, _, _) | Undo(_) |
-          Assign(_, _, _) | MarkUnbillable(_) | ClearMapping(_) | SetProjectMapping(_, _) |
-          SetProjectNotClientWork(_, _) => true
+      case SetExcluded(_, _) | Decide(_, _, _, _) | Undecide(_) | SettleAll(_, _, _) | Submit(_, _, _, _, _) |
+          SubmitEntries(_, _, _) | Undo(_) | Assign(_, _, _) | MarkUnbillable(_) | ClearMapping(_) |
+          SetProjectMapping(_, _) | SetProjectNotClientWork(_, _) => true
       case Overview(_) | SessionScreen(_) | SessionShared(_, _) | Draft(_, _, _) | Summarize(_, _, _) |
-          SetNotes(_, _, _) | Audit(_) | Submissions | Catalog(_) | Mapping(_) | ProjectMappings |
-          Report(_, _, _) => false
+          SetNotes(_, _, _) | PrepareEntries(_, _, _) | Audit(_) | Submissions | Catalog(_) | Mapping(_) |
+          ProjectMappings | Report(_, _, _) => false
 
   /** The method name on the wire. */
   def method: String =
@@ -145,6 +162,14 @@ enum BillingRpc[Reply]:
           "pick"       -> pick.encode,
           "billed"     -> Bool(billed),
           "confirmed"  -> confirmed.encode
+        )
+      case PrepareEntries(threadId, subthreads, pick)    =>
+        Wire.obj("threadId" -> Str(threadId), "subthreads" -> Bool(subthreads), "pick" -> pick.encode)
+      case SubmitEntries(threadId, subthreads, entries)  =>
+        Wire.obj(
+          "threadId"   -> Str(threadId),
+          "subthreads" -> Bool(subthreads),
+          "entries"    -> Wire.Arr(entries.map(_.encode))
         )
       case Undo(submissionId)                            => Wire.obj("submissionId" -> Str(submissionId))
       case Audit(submissionId)                           => Wire.obj("submissionId" -> Str(submissionId))
@@ -210,6 +235,8 @@ object BillingRpc:
     "undecide",
     "settleAll",
     "submit",
+    "prepareEntries",
+    "submitEntries",
     "undo",
     "audit",
     "submissions",
@@ -274,6 +301,15 @@ object BillingRpc:
           p         <- pick
           confirmed <- input.field("confirmed").flatMap(Confirmed.decode).toRight("confirmed is required")
         yield Submit(threadId, subthreads, p, flag("billed", default = false), confirmed)
+      case "prepareEntries"    =>
+        for threadId <- required("threadId"); p <- pick yield PrepareEntries(threadId, subthreads, p)
+      case "submitEntries"     =>
+        for
+          threadId <- required("threadId")
+          asked    <- input.field("entries").flatMap(_.asArr).filter(_.nonEmpty).toRight("entries is required")
+          entries   = asked.flatMap(EntryToSend.decode)
+          _        <- Either.cond(entries.length == asked.length, (), "an entry could not be read")
+        yield SubmitEntries(threadId, subthreads, entries)
       case "undo"              => required("submissionId").map(Undo.apply)
       case "audit"             => required("submissionId").map(Audit.apply)
       case "submissions"       => Right(Submissions)

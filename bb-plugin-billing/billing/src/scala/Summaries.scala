@@ -241,6 +241,25 @@ final class Summaries(bb: BbApi, store: Store, threadSummaries: ThreadSummaries)
       _        <- if failures.isEmpty then Future.unit else Future.failed(new RuntimeException(failures.mkString("; ")))
     yield ()
 
+  /** The stretches of each day, with their lines, grouped into time entries: one per piece of work, with its notes. A
+    * day of one stretch is one entry with that stretch's line. In the order of the days, then as the model put them.
+    */
+  def entries(days: Vector[(String, Vector[(Window, String)])]): Future[Vector[(Vector[Window], String)]] =
+    val (alone, several) = days.partition(_._2.size == 1)
+    several.grouped(DaysPerCall)
+      .foldLeft(Future.successful(Map.empty[String, Vector[(Vector[Int], String)]])) { (prior, some) =>
+        for
+          done    <- prior
+          grouped <- threadSummaries.dayEntries(some.map((day, own) => day -> own.map(_._2)))
+        yield done ++ grouped
+      }
+      .map { grouped =>
+        days.flatMap { (day, own) =>
+          if own.size == 1 then own.map((w, line) => Vector(w) -> line)
+          else grouped.getOrElse(day, Vector.empty).map((places, notes) => places.map(own(_)._1) -> notes)
+        }
+      }
+
   /** Days whose notes one call asks for: few enough to be written within the time bb gives a call between plugins. */
   private val DaysPerCall = 5
 

@@ -26,6 +26,13 @@ object ZohoEntries:
   def billedMinutes(exactMs: Long, before: SentThatDay, incrementMinutes: Int): Long =
     math.max(0, roundedUp(before.exactMs + exactMs, incrementMinutes) - before.minutes)
 
+  /** The minutes to bill for each of `exactMs`, one day's entries sent one after another, where `before` was sent. */
+  def billedInTurn(exactMs: Seq[Long], before: SentThatDay, incrementMinutes: Int): Vector[Long] =
+    exactMs.foldLeft((Vector.empty[Long], before)) { case ((billed, sent), ms) =>
+      val minutes = billedMinutes(ms, sent, incrementMinutes)
+      (billed :+ minutes, SentThatDay(sent.exactMs + ms, sent.minutes + minutes))
+    }._1
+
   def logTime(minutes: Long): String = f"${minutes / 60}%02d:${minutes % 60}%02d"
 
   /** A day's stretch lines as one paragraph of notes, each line a sentence of its own. */

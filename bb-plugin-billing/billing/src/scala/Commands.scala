@@ -46,6 +46,8 @@ type Served[R] = R match
   case Reply.SessionShared   => Vector[(LedgerResult, Vector[SharedBlock])]
   case Reply.Plan            => PlanResult
   case Reply.Submission      => SubmissionRecord
+  case Reply.Entries         => Vector[PlanResult]
+  case Reply.Sent            => (Vector[SubmissionRecord], Option[String])
   case Reply.Deleted         => Int
   case Reply.Decided         => Int
   case Reply.Submissions     => SubmissionsReply
@@ -85,6 +87,10 @@ final class Commands(
   def run[R](rpc: BillingRpc[R]): Future[Served[R]] =
     if rpc.changesWhatIsBilled then billingChanges(serve(rpc)) else serve(rpc)
 
+  private def recorded(outcomes: Vector[Service#SubmitOutcome]): Future[Vector[SubmissionRecord]] =
+    val threads = outcomes.flatMap(o => o.submission.rootThreadId +: o.submission.spans.map(_.threadId)).distinct
+    Future.traverse(threads)(t => service.threadTitle(t).map(t -> _)).map(titles => outcomes.map(_.record(titles.toMap)))
+
   private def serve[R](rpc: BillingRpc[R]): Future[Served[R]] =
     rpc match
       case BillingRpc.Overview(since)                       =>
@@ -114,10 +120,15 @@ final class Commands(
       case BillingRpc.Submit(threadId, subthreads, pick, billed, confirmed) =>
         for
           outcome <- service.submit(threadId, subthreads, pick, billed, confirmed).flatMap(orFail)
-          titles  <- Future.traverse((threadId +: outcome.submission.spans.map(_.threadId)).distinct)(t =>
-                       service.threadTitle(t).map(t -> _)
-                     )
-        yield outcome.record(titles.toMap)
+          records <- recorded(Vector(outcome))
+        yield records.head
+      case BillingRpc.PrepareEntries(threadId, subthreads, pick) =>
+        service.prepareEntries(threadId, subthreads, pick).flatMap(orFail)
+      case BillingRpc.SubmitEntries(threadId, subthreads, entries) =>
+        for
+          sent    <- service.submitEntries(threadId, subthreads, entries).flatMap(orFail)
+          records <- recorded(sent.outcomes)
+        yield (records, sent.failure)
       case BillingRpc.Undo(submissionId)                         => service.undo(submissionId).flatMap(orFail)
       case BillingRpc.Audit(submissionId)                        => service.audit(submissionId).flatMap(orFail)
       case BillingRpc.Submissions                                =>

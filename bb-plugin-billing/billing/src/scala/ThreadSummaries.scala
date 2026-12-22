@@ -35,6 +35,21 @@ final class ThreadSummaries(bb: BbApi)(using ExecutionContext):
     call(ThreadSummariesRpc.DayNotes, input)
       .map(_.notes.asInstanceOf[js.Array[js.Dynamic]].iterator.map(n => str(n.day) -> str(n.notes)).toMap)
 
+  /** Each day's stretches grouped into time entries, one per piece of work, from their lines: by day, the places (from
+    * 0) of the lines each entry covers, with its notes.
+    */
+  def dayEntries(days: Vector[(String, Vector[String])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
+    val input = js.Dynamic.literal(
+      "days" -> days.map((day, lines) => js.Dynamic.literal("day" -> day, "lines" -> lines.toJSArray)).toJSArray
+    )
+    call(ThreadSummariesRpc.DayEntries, input).map(
+      _.days.asInstanceOf[js.Array[js.Dynamic]].iterator.map { d =>
+        str(d.day) -> d.entries.asInstanceOf[js.Array[js.Dynamic]].toVector.map(e =>
+          (e.stretches.asInstanceOf[js.Array[Double]].toVector.map(_.toInt - 1), str(e.notes))
+        )
+      }.toMap
+    )
+
   /** Writes the missing and stale lines of the windows, however long that takes; resolves to what went wrong, one
     * message per thread.
     */

@@ -12,14 +12,12 @@ class ZohoEntriesTest extends munit.FunSuite:
 
   /** The minutes billed by each of a day's sends, made one after another. */
   private def sends(increment: Int)(exactMs: Long*): Vector[Long] =
-    exactMs.foldLeft((SentThatDay.nothing, Vector.empty[Long])) { case ((before, billed), ms) =>
-      val minutes = ZohoEntries.billedMinutes(ms, before, increment)
-      (SentThatDay(before.exactMs + ms, before.minutes + minutes), billed :+ minutes)
-    }._2
+    ZohoEntries.billedInTurn(exactMs, SentThatDay.nothing, increment)
 
   test("a day costs the same however many sends it goes out in"):
     assertEquals(sends(1)(605_000, 605_000), Vector(11L, 10L))
     assertEquals(sends(15)(300_000, 300_000, 300_000), Vector(15L, 0L, 0L))
+    assertEquals(ZohoEntries.billedInTurn(Seq(30_000, 60_000), SentThatDay(30_000, 1), 1), Vector(0L, 1L))
     val random = scala.util.Random(1)
     for increment <- Seq(1, 6, 15); _ <- 1 to 200 do
       val parts = Vector.fill(1 + random.nextInt(8))(1L + random.nextInt(3_000_000))

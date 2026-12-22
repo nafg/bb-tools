@@ -33,8 +33,7 @@ object Submissions:
         math.max(0L, math.min(end, w.end) - math.max(start, w.start))
       ).sum
 
-    val days     = intervals.map(_.day).distinct
-    val blocks   = days.flatMap(day => Overlaps.blocks(day, intervals))
+    val blocks   = included.map(_.day).distinct.flatMap(day => Overlaps.blocks(day, intervals))
     val relevant = blocks.filter(b => b.threadIds.exists(t => includedMs(t, b.start, b.end) > 0))
     val decided                          = Decisions.resolve(relevant, decisions)
     val (decidedBlocks, undecidedBlocks) = relevant.partition(b => decided.contains(b.key))

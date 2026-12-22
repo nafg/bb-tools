@@ -1331,6 +1331,123 @@ final class Service(
     confirmed: Confirmed): Future[Either[String, SubmitOutcome]] =
     submitPlan(root, planOf(root, subthreads, pick), billed, confirmed)
 
+  /** The draft `pick` names as the Zoho entries it would go out in, one draft each: its stretches grouped by the piece
+    * of work they were, with the notes for each, priced as if sent in turn. A stretch without a line gets one first.
+    */
+  def prepareEntries(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, Vector[PlanResult]]] =
+    ledger(root, subthreads).flatMap {
+      case Left(e)  => Future.successful(Left(e))
+      case Right(l) =>
+        draft(l, pick.keysOn(l.stretches.map(_.stretch))).flatMap { whole =>
+          if blockers(whole).nonEmpty then Future.successful(Left(blockers(whole).mkString("; ")))
+          else
+            val windows = whole.lines.map(_.window)
+            for
+              failures <- summaries.writeLines(whole.lines.filterNot(_.fromModel).map(_.window))
+              lines    <- summaries.lines(windows)
+              result   <- windows.filterNot(w => lines.contains(w.key)) match
+                            case Vector() =>
+                              for
+                                groups <- summaries.entries(
+                                            windows.groupBy(_.day).toVector.sortBy(_._1)
+                                              .map((day, own) => day -> own.map(w => w -> lines(w.key)))
+                                          )
+                                plans  <- inTurn(l, groups)
+                              yield Right(plans)
+                            case without  =>
+                              val why = if failures.isEmpty then "" else s": ${failures.mkString("; ")}"
+                              Future.successful(Left(s"${without.size} of these stretches could not be summarized$why"))
+            yield result
+        }
+    }
+
+  /** The drafts of `groups`, each with its notes, priced as if sent one after another. A group whose time comes to
+    * nothing, given to other threads, goes along with another of its day.
+    */
+  private def inTurn(l: LedgerResult, groups: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
+    def drafts(of: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
+      of.foldLeft(Future.successful(Vector.empty[PlanResult])) { case (prior, (windows, notes)) =>
+        for
+          done <- prior
+          p    <- draft(l, windows.map(_.key).toSet)
+        yield done :+ p.copy(entries = p.entries.map(_.copy(notes = notes, notesEdited = false, notesFromModel = true)))
+      }
+    drafts(groups).flatMap { plans =>
+      val (timed, empty) = groups.zip(plans).partition(_._2.entries.nonEmpty)
+      val taken          = empty.flatMap(_._1._1).groupBy(_.day)
+      val whole          =
+        if empty.isEmpty then Future.successful(plans)
+        else
+          val firstOfDay = timed.map(_._1).groupBy(_._1.head.day).view.mapValues(_.head).toMap
+          drafts(timed.map { case (g @ (windows, notes), _) =>
+            val day = windows.head.day
+            if firstOfDay(day) eq g then (windows ++ taken.getOrElse(day, Vector.empty), notes) else g
+          })
+      for
+        ps        <- whole
+        increment <- incrementMinutes()
+      yield
+        val sent   = l.target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))
+        val billed = ps.zipWithIndex.groupBy((p, _) => p.entries.head.day).flatMap { (day, own) =>
+          own.map(_._2).zip(
+            ZohoEntries.billedInTurn(own.map(_._1.entries.head.exactMs), sent.getOrElse(day, SentThatDay.nothing), increment)
+          )
+        }
+        ps.zipWithIndex.map { (p, i) =>
+          p.copy(entries = p.entries.map(e =>
+            e.copy(billedMinutes = billed(i), lessMinutes = math.max(0, ZohoEntries.roundedUp(e.exactMs, increment) - billed(i)))
+          ))
+        }
+    }
+
+  /** What was sent of the entries of one confirmation, in turn, and why the rest was not. */
+  final case class SentEntries(outcomes: Vector[SubmitOutcome], failure: Option[String])
+
+  /** Sends each entry as a submission of its own, with the notes confirmed for it, if it still bills the minutes that
+    * were confirmed. Stops at the first that cannot be sent; those before it stand.
+    */
+  def submitEntries(root: String, subthreads: Boolean, entries: Vector[EntryToSend]): Future[Either[String, SentEntries]] =
+    val stretches = entries.flatMap(_.stretches)
+    val badNotes  = entries.flatMap(_.confirmed.entries.map(_.notes)).exists(n =>
+      n.trim.isEmpty || n.trim.length > ZohoEntries.NotesMaxLength
+    )
+    if stretches.distinct.size != stretches.size then Future.successful(Left("a stretch is in more than one of the entries"))
+    else if badNotes then
+      Future.successful(Left(s"every entry needs notes of at most ${ZohoEntries.NotesMaxLength} characters"))
+    else
+      ledger(root, subthreads).flatMap {
+        case Left(e)  => Future.successful(Left(e))
+        case Right(l) =>
+          for
+            whole  <- draft(l, stretches.toSet)
+            unseen <- if blockers(whole).isEmpty then unseenHandEntries(whole) else Future.successful(None)
+            result <- (blockers(whole) ++ unseen).headOption match
+                        case Some(why) => Future.successful(Left(why))
+                        case None      =>
+                          entries.foldLeft(Future.successful(SentEntries(Vector.empty, None))) { (prior, e) =>
+                            prior.flatMap { done =>
+                              if done.failure.nonEmpty then prior
+                              else
+                                sendEntry(root, l, e).map {
+                                  case Right(o)  => done.copy(outcomes = done.outcomes :+ o)
+                                  case Left(why) => done.copy(failure = Some(why))
+                                }
+                            }
+                          }.map(Right(_))
+          yield result
+      }
+
+  /** Sends one entry of the ledger as it stands, if it still is what was confirmed. */
+  private def sendEntry(root: String, l: LedgerResult, e: EntryToSend): Future[Either[String, SubmitOutcome]] =
+    draft(l, e.stretches).flatMap { p =>
+      val same = p.plan.windows.map(_.key).toSet == e.stretches && p.confirmed.billsLike(e.confirmed)
+      p.target.filter(_ => same) match
+        case None         =>
+          Future.successful(Left("What this would send changed after it was confirmed; it was not sent. Look at it again."))
+        case Some(target) =>
+          send(root, p.copy(entries = p.entries.zip(e.confirmed.entries).map((own, c) => own.copy(notes = c.notes))), target)
+    }
+
   /** Sends a priced draft as previewed: cached lines or first messages, never a fresh model run. */
   private def submitPlan(
     root: String,
@@ -1376,8 +1493,11 @@ final class Service(
       case _                               => Future.successful(None)
 
   private def newSubmission(root: String, p: PlanResult, sentTo: Option[ZohoTarget]): Submission =
+    // Several can be made in one millisecond.
+    val id = Iterator.from(0).map(i => s"sub-${js.Date.now().toLong + i}-${root.takeRight(6)}")
+      .find(store.submission(_).isEmpty).get
     Submission(
-      id = s"sub-${js.Date.now().toLong}-${root.takeRight(6)}",
+      id = id,
       rootThreadId = root,
       spans = p.plan.windows.map(w => Span(w.threadId, w.start, w.end)),
       sentTo = sentTo,

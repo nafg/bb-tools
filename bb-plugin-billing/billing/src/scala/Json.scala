@@ -121,6 +121,11 @@ object Json:
           case p: PlanResult => planResult(p, service.blockers(p))
           case _             => ok
       case _: BillingRpc.Submit                         => submission(out)
+      case _: BillingRpc.PrepareEntries                 =>
+        js.Dynamic.literal("plans" -> out.map(p => planResult(p, service.blockers(p))).toJSArray)
+      case _: BillingRpc.SubmitEntries                  =>
+        val (sent, failure) = out
+        js.Dynamic.literal("submissions" -> sent.map(submission).toJSArray, "failure" -> failure.orNull)
       case _: BillingRpc.Undo                           => js.Dynamic.literal("deleted" -> out)
       case _: BillingRpc.SettleAll                      => js.Dynamic.literal("decided" -> out)
       case _: BillingRpc.Audit                          => js.Dynamic.literal("text" -> Text.audit(out))

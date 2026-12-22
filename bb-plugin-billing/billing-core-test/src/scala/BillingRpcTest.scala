@@ -34,6 +34,15 @@ class BillingRpcTest extends FunSuite:
       )
     ),
     BillingRpc.Submit("thr_1", subthreads = true, DraftPick.AllUnbilled, billed = false, Confirmed(None, Vector.empty)),
+    BillingRpc.PrepareEntries("thr_1", subthreads = true, DraftPick.Keys(Set("k1", "k2"))),
+    BillingRpc.SubmitEntries(
+      "thr_1",
+      subthreads = true,
+      Vector(
+        EntryToSend(Set("k1", "k2"), Confirmed(None, Vector(Confirmed.Entry("2026-10-26", 12, "Fixed printing.")))),
+        EntryToSend(Set("k3"), Confirmed(None, Vector(Confirmed.Entry("2026-10-26", 0, "Added search."))))
+      )
+    ),
     BillingRpc.Undo("sub_1"),
     BillingRpc.Audit("sub_1"),
     BillingRpc.Submissions,
