@@ -1096,8 +1096,18 @@ object SessionsView:
         ClockPx + (if inLanes.nonEmpty then LanesPx else 0)
       )
       val width    = cols.left(layout.columns) + 20
-      // Every thread of every column is named in the header: as tall as the column with the most threads.
-      val headerHeight = headerPx(byColumn.map(_._2.length).maxOption.getOrElse(1))
+      // Each column's time left to bill heads it, then every thread in it by name: as tall as the column with the most
+      // threads.
+      val headerHeight = headerPx(1 + byColumn.map(_._2.length).maxOption.getOrElse(1))
+      // The unbilled time of a column's threads: what can be sent now, and what waits on a shared-time decision.
+      def leftIn(boxes: Vector[PlacedBox]): (Long, Long) =
+        val open    = boxes.flatMap(_.own).flatMap(_.mark.members)
+          .filter(m => th.bills(m.window.threadId) && m.state == StretchState.Unbilled)
+        val waiting = open.flatMap(m =>
+          undecidedIn(runs, m.window).flatMap(_.blocks).filter(_.toDecide)
+            .map(b => math.max(0L, math.min(b.end, m.window.end) - math.max(b.start, m.window.start)))
+        ).sum
+        (open.map(m => kept(m.window.key)).sum - waiting, waiting)
       val header   = <.div(
         ^.className := "sticky top-0 z-40 border-b border-border bg-background",
         ^.style     := js.Dynamic.literal("height" -> headerHeight, "width" -> width),
@@ -1125,12 +1135,29 @@ object SessionsView:
               "height" -> (headerHeight - 4)
             ),
             if folded then fold
-            else names.zipWithIndex.map { (t, i) =>
+            else <.div(
+              ^.className := "flex items-center gap-1 whitespace-nowrap",
+              ^.style     := js.Dynamic.literal("height" -> HeaderRowPx),
+              fold,
+              leftIn(boxes) match
+                case (0, 0)           =>
+                  <.span(^.className := "text-muted-foreground", if names.exists(t => th.bills(t.id)) then "nothing left to bill" else "")
+                case (ready, waiting) =>
+                  <.span(
+                    ^.className := "truncate text-[11px] font-bold",
+                    <.span(^.className := "text-blue-700 dark:text-blue-400", s"${Durations.short(ready)} unbilled").when(ready > 0),
+                    <.span(
+                      ^.className := "text-amber-700 dark:text-amber-400",
+                      s"${if ready > 0 then " + " else ""}${Durations.short(waiting)} shared"
+                    ).when(waiting > 0)
+                  )
+            ),
+            if folded then EmptyVdom
+            else names.map { t =>
               <.div(
                 ^.key       := t.id,
                 ^.className := "flex items-center gap-1",
                 ^.style     := js.Dynamic.literal("height" -> HeaderRowPx),
-                fold.when(i == 0),
                 <.button(
                   ^.`type`    := "button",
                   ^.className := "min-w-0 flex-1 truncate text-left font-semibold hover:underline",

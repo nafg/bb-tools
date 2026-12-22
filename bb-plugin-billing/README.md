@@ -116,7 +116,8 @@ session is in the page's address, so a reload keeps it.
   changes.
 - **A draft is the ticked stretches.** Click a stretch to tick or untick it;
   "leave out" strikes a stretch out of every send until "put back". A line
-  that stays in view says how much is ticked. "Bill in Zoho…" there opens a
+  that stays in view says how much is ticked, and each column is headed by the
+  time its threads have left to bill, shared time still to decide apart. "Bill in Zoho…" there opens a
   dialog in which a model has grouped the ticked stretches into Zoho
   entries, one per piece of work (`dayEntries` in
   `bb-plugin-thread-summaries`), each with its time and its notes, which can
