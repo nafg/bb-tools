@@ -953,9 +953,10 @@ object ReviewPage:
       )
     <.div(
       // A size container, so a box inside can be as tall as the part of the page that shows (`100cqh`).
-      ^.className := "h-full overflow-auto p-4 [container-type:size] md:p-5",
+      // The space at its top is the content's own: as its padding, what scrolls by would show there above a sticky line.
+      ^.className := "h-full overflow-auto px-4 pb-4 [container-type:size] md:px-5 md:pb-5",
       <.div(
-        ^.className := (if tab == "sessions" then "w-full space-y-4" else "mx-auto w-full max-w-5xl space-y-4"),
+        ^.className := "w-full space-y-4 pt-4 md:pt-5" + (if tab == "sessions" then "" else " mx-auto max-w-5xl"),
         <.div(
           ^.className := "flex gap-1 border-b border-border",
           tabButton("bill", "To bill"),

@@ -1486,8 +1486,7 @@ object SessionsView:
       val gone     = givenOf(s)
       val idle     = s.busy || s.decisionSaves > 0 || parts.isEmpty
       <.div(
-        // The shadow covers what scrolls by in the page's padding above it.
-        ^.className := "sticky top-0 z-50 flex h-9 items-center gap-2 overflow-hidden whitespace-nowrap border-b border-border bg-background text-xs shadow-[0_-1.5rem_0_0_var(--background)]",
+        ^.className := "sticky top-0 z-50 flex h-9 items-center gap-2 overflow-hidden whitespace-nowrap border-b border-border bg-background text-xs",
         <.progress(^.className := "h-1.5 w-24", VdomAttr("max") := math.max(1, tickable.length), ^.value := chosen.length.toString),
         <.span(
           ^.className := "tabular-nums",
