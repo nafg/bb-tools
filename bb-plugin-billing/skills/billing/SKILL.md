@@ -1,18 +1,17 @@
 ---
 name: billing
-description: "Bill recorded bb thread time to Zoho Books: say which Zoho project a bb project or thread bills to, review a thread's stretches of work, settle time shared between threads, send a thread up to a moment after the user confirms, mark a thread settled without billing, report time sent per customer, and list what each client has not paid for, from recorded time to unpaid invoice. Use when the user talks about billing, invoicing, unpaid or overdue invoices, timesheets, client hours, Zoho Books, or which client a thread's work is for."
+description: "Bill recorded bb thread time to Zoho Books: say which Zoho project a bb project or thread bills to, review a thread's stretches of work, settle time shared between threads, send a thread after the user confirms, mark a thread settled without billing, report time sent per customer, and list what each client has not paid for, from recorded time to unpaid invoice. Use when the user talks about billing, invoicing, unpaid or overdue invoices, timesheets, client hours, Zoho Books, or which client a thread's work is for."
 ---
 
 # Billing: recorded thread time to Zoho Books
 
 bb records when each thread has the user's attention (speaking, typing,
 reading). Nothing is logged by hand. The state is the set of **submissions**:
-each records the exact stretches of recording it sent to Zoho (or settled
-without billing) and the Zoho entries it made. A stretch is billed when a
-submission covers it, and not otherwise; there is no "billed until". A
-submission is made by choosing stretches, normally everything unbilled **up
-to a moment**, and sending them as one Zoho Books time entry per calendar
-day, with a summary of what the user did. Archiving a thread is the natural
+each records exactly the time it sent to Zoho (or settled without billing) and
+the Zoho entry it made. Time is billed when a submission covers it, and not
+otherwise. You send by choosing stretches, normally everything unbilled; they
+go out as one Zoho Books time entry per calendar day, each a submission of its
+own, with a summary of what the user did. Archiving a thread is the natural
 time to bill it; an open thread can be billed at any time. Any submission can
 be undone, in any order. You can do all of it with `bb billing …`, except
 that sending always pauses for the user to confirm.
@@ -27,6 +26,8 @@ every thread of it there); else not client work.
   `bb billing project-zoho <bb project> --add <zoho project> [--task <task>]`
   adds one; `--remove <zoho project>` drops it. `bb billing projects` lists
   the Zoho projects and tasks (`--refresh` fetches from Zoho).
+  `bb billing project-unbillable <bb project> [--off]` marks a whole bb project
+  not client work.
 - `bb billing assign --project <name|id> --task <name|id> [--thread <id>]`
   chooses for one thread (and its descendants without their own choice).
   `bb billing unbillable` marks a thread not client work; `bb billing clear`
@@ -37,9 +38,9 @@ every thread of it there); else not client work.
 
 - `bb billing pending`: archived client threads that still have unbilled
   recorded time. Each needs billing or `skip`.
-- `bb billing threads [--since yyyy-MM-dd]`: every thread with recorded time
-  as a tree by bb project, with where it bills, what is unbilled, and what
-  submissions already cover.
+- `bb billing threads`: every thread with recorded time as a tree by bb
+  project, with where it bills, what is unbilled, and what submissions already
+  cover. Both cover everything ever recorded, unless `--since yyyy-MM-dd`.
 
 ## Reviewing and sending a thread
 
@@ -58,8 +59,9 @@ every thread of it there); else not client work.
   (already invoiced by hand, not client work); `include` puts it back.
 - A shared stretch is a span when two or more threads were open at once; it
   needs the user's decision when a client thread is involved. Ask who gets
-  it; do not guess. `bb billing settle <thread> <key> --to <thread>` gives it
-  all to one thread; `--split <thread>=<minutes>,…` divides it; `--nobody`
+  it; do not guess. `bb billing settle <key> --to <thread>` gives it all to one
+  thread; `--split <thread>=<minutes>,…,<thread>=rest` divides it, the last
+  getting what the others leave (`nobody=rest` when nobody should); `--nobody`
   bills none. `bb billing settle-all <thread>` gives every stretch that has
   exactly one client thread to it. `bb billing unsettle <key>` takes one back.
 - `bb billing notes <thread> <yyyy-MM-dd> <text>` replaces one entry's notes.
@@ -76,7 +78,8 @@ every thread of it there); else not client work.
 - `bb billing skip <thread> [--keys …]` marks the draft settled without
   billing anything. `bb billing undo <submission id>` deletes a submission's
   Zoho entries and makes the time unbilled again; `bb billing submissions`
-  lists them.
+  lists them. `bb billing audit <submission id>` says whether one billed time
+  that was already in Zoho.
 
 ## What clients have not paid for
 

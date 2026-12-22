@@ -19,24 +19,27 @@ function useBillingRpc(): RpcCall {
   return (method, input) => rpc.call(method as never, input as never);
 }
 
-/** The latest message the backend published on the billing channel; the Scala core decodes it. */
-function useBillingEvent(): RealtimeEvent | null {
-  const [event, setEvent] = useState<RealtimeEvent | null>(null);
-  useRealtime("billing", (payload) => setEvent((prev) => ({ seq: (prev?.seq ?? 0) + 1, payload })));
-  return event;
+/** The last messages the backend published on the billing channel, oldest first; the Scala core decodes them. Several
+ * can arrive before a render, so one alone would lose the others. */
+function useBillingEvents(): RealtimeEvent[] {
+  const [events, setEvents] = useState<RealtimeEvent[]>([]);
+  useRealtime("billing", (payload) =>
+    setEvents((prev) => [...prev.slice(-99), { seq: (prev.at(-1)?.seq ?? 0) + 1, payload }]),
+  );
+  return events;
 }
 
 function PageSlot({ subPath }: { subPath: string }) {
   const call = useBillingRpc();
   const navigate = useBbNavigate();
-  const event = useBillingEvent();
+  const events = useBillingEvents();
   return (
     <ReviewPage
       call={call}
       subPath={subPath}
       navigate={(next) => navigate.toPluginPanel(PANEL_PATH, { subPath: next })}
       openThread={(threadId) => navigate.toThread(threadId)}
-      event={event}
+      events={events}
     />
   );
 }

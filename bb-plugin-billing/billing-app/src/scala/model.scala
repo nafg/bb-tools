@@ -1,6 +1,6 @@
 package billingapp
 
-import billingcore.{Confirmed, StretchState, SubmissionRecord, ThreadAccount, Wire, WireJs}
+import billingcore.{Durations, StretchState, SubmissionRecord, ThreadAccount, Wire, WireJs}
 
 import scala.scalajs.js
 
@@ -57,21 +57,6 @@ trait OverviewResult extends js.Object:
   val warnings: js.Array[String]
   val recorder: RecorderInfo
 
-trait WindowJs extends js.Object:
-  val key: String
-  val threadId: String
-  val title: String
-  val day: String
-  val start: Double
-  val end: Double
-  val durationMs: Double
-  val summary: String
-  val fromModel: Boolean
-  val excluded: Boolean
-
-  /** The conversation during the stretch: the user's turns, the agent's replies, and the agent's work. */
-  val messages: js.Array[UserMessageJs]
-
 trait UserMessageJs extends js.Object:
   val at: Double
   val seq: String
@@ -118,11 +103,14 @@ trait PlanJs extends js.Object:
   val root: js.Any
   val target: Target | Null
   val timeZone: String
-  val windows: js.Array[WindowJs]
+  val windows: js.Array[LedgerStretchJs]
   val entries: js.Array[EntryJs]
   val totalMs: Double
   val handEntered: js.Array[HandEnteredJs]
   val blockers: js.Array[String]
+
+  /** The `billingcore.Confirmed` that confirming it agrees to, in its wire form, or null when it is blocked. */
+  val toSend: js.Any
 
 /** The drafts a set of stretches would go out in, each making one Zoho entry. */
 trait EntriesJs extends js.Object:
@@ -143,9 +131,6 @@ def required[A](value: js.Any, decode: Wire => Option[A]): A =
     throw IllegalStateException("This page cannot read what the billing plugin sent it. Reload the page.")
   )
 
-/** What confirming the plan agrees to, read from the plan as the server sent it. */
-def confirmedOf(plan: PlanJs): Confirmed = required(plan, Confirmed.decode)
-
 trait LedgerStretchJs extends js.Object:
   val key: String
   val threadId: String
@@ -155,8 +140,12 @@ trait LedgerStretchJs extends js.Object:
   val end: Double
   val durationMs: Double
 
-  /** How much of it is its thread's own to bill: all but what shared-stretch decisions gave away. */
-  val keptMs: Double
+  /** How much of it is its thread's own to bill, how much is decided to be nobody's, and how much each other thread
+    * has, by its id. The rest is shared and undecided.
+    */
+  val ownMs: Double
+  val nobodyMs: Double
+  val others: js.Dictionary[Double]
   val summary: String
   val fromModel: Boolean
 
@@ -220,7 +209,7 @@ trait ReportResult extends js.Object:
   val markdown: String
   val lines: js.Array[ReportLine]
 
-/** The latest message on the "billing" realtime channel; `seq` grows with each one. */
+/** A message on the "billing" realtime channel; `seq` grows with each one. */
 trait RealtimeEventJs extends js.Object:
   val seq: Int
   val payload: js.Any
@@ -230,7 +219,9 @@ trait ReviewPageProps extends js.Object:
   val subPath: String
   val navigate: js.Function1[String, Unit]
   val openThread: js.Function1[String, Unit]
-  val event: RealtimeEventJs | Null
+
+  /** The last ones, oldest first. */
+  val events: js.Array[RealtimeEventJs]
 
 trait AssignPanelProps extends js.Object:
   val threadId: String
@@ -298,6 +289,15 @@ def stamp(ms: Double, timeZone: String): String = stampWords(ms, timeZone)
 
 def hoursMinutes(ms: Double): String = billingcore.Durations.hoursMinutes(ms.toLong)
 
+/** Where the time of `stretches` went that is not their threads' to bill: `3m 49s to A, 8s to nobody`; none when it is
+  * all theirs. `others` is what each other thread has of it.
+  */
+def whereItWent(others: Iterable[(String, Long)], nobodyMs: Long, title: String => String): Option[String] =
+  val to    = others.groupMapReduce(_._1)(_._2)(_ + _).toVector.filter(_._2 > 0).sortBy(-_._2)
+  val parts = to.map((t, ms) => s"${Durations.toTheSecond(ms)} to ${title(t)}") ++
+    Option.when(nobodyMs > 0)(s"${Durations.toTheSecond(nobodyMs)} to nobody")
+  Option.when(parts.nonEmpty)(parts.mkString(", "))
+
 /** The session screen's signals. The server read them with the same parser, so a rejection here cannot happen in
   * practice; it would show no signals, which only takes away an aid.
   */
@@ -307,10 +307,8 @@ def signalsOf(screen: SessionScreenJs): Vector[activitycore.Signal] =
 /** The accounts of a reply. Each is required: without its account a thread would pass for one that bills nobody. */
 def accounts(values: js.Array[js.Any]): Vector[ThreadAccount] = values.toVector.map(required(_, ThreadAccount.decode))
 
-/** The record behind a value of the wire; a value the codec does not know is dropped. */
-
-def recordOf(value: js.Any): Option[SubmissionRecord]           = SubmissionRecord.decode(WireJs.fromJs(value))
-def records(values: js.Array[js.Any]): Vector[SubmissionRecord] = values.toVector.flatMap(recordOf)
+def recordOf(value: js.Any): SubmissionRecord                   = required(value, SubmissionRecord.decode)
+def records(values: js.Array[js.Any]): Vector[SubmissionRecord] = values.toVector.map(recordOf)
 
 trait SessionRefJs extends js.Object:
   val start: Double
@@ -319,20 +317,6 @@ trait SessionRefJs extends js.Object:
 
   /** Unbilled time on threads that bill, in this session. */
   val unbilledMs: Double
-
-/** One billing root's shared stretches in a session, decided or not, from the root's own ledger. */
-trait RootSharedJs extends js.Object:
-  val root: String
-
-  /** `billingcore.SharedBlock`s in their wire form. */
-  val blocks: js.Array[js.Any]
-
-trait SessionSharedJs extends js.Object:
-  val roots: js.Array[RootSharedJs]
-
-trait DecidedJs extends js.Object:
-  /** How many shared stretches were decided. */
-  val decided: Double
 
 trait SessionScreenJs extends js.Object:
   val timeZone: String
@@ -345,6 +329,11 @@ trait SessionScreenJs extends js.Object:
   /** `billingcore.ThreadAccount`s in their wire form. */
   val threads: js.Array[js.Any]
   val stretches: js.Array[LedgerStretchJs]
+
+  /** The session's shared stretches with a client thread in them, decided or not: `billingcore.SharedBlock`s in their
+    * wire form.
+    */
+  val shared: js.Array[js.Any]
 
   /** When each submission was made, by id (epoch milliseconds). */
   val submissions: js.Dictionary[Double]

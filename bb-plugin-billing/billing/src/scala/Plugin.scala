@@ -53,7 +53,7 @@ def plugin(bb: BbApi): Unit =
 
   Rpc.register(bb, service, commands)
   Cli.register(bb, service, commands, projectMappings, zoho, summaries)
-  AgentTools.register(bb, service, commands)
+  AgentTools.register(bb, commands)
 
   // A page open across a reload refreshes, so it stops waiting on summary runs the old plugin took with it.
   changes(Change.Restarted)
@@ -119,11 +119,11 @@ private object Rpc:
           case BillingRpc.Summarize(threadId, subthreads, pick) =>
             service.startSummaries(threadId, subthreads, pick)
             Future.successful(Json.ok)
-          case rpc                                              => run(service, commands, rpc)
+          case rpc                                              => run(commands, rpc)
         }.toJSPromise
       })
     }
     bb.rpc.register(contract, handlers)
 
-  private def run[R](service: Service, commands: Commands, rpc: BillingRpc[R]): Future[js.Any] =
-    commands.run(rpc).map(out => Json.reply(service, rpc, out))
+  private def run[R](commands: Commands, rpc: BillingRpc[R]): Future[js.Any] =
+    commands.run(rpc).map(out => Json.reply(rpc, out))

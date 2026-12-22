@@ -111,23 +111,21 @@ object Json:
     )
 
   /** The reply of a request as the page reads it. */
-  def reply[R](service: Service, rpc: BillingRpc[R], out: Served[R]): js.Any =
+  def reply[R](rpc: BillingRpc[R], out: Served[R]): js.Any =
     rpc match
       case _: BillingRpc.Overview                       => overview(out)
       case _: BillingRpc.SessionScreen                  => sessionScreen(out)
-      case _: BillingRpc.SessionShared                  => sessionShared(out)
       case _: (BillingRpc.Draft | BillingRpc.Summarize) =>
         out match
-          case p: PlanResult => planResult(p, service.blockers(p))
+          case p: PlanResult => planResult(p)
           case _             => ok
-      case _: BillingRpc.Submit                         => submission(out)
+      case _: BillingRpc.Settle                         => submission(out)
       case _: BillingRpc.PrepareEntries                 =>
-        js.Dynamic.literal("plans" -> out.map(p => planResult(p, service.blockers(p))).toJSArray)
+        js.Dynamic.literal("plans" -> out.map(planResult).toJSArray)
       case _: BillingRpc.SubmitEntries                  =>
         val (sent, failure) = out
         js.Dynamic.literal("submissions" -> sent.map(submission).toJSArray, "failure" -> failure.orNull)
       case _: BillingRpc.Undo                           => js.Dynamic.literal("deleted" -> out)
-      case _: BillingRpc.SettleAll                      => js.Dynamic.literal("decided" -> out)
       case _: BillingRpc.Audit                          => js.Dynamic.literal("text" -> Text.audit(out))
       case _: BillingRpc.Submissions.type               =>
         js.Dynamic.literal("timeZone" -> out.timeZone, "submissions" -> out.submissions.map(submission).toJSArray)
@@ -139,7 +137,7 @@ object Json:
         ).toJSArray)
       case _: BillingRpc.Report                         => report(out)
       case _: BillingRpc.Outstanding.type               => WireJs.toJs(out.encode)
-      case _: (BillingRpc.SetExcluded | BillingRpc.SetNotes | BillingRpc.Decide | BillingRpc.Undecide |
+      case _: (BillingRpc.SetExcluded | BillingRpc.SetNotes | BillingRpc.Decide |
             BillingRpc.Assign | BillingRpc.MarkUnbillable | BillingRpc.ClearMapping | BillingRpc.SetProjectMapping |
             BillingRpc.SetProjectNotClientWork) =>
         ok
@@ -152,27 +150,6 @@ object Json:
   def recorder(s: RecorderStatus): js.Dynamic =
     js.Dynamic.literal("available" -> s.available, "error" -> s.error.orNull, "status" -> s.status.orNull)
 
-  private def windowLine(l: WindowLine, titles: Map[String, String]): js.Dynamic =
-    js.Dynamic.literal(
-      "key"        -> l.window.key,
-      "threadId"   -> l.window.threadId,
-      "title"      -> titles.getOrElse(l.window.threadId, l.window.threadId),
-      "day"        -> l.window.day,
-      "start"      -> l.window.start.toDouble,
-      "end"        -> l.window.end.toDouble,
-      "durationMs" -> l.window.durationMs.toDouble,
-      "summary"    -> l.summary,
-      "fromModel"  -> l.fromModel,
-      "messages"   -> l.messages.map(m =>
-        js.Dynamic.literal(
-          "at"      -> m.at.toDouble,
-          "seq"     -> m.seq,
-          "speaker" -> m.speaker.toString,
-          "text"    -> m.text.take(if m.speaker == Speaker.Work then 200 else 600)
-        )
-      ).toJSArray
-    )
-
   def message(m: Message): js.Dynamic =
     js.Dynamic.literal(
       "at"      -> m.at.toDouble,
@@ -182,7 +159,7 @@ object Json:
     )
 
   def stretchLine(ln: LedgerLine, titles: Map[String, String]): js.Dynamic =
-    val w = ln.stretch.window
+    val w = ln.window
     js.Dynamic.literal(
       "key"        -> w.key,
       "threadId"   -> w.threadId,
@@ -191,7 +168,9 @@ object Json:
       "start"      -> w.start.toDouble,
       "end"        -> w.end.toDouble,
       "durationMs" -> w.durationMs.toDouble,
-      "keptMs"     -> ln.stretch.keptMs.toDouble,
+      "ownMs"      -> ln.stretch.ownMs.toDouble,
+      "nobodyMs"   -> ln.stretch.nobodyMs.toDouble,
+      "others"     -> js.Dictionary(ln.stretch.others.toSeq.map((t, ms) => t -> ms.toDouble)*),
       "summary"    -> ln.summary,
       "fromModel"  -> ln.fromModel,
       "state"      -> WireJs.toJs(ln.stretch.state.encode),
@@ -213,34 +192,26 @@ object Json:
       "current"   -> r.chosen.fold(-1)(c => r.sessions.indexWhere(_.start == c.start)),
       "threads"   -> r.threads.map(thread).toJSArray,
       "stretches"   -> r.stretches.map(stretchLine(_, r.titles)).toJSArray,
+      "shared"      -> r.shared.map(b => WireJs.toJs(b.encode)).toJSArray,
       "submissions" -> js.Dictionary(r.submissionStamps.toSeq.map((id, at) => id -> at.toDouble)*),
       "summarizing" -> r.summarizing.toJSArray,
       "signals"     -> r.signals.map(activitycore.ActivityJson.signal).toJSArray
-    )
-
-  /** Each root's undecided shared stretches, as the page decides them: in the root's own ledger. */
-  def sessionShared(roots: Vector[(LedgerResult, Vector[SharedBlock])]): js.Dynamic =
-    js.Dynamic.literal(
-      "roots" -> roots.map((l, blocks) =>
-        js.Dynamic.literal("root" -> l.root.threadId, "blocks" -> blocks.map(b => WireJs.toJs(b.encode)).toJSArray)
-      ).toJSArray
     )
 
   /** A plan as the send confirmation shows it: the stretches without their conversations, which the form does not show
     * and which take a long thread's request past bb's 64 KiB limit on a request for input.
     */
   def sendConfirmation(p: PlanResult): js.Dynamic =
-    planResult(p.copy(lines = p.lines.map(_.copy(messages = Vector.empty))), Vector.empty)
+    planResult(p.copy(lines = p.lines.map(_.copy(messages = Vector.empty))))
 
-  def planResult(p: PlanResult, blockers: Vector[String]): js.Dynamic =
-    val coveredIds = p.covered.map(_.threadId).toSet
+  def planResult(p: PlanResult): js.Dynamic =
     js.Dynamic.literal(
       "root"        -> thread(p.root),
       "covered"     -> p.covered.map(thread).toJSArray,
       "leftOut"     -> p.leftOut.map((t, why) => js.Dynamic.literal("thread" -> thread(t), "why" -> why)).toJSArray,
       "target"      -> p.target.map(targetJs).orNull,
       "timeZone"    -> p.calendar.timeZone,
-      "windows"     -> p.lines.map(windowLine(_, p.titles)).toJSArray,
+      "windows"     -> p.lines.map(stretchLine(_, p.titles)).toJSArray,
       "entries"     -> p.entries.map { e =>
         js.Dynamic.literal(
           "day"            -> e.day,
@@ -268,6 +239,6 @@ object Json:
         )
       }.toJSArray,
       "handEnteredError" -> p.handEnteredError.orNull,
-      "blockers"         -> blockers.toJSArray,
-      "coveredIds"       -> coveredIds.toSeq.toJSArray
+      "blockers"         -> p.blockers.toJSArray,
+      "toSend"           -> p.toSend.fold(_ => null, c => WireJs.toJs(c.encode))
     )

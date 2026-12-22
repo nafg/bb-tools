@@ -8,13 +8,13 @@ final case class ZohoPlace(customerId: String, customerName: String, project: St
 /** A moment and its local day. */
 final case class Moment(at: Long, day: String)
 
-/** Recorded time not sent to Zoho: `readyMs`, whose it is being settled, and the shared stretches still `toDecide`.
-  * `readySince` is the first work of the oldest day with time ready.
+/** Recorded time not sent to Zoho: `readyMs`, whose it is being settled, and the shared stretches still `toDecide`,
+  * each with how much of it is undecided. `readySince` is the first work of the oldest day with time ready.
   */
-final case class Unsent(readyMs: Long, toDecide: Set[BlockKey], readySince: Option[Moment]):
-  def toDecideSince: Option[Moment] = toDecide.minByOption(_.start).map(k => Moment(k.start, k.day))
+final case class Unsent(readyMs: Long, toDecide: Map[BlockKey, Long], readySince: Option[Moment]):
+  def toDecideSince: Option[Moment] = toDecide.keys.minByOption(_.start).map(k => Moment(k.start, k.day))
   def since: Option[Moment]         = (readySince ++ toDecideSince).minByOption(_.at)
-  def toDecideMs: Long = toDecide.iterator.map(k => k.end - k.start).sum
+  def toDecideMs: Long = toDecide.values.sum
   def isEmpty: Boolean = readyMs == 0 && toDecide.isEmpty
 
   /** Both together; a shared stretch in both counts once. */
@@ -22,13 +22,13 @@ final case class Unsent(readyMs: Long, toDecide: Set[BlockKey], readySince: Opti
     Unsent(readyMs + other.readyMs, toDecide ++ other.toDecide, (readySince ++ other.readySince).minByOption(_.at))
 
 object Unsent:
-  val none: Unsent = Unsent(0, Set.empty, None)
+  val none: Unsent = Unsent(0, Map.empty, None)
 
   /** What sending everything in `plan` would bill, and what must be decided first. */
   def of(plan: SubmissionPlan): Unsent =
     Unsent(
       plan.totalMs,
-      plan.undecided.map(_.key).toSet,
+      plan.undecided.map(b => b.key -> b.undecidedMs).toMap,
       plan.windows.filter(w => plan.totalsByDay.contains(w.day)).minByOption(_.start).map(w => Moment(w.start, w.day))
     )
 
@@ -119,7 +119,7 @@ object Outstanding:
   private def encodeUnsent(u: Unsent): Wire =
     Wire.obj(
       "readyMs"  -> Wire.Num(u.readyMs.toDouble),
-      "toDecide" -> Wire.strings(u.toDecide.toVector.map(_.text).sorted),
+      "toDecide" -> Wire.Obj(u.toDecide.toVector.map((k, ms) => k.text -> Wire.Num(ms.toDouble)).sortBy(_._1)),
       "readySince" -> Wire.opt(u.readySince.map(s => Wire.obj("at" -> Wire.Num(s.at.toDouble), "day" -> Wire.Str(s.day))))
     )
 
@@ -134,9 +134,10 @@ object Outstanding:
       yield ZohoPlace(id, name, project)
     def unsent(v: Wire)                                            =
       for
-        ready <- num(v, "readyMs"); keys <- each(v, "toDecide")(_.asStr.flatMap(BlockKey.parse))
+        ready <- num(v, "readyMs")
+        keys  <- v.field("toDecide").flatMap(_.asObj).flatMap(ks => all(ks.map((k, ms) => BlockKey.parse(k).zip(ms.asNum.map(_.toLong)))))
         since <- v.field("readySince").fold(Some(None))(s => num(s, "at").zip(str(s, "day")).map((at, day) => Some(Moment(at, day))))
-      yield Unsent(ready, keys.toSet, since)
+      yield Unsent(ready, keys.toMap, since)
     def entry(v: Wire)                                             =
       for p <- v.field("place").flatMap(place); day <- str(v, "day"); minutes <- num(v, "minutes")
       yield UninvoicedEntry(p, day, minutes)

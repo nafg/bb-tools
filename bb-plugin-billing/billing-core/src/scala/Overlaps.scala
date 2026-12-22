@@ -23,18 +23,18 @@ object BlockKey:
       case _                               => None
 
 object Overlaps:
-  /** A segment between two consecutive boundaries with the threads attended during it. */
-  private final case class Segment(start: Long, end: Long, active: Set[String])
-
-  private def segments(intervals: Seq[DayInterval]): Vector[Segment] =
-    val bounds = intervals.iterator.flatMap(i => Iterator(i.start, i.end)).toVector.distinct.sorted
-    val lasting = intervals.filter(i => i.start < i.end)
+  /** One day's recording cut wherever the set of threads attended changes, in time order: spans of one thread alone
+    * and of several together. Time nobody was recorded in is in none of them.
+    */
+  def attended(day: String, intervals: Seq[DayInterval]): Vector[OverlapBlock] =
+    val lasting = intervals.filter(i => i.day == day && i.start < i.end)
+    val bounds  = lasting.iterator.flatMap(i => Iterator(i.start, i.end)).toVector.distinct.sorted
     val begins  = lasting.groupMap(_.start)(_.threadId)
     val ends    = lasting.groupMap(_.end)(_.threadId)
     // How many of each thread's intervals are open; one thread's own may overlap.
     val open    = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
     var active  = Set.empty[String]
-    bounds.zip(bounds.drop(1)).map { case (s, e) =>
+    bounds.zip(bounds.drop(1)).map { (s, e) =>
       ends.getOrElse(s, Nil).foreach { t =>
         open(t) -= 1
         if open(t) == 0 then active -= t
@@ -43,11 +43,9 @@ object Overlaps:
         open(t) += 1
         active += t
       }
-      Segment(s, e, active)
-    }.filter(_.active.nonEmpty)
+      OverlapBlock(day, s, e, active)
+    }.filter(_.threadIds.nonEmpty)
 
   /** The overlap blocks of one day's intervals, in time order. */
   def blocks(day: String, intervals: Seq[DayInterval]): Vector[OverlapBlock] =
-    segments(intervals.filter(_.day == day))
-      .filter(_.active.size >= 2)
-      .map(seg => OverlapBlock(day, seg.start, seg.end, seg.active))
+    attended(day, intervals).filter(_.threadIds.size >= 2)

@@ -6,41 +6,52 @@ import japgolly.scalajs.react.vdom.html_<^.*
 
 import org.scalajs.dom
 
-import scala.concurrent.Future
 import scala.scalajs.js
 
 /** The ticked stretches as the Zoho entries they will be sent as: one per piece of work, with its time and notes. It
   * asks for them when it opens, and sends exactly what it shows when confirmed.
   */
 object EntriesDialog:
-  /** The ticked stretches of one billing root, by key. */
-  final case class Part(root: String, title: String, keys: Vector[String])
+  /** The ticked stretches of one billing root. */
+  final case class Part(root: String, title: String, stretches: Vector[StretchId])
 
-  /** `sent` is told of every submission made so far, each time some are, before anything after them is tried. */
   final case class Props(
     call: RpcCall,
     parts: Vector[Part],
     timeZone: String,
-    /** Where the time went that the stretches with these keys gave away, if they gave any. */
-    whereItWent: Set[String] => Option[String],
-    sent: Vector[SubmissionRecord] => Callback,
+    title: String => String,
+    /** Told of what was sent each time some is: the submissions made since the dialog opened, and all their stretches. */
+    sent: (Vector[SubmissionRecord], Set[StretchId]) => Callback,
     close: Callback)
+
+  /** One entry: the draft it was priced as, what confirming it agrees to, and its notes as edited here. `sent` is its
+    * place among those sent from here, once it is.
+    */
+  final case class Entry(
+    plan: PlanJs,
+    confirmed: Confirmed,
+    time: EntryToSend,
+    notes: String,
+    sent: Option[Int]):
+    def edited: Boolean                = sent.isEmpty && notes != time.notes
+    def stretches: Vector[StretchId]   = plan.windows.toVector.map(l => StretchId(l.threadId, l.start.toLong))
 
   /** Where the entries of one part stand. */
   enum Stage:
     case Preparing
     case Failed(why: String)
-
-    /** `notes` are the entries' notes as edited here, in the order of `plans`. */
-    case Ready(plans: Vector[PlanJs], notes: Vector[String])
-
-    /** They went out. */
-    case Sent(plans: Vector[PlanJs])
+    case Ready(entries: Vector[Entry])
 
   final case class State(
+    /** By billing root. */
     stages: Map[String, Stage],
     sending: Boolean,
-    failure: Option[String])
+    failure: Option[String],
+    made: Vector[SubmissionRecord] = Vector.empty):
+    def entries(root: String): Vector[Entry] =
+      stages.get(root) match
+        case Some(Stage.Ready(entries)) => entries
+        case _                          => Vector.empty
 
   final class Backend($ : BackendScope[Props, State]):
     private val onKey: js.Function1[dom.KeyboardEvent, Unit] = e => if e.key == "Escape" then close.runNow()
@@ -50,130 +61,157 @@ object EntriesDialog:
 
     def stop: Callback = Callback(dom.window.removeEventListener("keydown", onKey))
 
+    /** Does `next`, after asking when it would lose notes the user changed. */
+    private def losingNotes(next: Callback): Callback =
+      $.props.zip($.state).flatMap { (p, s) =>
+        val edited = p.parts.flatMap(part => s.entries(part.root)).count(_.edited)
+        next.when_(edited == 0 || dom.window.confirm(
+          s"You changed the notes of ${if edited == 1 then "an entry" else s"$edited entries"} not sent yet. Discard what you wrote?"
+        ))
+      }
+
     /** Closes it, unless entries are on their way to Zoho. */
-    private def close: Callback = $.state.flatMap(s => $.props.flatMap(_.close).unless_(s.sending))
+    private def close: Callback = $.state.flatMap(s => losingNotes($.props.flatMap(_.close)).unless_(s.sending))
 
     private def stage(root: String, to: Stage): Callback =
       $.modState(s => s.copy(stages = s.stages.updated(root, to)))
 
-    private def prepare(part: Part): Callback =
+    /** Asks for the entries of `stretches`, which take the place of those of `part` not sent yet. */
+    private def prepare(part: Part, stretches: Vector[StretchId], sent: Vector[Entry]): Callback =
       $.props.flatMap(p =>
         $.modState(s => s.copy(stages = s.stages.updated(part.root, Stage.Preparing), failure = None)) >>
           Callback.future(
-            rpc(p.call, BillingRpc.PrepareEntries(part.root, subthreads = true, DraftPick.Keys(part.keys.toSet)))
-              .map(r => stage(part.root, Stage.Ready(r.plans.toVector, r.plans.toVector.map(_.entries(0).notes))))
+            rpc(p.call, BillingRpc.PrepareEntries(part.root, subthreads = true, DraftPick.These(stretches.toSet)))
+              .map { r =>
+                val entries  = r.plans.toVector.flatMap { plan =>
+                  Option(plan.toSend).toVector.map(required(_, Confirmed.decode))
+                    .flatMap(c => c.entries.map(e => Entry(plan, c, e, e.notes, sent = None)))
+                }
+                val blockers = r.plans.toVector.flatMap(_.blockers.toVector).distinct
+                stage(
+                  part.root,
+                  if blockers.nonEmpty then Stage.Failed(blockers.mkString("; "))
+                  else if entries.isEmpty && sent.isEmpty then Stage.Failed("None of this time is left to bill.")
+                  else Stage.Ready(sent ++ entries)
+                )
+              }
               .recover { case e => stage(part.root, Stage.Failed(errorMessage(e))) }
           )
       )
 
-    private def wentOut(part: Part): Callback =
-      $.modState(s =>
-        s.stages.get(part.root) match
-          case Some(Stage.Ready(plans, _)) => s.copy(stages = s.stages.updated(part.root, Stage.Sent(plans)))
-          case _                           => s
-      )
+    private def prepare(part: Part): Callback = prepare(part, part.stretches, Vector.empty)
 
     /** Asks again for the entries not sent yet, when what they would send is no longer what was prepared. */
     private def prepareAgain: Callback =
-      $.props.zip($.state).flatMap((p, s) =>
-        Callback.traverse(p.parts.filter(part => s.stages.get(part.root).exists { case _: Stage.Ready => true; case _ => false }))(prepare)
-      )
+      losingNotes($.props.zip($.state).flatMap((p, s) =>
+        Callback.traverse(p.parts) { part =>
+          val (sent, left) = s.entries(part.root).partition(_.sent.nonEmpty)
+          prepare(part, left.flatMap(_.stretches), sent).when_(left.nonEmpty)
+        }
+      ))
 
-    private def edit(root: String, i: Int, text: String): Callback =
-      $.modState(s =>
-        s.stages.get(root) match
-          case Some(Stage.Ready(plans, notes)) =>
-            s.copy(stages = s.stages.updated(root, Stage.Ready(plans, notes.updated(i, text))))
-          case _                               => s
-      )
-
-    /** The minutes each entry of the parts that are ready bills, by billing root: priced in the order they go out, after
-      * those already sent from here. Threads that bill to one Zoho project share its rounding, so none is priced alone.
+    /** The minutes each entry bills, by billing root: priced in the order they go out, after those already sent from
+      * here. Threads that bill to one Zoho project share its rounding, so none is priced alone.
       */
     private def minutesOf(p: Props, s: State): Map[String, Vector[Long]] =
-      val stages = p.parts.flatMap(part => s.stages.get(part.root).map(part.root -> _))
-      val sent   = stages.collect { case (root, Stage.Sent(plans)) => root -> plans }
-      val ready  = stages.collect { case (root, Stage.Ready(plans, _)) => root -> plans }
-      val all    = (sent ++ ready).flatMap((root, plans) => plans.map(root -> _))
+      val all    = p.parts.flatMap(part => s.entries(part.root).zipWithIndex.map((e, i) => (part.root, i, e)))
+        .sortBy(_._3.sent.getOrElse(Int.MaxValue))
       val billed = ZohoEntries.billedInTurn(
-        all.map { (_, plan) =>
-          val e = plan.entries(0)
+        all.map { (_, _, e) =>
+          val priced = e.plan.entries.find(_.day == e.time.day).get
           ZohoEntries.Outgoing(
-            (nullable(plan.target).map(t => t.projectId -> t.taskId), e.day),
-            e.exactMs.toLong,
-            SentThatDay(e.sentBefore.exactMs.toLong, e.sentBefore.minutes.toLong)
+            (e.confirmed.target.projectId, e.confirmed.target.taskId, e.time.day),
+            e.time.exactMs,
+            SentThatDay(priced.sentBefore.exactMs.toLong, priced.sentBefore.minutes.toLong)
           )
         },
-        all.headOption.fold(1)(_._2.entries(0).incrementMinutes)
+        all.headOption.fold(1)(_._3.plan.entries(0).incrementMinutes)
       )
-      all.map(_._1).zip(billed).groupMap(_._1)(_._2)
+      all.zip(billed).groupMap(_._1._1)((of, minutes) => of._2 -> minutes).map((root, of) => root -> of.sortBy(_._1).map(_._2))
 
-    private def toSend(plans: Vector[PlanJs], notes: Vector[String], minutes: Vector[Long]): Vector[EntryToSend] =
-      plans.zip(notes).zip(minutes).map { case ((plan, text), billed) =>
-        val confirmed = confirmedOf(plan)
-        EntryToSend(
-          plan.windows.toVector.map(_.key).toSet,
-          confirmed.copy(entries = confirmed.entries.map(_.copy(billedMinutes = billed, notes = text.trim)))
-        )
-      }
-
-    /** Sends each part's entries in turn, stopping at the first that cannot be sent; closes once all are out. */
+    /** Sends each part's entries in turn, stopping at the first that cannot be sent. Closes once all of them are out; what
+      * is not, stays as it was.
+      */
     private def send: Callback =
       $.props.zip($.state).flatMap { (p, s) =>
         val minutes = minutesOf(p, s)
-        val ready   = p.parts.flatMap(part =>
-          s.stages.get(part.root).collect { case Stage.Ready(plans, notes) => part -> toSend(plans, notes, minutes(part.root)) }
-        )
-        def next(left: Vector[(Part, Vector[EntryToSend])], made: Vector[SubmissionRecord]): Callback =
+        val unsent  = p.parts.map(part => part.root -> s.entries(part.root).zip(minutes.getOrElse(part.root, Vector.empty)).filter(_._1.sent.isEmpty))
+          .filter(_._2.nonEmpty)
+        def next(left: Vector[(String, Vector[(Entry, Long)])]): Callback =
           left match
-            case (part, entries) +: rest =>
-              Callback.future(
-                rpc(p.call, BillingRpc.SubmitEntries(part.root, subthreads = true, entries))
-                  .map { r =>
-                    val all = made ++ records(r.submissions)
-                    p.sent(all) >> (nullable(r.failure) match
-                      case None      => wentOut(part) >> next(rest, all)
-                      case Some(why) => stopped(part, why, some = r.submissions.length > 0))
-                  }
-                  .recover { case e => stopped(part, errorMessage(e), some = false) }
+            case (root, entries) +: rest =>
+              val confirmed = Confirmed(
+                entries.head._1.confirmed.target,
+                entries.flatMap(_._1.confirmed.seenInZoho).toSet,
+                entries.map((e, billed) => e.time.copy(billedMinutes = billed, notes = e.notes.trim))
               )
-            case _                       => $.modState(_.copy(sending = false)) >> p.close
-        // What is left of the part is no longer what was prepared, once some of it went out.
-        def stopped(part: Part, why: String, some: Boolean): Callback =
-          $.modState(st =>
-            st.copy(
-              sending = false,
-              failure = Some(why),
-              stages = if some then st.stages.updated(part.root, Stage.Failed("Some of these were sent. Close this and look at what is left.")) else st.stages
-            )
-          )
-        $.modState(_.copy(sending = true, failure = None)) >> next(ready, Vector.empty)
+              Callback.future(
+                rpc(p.call, BillingRpc.SubmitEntries(root, confirmed))
+                  .map(r => wentOut(p, root, records(r.submissions), nullable(r.failure).fold(next(rest))(stopped)))
+                  .recover { case e => stopped(errorMessage(e)) }
+              )
+            case _                       =>
+              $.modState(
+                _.copy(sending = false),
+                $.state.flatMap { st =>
+                  val done = p.parts.forall(part => st.stages.get(part.root).exists {
+                    case Stage.Ready(entries) => entries.forall(_.sent.nonEmpty)
+                    case _                    => false
+                  })
+                  p.close.when_(done)
+                }
+              )
+        def stopped(why: String): Callback = $.modState(_.copy(sending = false, failure = Some(why)))
+        $.modState(_.copy(sending = true, failure = None)) >> next(unsent)
       }
+
+    /** The first entries of `root` not sent yet went out, one for each of `submissions`. */
+    private def wentOut(p: Props, root: String, submissions: Vector[SubmissionRecord], next: Callback): Callback =
+      $.modState(
+        s =>
+          val (sent, left) = s.entries(root).partition(_.sent.nonEmpty)
+          val (now, still) = left.splitAt(submissions.length)
+          s.copy(
+            made = s.made ++ submissions,
+            stages = s.stages.updated(root, Stage.Ready(sent ++ now.zipWithIndex.map((e, i) => e.copy(sent = Some(s.made.length + i))) ++ still))
+          ),
+        $.state.flatMap { s =>
+          val stretches = p.parts.flatMap(part => s.entries(part.root)).filter(_.sent.nonEmpty).flatMap(_.stretches).toSet
+          p.sent(s.made, stretches).when_(submissions.nonEmpty)
+        } >> next
+      )
+
+    private def edit(root: String, i: Int, notes: String): Callback =
+      $.modState(s =>
+        s.copy(stages = s.stages.updated(root, Stage.Ready(s.entries(root).zipWithIndex.map((e, j) => if j == i then e.copy(notes = notes) else e))))
+      )
 
     private def tooLong(notes: String): Boolean = notes.trim.length > ZohoEntries.NotesMaxLength
 
-    private def entry(p: Props, s: State, part: Part, plan: PlanJs, i: Int, text: String, minutes: Long): VdomNode =
-      val e        = plan.entries(0)
+    private def entry(p: Props, s: State, part: Part, e: Entry, i: Int, minutes: Long): VdomNode =
+      val text     = e.notes
+      val windows  = e.plan.windows.toVector.sortBy(_.start)
       val nothing  = minutes == 0
-      val recorded = Durations.toTheSecond(e.exactMs.toLong)
+      val recorded = Durations.toTheSecond(e.time.exactMs)
       <.div(
         ^.key       := s"${part.root}-$i",
         ^.className := "space-y-1 rounded border border-border p-2",
         <.div(
           ^.className := "flex flex-wrap items-baseline gap-x-2",
-          <.span(^.className := "font-medium", Words.dayLabel(e.day)),
+          <.span(^.className := "font-medium", Words.dayLabel(e.time.day)),
           <.span(^.className := "text-sm font-semibold tabular-nums", if nothing then "Nothing new to bill" else hoursMinutes(minutes * 60_000)),
           <.span(
             ^.className := "text-muted-foreground",
-            p.whereItWent(plan.windows.toVector.map(_.key).toSet)
-              .fold(s"$recorded recorded")(went => s"$recorded left of this thread's time; you gave $went")
+            whereItWent(windows.flatMap(_.others).map((t, ms) => t -> ms.toLong), windows.map(_.nobodyMs.toLong).sum, p.title)
+              .fold(s"$recorded recorded")(went => s"$recorded of this thread's own time; the rest: $went")
           ),
           <.span(
             ^.className := "text-muted-foreground",
-            plan.windows.toVector.sortBy(_.start).map(w => clock(w.start, p.timeZone)).mkString("from ", ", ", "")
+            windows.map(w => clock(w.start, p.timeZone)).mkString("from ", ", ", "")
           )
         ),
-        if nothing && !tooLong(text) then
+        if e.sent.nonEmpty then <.div(<.span(^.className := "font-medium text-green-700", "Sent. "), text)
+        else if nothing && !tooLong(text) then
           <.div(
             "A day's time is rounded up to a whole minute once, and what is billed before this for the day covers it. Nothing goes to Zoho for it, so the client will not see:",
             <.div(^.className := "text-muted-foreground", text)
@@ -191,7 +229,7 @@ object EntriesDialog:
         <.div(
           ^.className := "text-destructive",
           s"${text.trim.length} characters: Zoho takes at most ${ZohoEntries.NotesMaxLength}. Shorten this to send it."
-        ).when(tooLong(text))
+        ).when(e.sent.isEmpty && tooLong(text))
       )
 
     private def partView(p: Props, s: State, part: Part, minutes: Vector[Long]): VdomNode =
@@ -203,7 +241,7 @@ object EntriesDialog:
           case Stage.Preparing           =>
             <.div(
               ^.className := "text-muted-foreground",
-              s"Grouping ${part.keys.length} ${if part.keys.length == 1 then "stretch" else "stretches"} into entries… ",
+              s"Grouping ${part.stretches.length} ${if part.stretches.length == 1 then "stretch" else "stretches"} into entries… ",
               RunningTime.Component()
             )
           case Stage.Failed(why)         =>
@@ -212,14 +250,14 @@ object EntriesDialog:
               banner("error", why),
               <.button(^.`type` := "button", ^.className := buttonClass, ^.disabled := s.sending, ^.onClick --> prepare(part), "Try again")
             )
-          case Stage.Sent(_)             => <.div(^.className := "text-green-700", "Sent.")
-          case Stage.Ready(plans, notes) =>
-            val target = plans.headOption.flatMap(pl => nullable(pl.target))
+          case Stage.Ready(entries) =>
+            val plans  = entries.map(_.plan)
+            val target = entries.headOption.map(_.confirmed.target)
             val byHand = plans.flatMap(_.handEntered.toVector).distinctBy(_.timeEntryId)
             React.Fragment(
               <.div(
                 ^.className := "text-muted-foreground",
-                target.fold("no Zoho project yet")(t => s"To ${t.customerName}: ${t.projectName} / ${t.taskName}")
+                target.map(t => s"To ${t.customerName}: ${t.projectName} / ${t.taskName}")
               ),
               Option.when(byHand.nonEmpty)(<.div(
                 ^.className := "space-y-0.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1",
@@ -228,14 +266,14 @@ object EntriesDialog:
                   <.div(^.key := h.timeEntryId, s"${h.date}: ${hoursMinutes(h.minutes * 60_000)} ${h.taskName} by ${h.userName}: ${h.notes} (${h.billedStatus})")
                 ).toVdomArray
               )),
-              plans.zip(notes).zip(minutes).zipWithIndex.map { case (((plan, text), billed), i) => entry(p, s, part, plan, i, text, billed) }.toVdomArray
+              entries.zip(minutes).zipWithIndex.map { case ((e, billed), i) => entry(p, s, part, e, i, billed) }.toVdomArray
             )
       )
 
     def render(p: Props, s: State): VdomElement =
       val billed  = minutesOf(p, s)
       val ready   = p.parts.flatMap(part =>
-        s.stages.get(part.root).toVector.collect { case Stage.Ready(_, notes) => notes.zip(billed(part.root)) }.flatten
+        s.entries(part.root).zip(billed.getOrElse(part.root, Vector.empty)).filter(_._1.sent.isEmpty).map((e, minutes) => e.notes -> minutes)
       )
       val waiting = p.parts.exists(part => s.stages.getOrElse(part.root, Stage.Preparing) == Stage.Preparing)
       val inZoho  = ready.count(_._2 > 0)

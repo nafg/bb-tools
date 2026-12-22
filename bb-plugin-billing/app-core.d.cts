@@ -17,8 +17,8 @@ export interface ReviewPageCoreProps {
   subPath: string;
   navigate: (subPath: string) => void;
   openThread: (threadId: string) => void;
-  /** The latest message on the billing channel, or null before any arrived. */
-  event: RealtimeEvent | null;
+  /** The last messages on the billing channel, oldest first. */
+  events: RealtimeEvent[];
 }
 
 export interface AssignPanelCoreProps {

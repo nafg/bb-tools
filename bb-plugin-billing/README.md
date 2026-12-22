@@ -12,9 +12,9 @@ backend, and `app.tsx` is a thin React shell over the linked frontend
 ## Layout
 
 - `billing-core/` — pure logic, cross-built for the JVM and JS: splitting
-  intervals at local midnight, shared-time stretches and decisions, mapping
-  inheritance, submission plans over what submissions cover, window subdivision, and the
-  Zoho entry arithmetic (rounding, `HH:mm`, notes).
+  intervals at local midnight, who has each recorded instant (`Books`),
+  shared-time stretches and decisions, mapping inheritance, submission plans,
+  window subdivision, and the Zoho entry arithmetic (rounding, `HH:mm`, notes).
 - `billing-core-test/` — munit tests for the pure logic (JVM and Scala.js).
 - `billing/` — plugin backend: settings, the Zoho REST client, the SQLite
   store of decisions and pushed entries, the activity-recorder bridge, thread
@@ -66,17 +66,23 @@ panel, or with `bb billing assign --project <name|id> --task <name|id>`.
 
 ## Billing a thread
 
-The state is the set of **submissions**. Each records the exact stretches
-(spans of a thread's recording) it sent to Zoho, or deliberately did not
-bill, plus the Zoho entries it created. A stretch is billed when a
-submission's span covers it, and not otherwise; "unbilled" is the recording
-minus every submission's spans and minus struck-out stretches. There is no
-"billed until": a draft is a set of stretches, ticked on the page or named by
-key on the CLI. A submission
-covers the thread and the subthreads under it that bill to the same place,
-and creates one Zoho time entry per calendar day the stretches fall on.
-"Settle without billing" records the draft as a submission without entries. Time billed under a subthread is never billed again under its
-parent, because each stretch belongs to one thread. Any submission can be
+The state is the set of **submissions**. Each records exactly the time (spans
+of a thread's recording) it sent to Zoho, or deliberately did not bill, plus
+the Zoho entry it created. "Unbilled" is the recording minus every
+submission's spans and minus what was left out. A draft is a set of
+stretches, ticked on the page or named by key on the CLI, of a thread and the
+subthreads under it that bill to the same place.
+"Settle without billing" records the draft as a submission without entries.
+
+Every recorded instant has exactly one holder (`Ownership` in
+`billing-core`): a thread it was sent for, a thread it is still to be billed
+for, nobody, or nobody yet, when it is shared and undecided. What was sent
+stands, whatever is decided later. `Books.of` works this out from the
+recording, the submissions, the decisions and what was left out, and every
+screen, price and send reads the books it returns. So time given to a thread
+stays that thread's when the other thread's time is sent, and no instant can
+be billed twice.
+ Any submission can be
 undone, in any order: its Zoho entries are deleted and its stretches are
 unbilled again; nothing else changes. An undo that fails part way keeps the
 submission with the entries still in Zoho; undoing it again deletes those.
@@ -117,7 +123,9 @@ session is in the page's address, so a reload keeps it.
 - **A draft is the ticked stretches.** Click a stretch to tick or untick it;
   "leave out" strikes a stretch out of every send until "put back". A line
   that stays in view says how much is ticked, and each column is headed by the
-  time its threads have left to bill, shared time still to decide apart. "Bill in Zoho…" there opens a
+  time its threads have left to bill, shared time still to decide apart. A
+  mark that stands for several short stretches shows ◪ when only some are
+  ticked. "Bill in Zoho…" there opens a
   dialog in which a model has grouped the ticked stretches into Zoho
   entries, one per piece of work (`dayEntries` in
   `bb-plugin-thread-summaries`), each with its time and its notes, which can
@@ -155,7 +163,8 @@ session is in the page's address, so a reload keeps it.
   you said and typed stands out over what only suggests where you were. A bar
   shows how many of the session's stretches are decided, and once an area has
   none left, a button goes on to the next that has.
-  Decisions are keyed by the stretch itself. "Give each to its only client thread" decides every
+  A split always says who gets what its minutes leave, so no time goes to
+  nobody unnoticed. Decisions are kept with the time they were made for. "Give each to its only client thread" decides every
   stretch that has exactly one.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
   days of a send, for checking against double billing.
@@ -184,14 +193,15 @@ converse discarded before they were synced, the page says that too.
 Everything on the page is also a `bb billing` command, documented for agents
 in the plugin's skill: `status`, `pending`, `threads`, `plan`, `exclude`,
 `include`, `settle`, `settle-all`, `unsettle`, `notes`, `send`, `skip`,
-`undo`, `submissions`, `assign`, `unbillable`, `clear`, `mapping`,
-`projects`, `project-zoho`, `clients`, and `report`. Sending from an agent goes through
+`undo`, `audit`, `submissions`, `assign`, `unbillable`, `clear`, `mapping`,
+`projects`, `project-zoho`, `project-unbillable`, `clients`, and `report`. Sending from an agent goes through
 the `billing_send_thread` tool: it shows the plan in the thread's composer
 and writes to Zoho only when the user confirms there.
 
-Every send or settle, from the page, the CLI or an agent, carries what was
-confirmed: where the time goes and each day's billed minutes and notes. The
-server works the plan out again when it runs and does nothing if it differs.
+Every send, from the page, the CLI or an agent, carries what was confirmed:
+where the time goes, and for each entry the exact time, the billed minutes and
+the notes. That is all it can send. It is refused when some of that time can
+no longer be billed, or would come to other minutes.
 The page's confirmation states the minutes Zoho will receive.
 
 ## Reports

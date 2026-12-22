@@ -46,6 +46,8 @@ final case class SessionScreenResult(
   chosen: Option[Session],
   threads: Vector[ThreadAccount],
   stretches: Vector[LedgerLine],
+  /** The shared stretches that hold open time of the session's client threads, decided or not. */
+  shared: Vector[SharedBlock],
   titles: Map[String, String],
   /** When each submission was made, by its id, for "sent on" and "settled on". */
   submissionStamps: Map[String, Long],
@@ -53,14 +55,6 @@ final case class SessionScreenResult(
   summarizing: Set[String],
   /** The recorded signals of the chosen session's threads that start in it. */
   signals: Vector[activitycore.Signal])
-
-/** A window as the submission panel shows it: with its day, clock times, and one-line summary. */
-final case class WindowLine(
-  window: Window,
-  summary: String,
-  fromModel: Boolean,
-  /** The conversation during the window, both sides, so the line can be checked against what happened. */
-  messages: Vector[Message])
 
 /** A dated Zoho entry a submission would create, or none when it bills no minutes. `before` is what was sent for its
   * day already, and the day's whole time is rounded up once, to a multiple of `incrementMinutes`. `notesFromModel` says
@@ -83,6 +77,11 @@ final case class EntryLine(
 /** A hand-entered Zoho entry on one of the submission's dates that this plugin did not create. */
 final case class HandEntered(entry: ZohoExistingEntry)
 
+/** One stretch as every screen shows it: its state, its line, and the conversation during it. */
+final case class LedgerLine(stretch: LedgerStretch, summary: String, fromModel: Boolean, messages: Vector[Message]):
+  export stretch.window
+
+/** A draft on the ledger of `root` and of the subthreads that bill with it, priced. */
 final case class PlanResult(
   root: ThreadAccount,
   covered: Vector[ThreadAccount],
@@ -91,48 +90,33 @@ final case class PlanResult(
   target: Option[ZohoTarget],
   calendar: IntlCalendar,
   plan: SubmissionPlan,
-  lines: Vector[WindowLine],
+  lines: Vector[LedgerLine],
   entries: Vector[EntryLine],
   handEntered: Vector[HandEntered],
   handEnteredError: Option[String],
-  /** Zoho timer runs and entries made from the covered threads on the plan's days, by thread. */
-  zohoTraces: Vector[(String, ZohoTrace)],
   summariesAvailable: Boolean,
   /** Draftable stretches of the covered threads the draft leaves out: what stays unbilled if this is sent as is. */
-  later: Vector[WindowLine],
+  later: Vector[LedgerLine],
   /** Every submission that covers any of the covered threads, newest first, so the panel can say what was sent. */
   history: Vector[SubmissionRecord],
   titles: Map[String, String]):
-  /** What confirming this plan agrees to. */
-  def confirmed: Confirmed = Confirmed(target, entries.map(e => Confirmed.Entry(e.day, e.billedMinutes, e.notes)))
+  /** What sending it agrees to, a Zoho entry for each day it bills, or what stops it from being sent. */
+  def toSend: Either[Vector[String], Confirmed] =
+    val problems = Vector(
+      Option.when(target.isEmpty)("the thread is not client work; choose where it bills first"),
+      Option.when(plan.undecided.nonEmpty)(s"${plan.undecided.size} shared stretch(es) still need a decision"),
+      Option.when(entries.isEmpty)("no time to send: every window is left out or nothing was recorded")
+    ).flatten
+    target.filter(_ => problems.isEmpty).toRight(problems).map { t =>
+      val spansOf = plan.byDay.map((day, own) => day -> own.spans).toMap
+      Confirmed(
+        t,
+        handEntered.map(_.entry.timeEntryId).toSet,
+        entries.map(e => EntryToSend(spansOf(e.day), e.day, e.billedMinutes, e.notes))
+      )
+    }
 
-/** One stretch of the ledger as the page shows it: its state, its line, and the conversation during it. */
-final case class LedgerLine(stretch: LedgerStretch, summary: String, fromModel: Boolean, messages: Vector[Message]):
-  def key: String = stretch.key
-
-/** The thread ledger: every stretch of the recording of `root` and of the subthreads that bill with it, each with its
-  * state, plus everything a draft on it needs. The draft is a set of stretch keys; `draft` prices it.
-  */
-final case class LedgerResult(
-  root: ThreadAccount,
-  covered: Vector[ThreadAccount],
-  leftOut: Vector[(ThreadAccount, String)],
-  target: Option[ZohoTarget],
-  calendar: IntlCalendar,
-  stretches: Vector[LedgerLine],
-  /** Shared stretches touching any draftable stretch, decided or not. */
-  blocks: Vector[(OverlapBlock, Option[Allocation])],
-  history: Vector[SubmissionRecord],
-  handEntered: Vector[HandEntered],
-  handEnteredError: Option[String],
-  summariesAvailable: Boolean,
-  titles: Map[String, String],
-  /** The day-split recording of every thread involved, for the shared-time arithmetic of a draft. */
-  recording: Vector[DayInterval],
-  /** Whether a thread of the ledger or of its shared stretches is client work. */
-  bills: String => Boolean,
-  projectId: String):
-  def coveredIds: Vector[String] = covered.map(_.threadId)
+  def blockers: Vector[String] = toSend.left.getOrElse(Vector.empty)
 
 final class Service(
   bb: BbApi,
@@ -146,7 +130,6 @@ final class Service(
   conversation: Conversation,
   changes: ChangeFeed
 )(using ExecutionContext):
-  changes.keep(dropAffected)
   private val cache = mutable.Map.empty[String, ThreadSummary]
 
   /** A thread's conversation is read from bb's timeline once and kept while nothing new can be in it: until the thread
@@ -207,9 +190,6 @@ final class Service(
   def forgetArchived(): Unit =
     cache.clear()
     archivedConversations.clear()
-
-  /** How long a window may run before it is cut at a message boundary. */
-  private val WindowMaxMs = 60 * 60_000L
 
   def incrementMinutes(): Future[Int] =
     settings.get().toFuture.map(s =>
@@ -289,7 +269,6 @@ final class Service(
           val deleted = ThreadSummary(threadId, "", None, 0L, None, deleted = true)
           cache.update(threadId, deleted)
           deleted
-        case _                        => ThreadSummary(threadId, "", None, 0L, None, deleted = false)
       }
 
   /** How long a read of the recording answers narrower reads: a screen reads it for several ledgers at once, and again
@@ -301,21 +280,13 @@ final class Service(
   private final case class RecordingRead(at: Double, from: Long, to: Long, intervals: Future[Either[String, Vector[Interval]]])
   private var recordingRead: Option[RecordingRead] = None
 
-  /** The recorded intervals from `from` to `to`, clipped to it as the recorder clips them, without the time already
-    * sent for another thread (see [[Intervals.withoutSentElsewhere]]): what was sent stands, so it is never shared.
-    */
-  private def recordedIntervals(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
-    recording(from, to).map(_.map { all =>
-      Intervals.withoutSentElsewhere(all, Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span)))
-    })
-
   /** The recorded intervals from `from` to `to`, clipped to it as the recorder clips them, each thread's latest noted
     * for [[conversationOf]]. A read begun in the last [[RecordingReuseMs]] answers it when it reached as far back and
-    * as far on, or on to within a second of when it was made (nothing is recorded after then).
+    * as far on, or on to within a second of when it was made (nothing is recorded after then); `fresh` reads it now.
     */
-  private def recording(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
+  private def recording(from: Long, to: Long, fresh: Boolean = false): Future[Either[String, Vector[Interval]]] =
     val now = js.Date.now()
-    recordingRead.filter(r => now - r.at < RecordingReuseMs && r.from <= from && r.to >= math.min(to, r.at - 1000)) match
+    recordingRead.filter(r => !fresh && now - r.at < RecordingReuseMs && r.from <= from && r.to >= math.min(to, r.at - 1000)) match
       case Some(wider) =>
         wider.intervals.map(_.map(_.flatMap { i =>
           val start = math.max(i.start, from)
@@ -334,15 +305,12 @@ final class Service(
   private def deletedAmong(ids: Vector[String]): Future[Set[String]] =
     Future.traverse(ids.distinct)(t => threadSummary(t).map(sm => Option.when(sm.deleted)(t))).map(_.flatten.toSet)
 
-  /** `intervals` without those of deleted threads. */
-  private def ofLiveThreads(intervals: Vector[Interval]): Future[Vector[Interval]] =
-    deletedAmong(intervals.map(_.threadId)).map(deleted => intervals.filterNot(i => deleted(i.threadId)))
-
   /** The recorded intervals from `from` to `to`, without those of deleted threads. */
   private def intervalsOfLiveThreads(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
-    recordedIntervals(from, to).flatMap {
+    recording(from, to).flatMap {
       case Left(error) => Future.successful(Left(error))
-      case Right(all)  => ofLiveThreads(all).map(Right(_))
+      case Right(all)  =>
+        deletedAmong(all.map(_.threadId)).map(deleted => Right(all.filterNot(i => deleted(i.threadId))))
     }
 
   /** The agent turns the user set going from `from` to `to`, without those of deleted threads. They only decide how
@@ -415,136 +383,161 @@ final class Service(
   def resolve(threadId: String): Future[Resolved] =
     resolveWithContext(Seq(threadId)).map(_.resolution.resolved.getOrElse(threadId, Resolved.Unchosen))
 
-  /** What the store says about every thread's recording: the submissions' spans and the struck-out stretches, as the
-    * ledger cuts with them, and how many submissions touch each thread.
+  /** Everything billing works on, read together: all that was recorded until `at`, and the books of it. Every screen,
+    * price and send is worked out from one of these.
     */
-  private final case class Covered(
-    covering: Vector[CoveredBy],
-    struck: Coverage,
-    submissionsOf: String => Int)
-
-  private def ledgerOf(): Covered =
-    val struck = Coverage.of(store.leftOut())
-    val subs   = store.submissionsOf(None)
-    val counts = subs.flatMap(sub => sub.spans.map(_.threadId).distinct).groupMapReduce(identity)(_ => 1)(_ + _)
-    Covered(
-      subs.flatMap(sub => sub.spans.map(sp => CoveredBy(sub.id, billed = sub.sentTo.isDefined, sp))),
-      struck,
-      t => counts.getOrElse(t, 0)
-    )
-
-  /** The time decisions gave to other threads, on the days of `split`: every thread's recording, deleted ones included,
-    * because a shared stretch is known by all the threads in it.
-    */
-  private def givenAwayIn(split: Seq[DayInterval]): GivenAway = GivenAway.of(Decisions.applying(split, store.decisions()))
-
-  /** A reading of the recording: the intervals of threads that still exist, everyone's cut at local midnight (deleted
-    * threads' too, since a shared stretch is known by all the threads in it), and the time decisions gave to others.
-    */
-  private final case class Recorded(live: Vector[Interval], everyones: Vector[DayInterval], gone: GivenAway)
-
-  private def recorded(from: Long, to: Long, cal: IntlCalendar): Future[Either[String, Recorded]] =
-    recordedIntervals(from, to).flatMap {
-      case Left(error) => Future.successful(Left(error))
-      case Right(all)  =>
-        val everyones = Intervals.splitByDay(all, cal)
-        ofLiveThreads(all).map(live => Right(Recorded(live, everyones, givenAwayIn(everyones))))
-    }
-
-  /** Everything recorded until some moment, cut at local midnight: where each thread bills, and every stretch in the
-    * state its ledger gives it.
-    */
-  private final case class History(
-    recorded: Recorded,
-    split: Vector[DayInterval],
-    windows: Vector[Window],
+  private final case class Reading(
+    at: Long,
+    calendar: IntlCalendar,
+    zoneSource: ZoneSource,
+    /** Of the threads that still exist. */
+    recording: Vector[Interval],
     context: Context,
-    traces: Map[String, Vector[ZohoTrace]],
-    stretches: Vector[LedgerStretch]):
-    def bills(threadId: String): Boolean = billsTo(context, threadId).isDefined
+    messages: Map[String, Vector[Message]],
+    /** The entries made by hand in each Zoho project and task that is billed to, or why they could not be read. */
+    inZoho: Map[ZohoTarget, (Vector[HandEntered], Option[String])],
+    submissions: Vector[Submission],
+    books: Books):
+    /** Each of those threads' stretches of recording, as recorded. */
+    val windows: Vector[Window] =
+      Intervals.splitByDay(recording, calendar).map(i => Window(i.threadId, i.day, i.start, i.end))
 
-  private def history(now: Long, cal: IntlCalendar): Future[Either[String, History]] =
-    // From before anything was recorded, so no stretch is cut short and each has the same key here as in its ledger.
-    recorded(0L, now, cal).flatMap {
-      case Left(error) => Future.successful(Left(error))
-      case Right(rec)  =>
-        val split   = Intervals.splitByDay(rec.live, cal)
-        val windows = split.map(i => Window(i.threadId, i.day, i.start, i.end))
-        val ids     = windows.map(_.threadId).distinct
-        for
-          ctx    <- resolveWithContext(ids)
-          led     = ledgerOf()
-          billing = ids.filter(billsTo(ctx, _).isDefined)
-          // What is still to bill leaves out time in Zoho by hand, so it takes the timer traces of every thread that
-          // bills (their conversations are read once and kept for a couple of minutes).
-          msgs   <- Future.traverse(billing)(t => conversationSoFar(t).map(t -> _)).map(_.toMap)
-          traces <- timerTraces(ctx, cal, rec.live, billing, windows.map(_.day).distinct.sorted, msgs)
-        yield Right(History(rec, split, windows, ctx, traces, Ledger.of(windows, led.covering, led.struck, rec.gone, traces)))
+    private val recordingOf  = recording.groupBy(_.threadId)
+    private val submissionsOf = submissions.flatMap(s => s.spans.map(_.threadId).distinct).groupMapReduce(identity)(_ => 1)(_ + _)
+
+    def billsTo(threadId: String): Option[ZohoTarget] = context.resolution.resolved.get(threadId).flatMap(_.target)
+
+    def titles: Map[String, String] = context.summaries.map((t, sm) => t -> sm.title)
+
+    def account(threadId: String): ThreadAccount =
+      val summary = context.summaries.getOrElse(threadId, ThreadSummary(threadId, "", None, 0L, None, deleted = false))
+      val own     = recordingOf.getOrElse(threadId, Vector.empty)
+      ThreadAccount(
+        threadId = threadId,
+        title = summary.title,
+        projectId = summary.projectId,
+        projectName = context.projectNames.getOrElse(summary.projectId, summary.projectId),
+        parentThreadId = summary.parentThreadId,
+        createdAt = summary.createdAt,
+        archivedAt = summary.archivedAt,
+        resolved = context.resolution.resolved.getOrElse(threadId, Resolved.Unchosen),
+        totals = Ledger.totals(books.stretchesOf(threadId)),
+        submissions = submissionsOf.getOrElse(threadId, 0),
+        firstActivity = own.map(_.start).minOption,
+        lastActivity = own.map(_.end).maxOption
+      )
+
+  /** The books last worked out. They follow from their sources alone, so the same sources have the same books. */
+  private var lastBooks: Option[Books] = None
+
+  private def booksOf(sources: Books.Sources): Books =
+    lastBooks.filter(_.sources == sources).getOrElse {
+      val books = Books.of(sources)
+      lastBooks = Some(books)
+      books
     }
+
+  /** Reads everything recorded until now. `also` are threads it is about whether anything was recorded of them or not.
+    * `fresh` waits for the latest of what a screen may show a little late: the recording and the conversations.
+    */
+  private def reading(also: Vector[String] = Vector.empty, fresh: Boolean = false): Future[Either[String, Reading]] =
+    val now = js.Date.now().toLong
+    calendar().zip(recording(0L, now, fresh)).flatMap {
+      case (_, Left(error))                     => Future.successful(Left(error))
+      case ((cal, zoneSource), Right(recorded)) =>
+        if zoneSource == ZoneSource.Zoho then correctPastSends(cal)
+        val everyones = Intervals.splitByDay(recorded, cal)
+        val threads   = everyones.map(_.threadId).distinct
+        val long      = everyones.filter(i => Windows.mayBeCut(Window(i.threadId, i.day, i.start, i.end))).map(_.threadId).toSet
+        for
+          deleted <- deletedAmong(threads)
+          live     = recorded.filterNot(i => deleted(i.threadId))
+          ids      = (threads.filterNot(deleted) ++ also).distinct
+          ctx     <- resolveWithContext(ids)
+          targets  = ids.flatMap(t => ctx.resolution.resolved.get(t).flatMap(_.target).map(t -> _)).toMap
+          // The conversations tell where long stretches are cut, and what the thread itself put in Zoho.
+          msgs    <- Future.traverse(ids.filter(t => targets.contains(t) || long(t)))(t =>
+                       (if fresh then conversationOf(t) else conversationSoFar(t)).map(t -> _)
+                     ).map(_.toMap)
+          raw      = targets.keys.map(t => t -> ZohoTrace.of(msgs(t).flatMap(_.call))).toMap
+          days     = everyones.map(_.day).distinct ++
+                       raw.values.flatten.collect { case ZohoTrace.TimerLeftRunning(s, _) => cal.dayOf(s) }
+          inZoho  <- Future.traverse(targets.values.toVector.distinct)(z => handEntered(z, days.distinct).map(z -> _)).map(_.toMap)
+        yield
+          val submissions = store.submissionsOf(None)
+          Right(Reading(
+            now,
+            cal,
+            zoneSource,
+            live,
+            ctx,
+            msgs,
+            inZoho,
+            submissions,
+            booksOf(Books.Sources(
+              everyones,
+              deleted,
+              msgs.map((t, said) => t -> said.filter(_.speaker == Speaker.User).map(_.at)),
+              submissions.flatMap(s => s.spans.map(CoveredBy(s.id, billed = s.sentTo.isDefined, _))),
+              Coverage.of(store.leftOut()),
+              store.decisions().map(_._1),
+              traces = raw.map((t, own) => t -> timerTraces(own, inZoho(targets(t))._1, live.filter(_.threadId == t), cal)),
+              bills = targets.keySet
+            ))
+          ))
+    }
+
+  /** Puts right, once, what submissions from before they recorded exactly what they billed say they billed. */
+  private def correctPastSends(cal: IntlCalendar): Unit =
+    val past = store.pastSends()
+    if past.nonEmpty then
+      val decisions = store.decisions()
+      val corrected = past.map((id, p) => id -> PastSends.corrected(p, decisions, cal))
+      corrected.foreach((id, days) =>
+        days.filterNot(_.certain).foreach(d =>
+          bb.log.info(s"submission $id billed time on ${d.day} that was decided for another thread; that time stays with it")
+        )
+      )
+      store.correctSpans(corrected.map((id, days) => id -> days.flatMap(_.spans)))
+
+  /** A thread's Zoho timer runs, one it left running measured by the time Zoho logged for its entry: logged time, not
+    * clock time, since it may have paused. That entry is dated the day the timer started.
+    */
+  private def timerTraces(raw: Vector[ZohoTrace], byHand: Vector[HandEntered], recorded: Vector[Interval], cal: IntlCalendar): Vector[ZohoTrace] =
+    ZohoTrace.lengthened(
+      raw,
+      left =>
+        byHand.map(_.entry).find(e =>
+          e.date == cal.dayOf(left.start) && e.notes.trim.nonEmpty && left.detail.contains(e.notes.trim)
+        ).map(_.minutes * 60_000L),
+      recorded.map(i => (i.start, i.end)),
+      cal.nextDayStart
+    )
 
   /** Everything worked and not paid for, from recorded time to unpaid invoice. Zoho is read afresh. */
   def outstanding(): Future[Either[String, Outstanding]] =
-    val now  = js.Date.now().toLong
     val open = zoho.clientOrFail().flatMap(_.open()).map(Right(_)).recover { case e => Left(errorMessage(e)) }
-    for
-      (cal, _) <- calendar()
-      read     <- history(now, cal)
-      inZoho   <- open
-    yield read.map { h =>
-      val decisions = store.decisions()
-      val unbilled  = h.stretches.filter(_.state == StretchState.Unbilled).map(_.window).groupBy(_.threadId)
-      // What a send of all of these threads' unbilled time would bill, and what it would wait for.
-      def unsent(threads: Vector[String], bills: String => Boolean): Unsent =
-        Unsent.of(Submissions.plan(threads, threads.flatMap(unbilled), h.recorded.everyones, decisions, bills))
-      val (client, rest) = unbilled.keys.toVector.partition(h.bills)
-      val unchosen       = rest.filter(t => h.context.resolution.resolved.getOrElse(t, Resolved.Unchosen) == Resolved.Unchosen)
-      val projectOf      = (t: String) => h.context.summaries.get(t).fold("")(sm => h.context.projectNames.getOrElse(sm.projectId, sm.projectId))
-      Outstanding(
-        today = cal.dayOf(now),
-        noClient = unchosen.groupBy(projectOf).toVector.map { (name, threads) =>
-          val time = unsent(threads, unchosen.toSet)
-          // A stretch shared with a client thread waits for that client's decision, and is counted there.
-          name -> time.copy(toDecide = time.toDecide.filterNot(_.threadIds.exists(h.bills)))
-        }.filterNot(_._2.isEmpty).sortBy(_._1),
-        unsent = client.flatMap(t => billsTo(h.context, t).map(z => ZohoPlace(z.customerId, z.customerName, z.projectName) -> t))
-          .groupMap(_._1)(_._2).toVector.map((place, threads) => place -> unsent(threads, h.bills)).filterNot(_._2.isEmpty),
-        zoho = inZoho
-      )
+    reading().zip(open).map { (read, inZoho) =>
+      read.map { r =>
+        val unbilled       = r.books.stretches.filter(_.state == StretchState.Unbilled).groupBy(_.window.threadId)
+        def of(threads: Vector[String]) = threads.flatMap(unbilled)
+        val (client, rest) = unbilled.keys.toVector.partition(r.billsTo(_).isDefined)
+        val unchosen       = rest.filter(t => r.context.resolution.resolved.getOrElse(t, Resolved.Unchosen) == Resolved.Unchosen)
+        Outstanding(
+          today = r.calendar.dayOf(r.at),
+          noClient = unchosen.groupBy(r.account(_).projectName).toVector.map { (name, threads) =>
+            // A stretch shared with a client thread waits for that client's decision, and is counted there.
+            val open = r.books.sharedWith(of(threads)).filter(b => b.undecidedMs > 0 && b.billable.isEmpty)
+            name -> Unsent.of(r.books.plan(of(threads)).copy(undecided = open))
+          }.filterNot(_._2.isEmpty).sortBy(_._1),
+          unsent = client.flatMap(t => r.billsTo(t).map(z => ZohoPlace(z.customerId, z.customerName, z.projectName) -> t))
+            .groupMap(_._1)(_._2).toVector
+            // What a send of all of these threads' unbilled time would bill, and what it would wait for.
+            .map((place, threads) => place -> Unsent.of(r.books.plan(of(threads)))).filterNot(_._2.isEmpty),
+          zoho = inZoho
+        )
+      }
     }
-
-  /** The totals of a thread's own recording as the ledger would cut it, without the conversation (so no stretch is told
-    * apart as in Zoho by hand).
-    */
-  private def totalsOf(threadId: String, led: Covered, gone: GivenAway, split: Seq[DayInterval]): Totals =
-    Ledger.totals(Ledger.of(
-      split.filter(_.threadId == threadId).map(i => Window(i.threadId, i.day, i.start, i.end)),
-      led.covering,
-      led.struck,
-      gone,
-      Map.empty
-    ))
-
-  private def account(
-    threadId: String,
-    ctx: Context,
-    totals: Totals,
-    submissions: Int,
-    recording: Seq[Interval]): ThreadAccount =
-    val summary = ctx.summaries.getOrElse(threadId, ThreadSummary(threadId, "", None, 0L, None, deleted = false))
-    ThreadAccount(
-      threadId = threadId,
-      title = summary.title,
-      projectId = summary.projectId,
-      projectName = ctx.projectNames.getOrElse(summary.projectId, summary.projectId),
-      parentThreadId = summary.parentThreadId,
-      createdAt = summary.createdAt,
-      archivedAt = summary.archivedAt,
-      resolved = ctx.resolution.resolved.getOrElse(threadId, Resolved.Unchosen),
-      totals = totals,
-      submissions = submissions,
-      firstActivity = recording.map(_.start).minOption,
-      lastActivity = recording.map(_.end).maxOption
-    )
 
   /** Submissions as the page, the CLI and the agent see them: with the threads' titles. */
   private def records(subs: Vector[Submission]): Future[Vector[SubmissionRecord]] =
@@ -569,40 +562,18 @@ final class Service(
     * attention appear too, so a thread shows under its parent.
     */
   def overview(since: Long): Future[Either[String, Overview]] =
-    val now = js.Date.now().toLong
-    calendar().flatMap { (cal, zoneSource) =>
-      intervalsOfLiveThreads(since, now).flatMap {
-        case Left(error)   => Future.successful(Left(error))
-        case Right(recent) =>
-          val threadIds = recent.map(_.threadId).distinct
-          resolveWithContext(threadIds).flatMap { ctx =>
-            // The account counts the whole recording, from before the oldest listed thread began.
-            val from = threadIds.flatMap(t => ctx.summaries.get(t).map(_.createdAt - 24 * 3600_000L)).filter(_ > 0)
-              .minOption.fold(since)(math.min(_, since))
-            recorded(cal.dayStart(from), now, cal).map(_.map { case Recorded(all, _, gone) =>
-              val split = Intervals.splitByDay(all, cal)
-              val led   = ledgerOf()
-              Overview(
-                since = since,
-                now = now,
-                calendar = cal,
-                zoneSource = zoneSource,
-                threads = ctx.summaries.keys.toVector.map(t =>
-                  account(
-                    t,
-                    ctx,
-                    totalsOf(t, led, gone, split),
-                    led.submissionsOf(t),
-                    all.filter(_.threadId == t)
-                  )
-                ),
-                projectRules = ctx.projectRules,
-                warnings = ctx.resolution.warnings
-              )
-            })
-          }
-      }
-    }
+    reading().map(_.map { r =>
+      val recent = r.recording.filter(_.end > since).map(_.threadId).distinct
+      Overview(
+        since = since,
+        now = r.at,
+        calendar = r.calendar,
+        zoneSource = r.zoneSource,
+        threads = (recent ++ recent.flatMap(r.context.resolution.ancestry.getOrElse(_, Vector.empty))).distinct.map(r.account),
+        projectRules = r.context.projectRules,
+        warnings = r.context.resolution.warnings
+      )
+    })
 
   /** How many conversations [[warm]] reads at once. */
   private val WarmBatch = 6
@@ -641,381 +612,96 @@ final class Service(
     )
 
   private def screenOf(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
-    val now = js.Date.now().toLong
-    calendar().flatMap { (cal, _) =>
-      history(now, cal).zip(agentSpansOfLiveThreads(0L, now)).flatMap {
-        case (Left(error), _)       => Future.successful(Left(error))
-        case (Right(h), agentSpans) =>
-          val sessions   = Sessions.of(h.windows, agentSpans)
-          val unbilledMs = h.stretches
-            .filter(l => l.state == StretchState.Unbilled && h.bills(l.window.threadId))
-            .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.keptMs))
-            .groupMapReduce(_._1)(_._2)(_ + _)
-          // The session to open: the one asked for, else the oldest with something left to bill, else the latest.
-          sessions.find(s => at.exists(a => s.start <= a && a <= s.end))
-            .orElse(sessions.find(s => unbilledMs.getOrElse(s.start, 0L) > 0))
-            .orElse(sessions.lastOption) match
-            case Some(s) => sessionDetail(now, cal, h, sessions, unbilledMs, s).map(Right(_))
-            case None    =>
-              Future.successful(Right(SessionScreenResult(
-                now, cal, sessions, unbilledMs, None, Vector.empty, Vector.empty, Map.empty, Map.empty, summarizing, Vector.empty
-              )))
-      }
+    reading().zip(agentSpansOfLiveThreads(0L, js.Date.now().toLong)).flatMap {
+      case (Left(error), _)       => Future.successful(Left(error))
+      case (Right(r), agentSpans) =>
+        val sessions   = Sessions.of(r.windows, agentSpans)
+        val unbilledMs = r.books.stretches
+          .filter(l => l.state == StretchState.Unbilled && r.billsTo(l.window.threadId).isDefined)
+          .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.keptMs))
+          .groupMapReduce(_._1)(_._2)(_ + _)
+        // The session to open: the one asked for, else the oldest with something left to bill, else the latest.
+        val chosen     = sessions.find(s => at.exists(a => s.start <= a && a <= s.end))
+          .orElse(sessions.find(s => unbilledMs.getOrElse(s.start, 0L) > 0))
+          .orElse(sessions.lastOption)
+        chosen match
+          case None    =>
+            Future.successful(Right(SessionScreenResult(
+              r.at, r.calendar, sessions, unbilledMs, None, Vector.empty, Vector.empty, Vector.empty, Map.empty, Map.empty, summarizing, Vector.empty
+            )))
+          case Some(s) =>
+            val stretches = r.books.stretches.filter(l => Sessions.containing(sessions, l.window).contains(s))
+            val ids       = stretches.map(_.window.threadId).distinct
+            // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
+            val signals   = recorder.signals(s.start, s.end).map(_.getOrElse(Vector.empty))
+            for
+              // Those of threads that do not bill are read for this session only.
+              others <- Future.traverse(ids.filterNot(r.messages.contains))(t => conversationOf(t, s.end).map(t -> _))
+              lines  <- linesOf(r, r.messages ++ others, stretches)
+              sigs   <- signals
+            yield Right(SessionScreenResult(
+              r.at,
+              r.calendar,
+              sessions,
+              unbilledMs,
+              Some(s),
+              (ids ++ ids.flatMap(r.context.resolution.ancestry.getOrElse(_, Vector.empty))).distinct.map(r.account),
+              lines,
+              r.books.sharedWith(stretches.filter(l => r.billsTo(l.window.threadId).isDefined && open(l))).filter(_.billable.nonEmpty),
+              r.titles,
+              r.submissions.map(sub => sub.id -> sub.createdAt.toLong).toMap,
+              summarizing,
+              sigs.filter(g => ids.contains(g.threadId) && g.start >= s.start && g.start <= s.end)
+            ))
     }
 
-  /** The Zoho timer traces of each thread, as the thread ledger sees them: from the timer calls in its conversation,
-    * a timer left running measured by the time Zoho logged for its entry. That entry is dated the day the timer
-    * started, which may be before `days`, so the Zoho entries are read from each such day on, for each project the
-    * threads bill to. Read only; nothing is written to Zoho.
-    */
-  private def timerTraces(
-    ctx: Context,
-    cal: IntlCalendar,
-    all: Vector[Interval],
-    ids: Vector[String],
-    days: Vector[String],
-    msgs: Map[String, Vector[Message]]): Future[Map[String, Vector[ZohoTrace]]] =
-    val raw      = ids.map(t => t -> ZohoTrace.of(msgs.getOrElse(t, Vector.empty).flatMap(_.call))).toMap
-    val handDays = (days ++ raw.values.flatten.collect { case ZohoTrace.TimerLeftRunning(s, _) => cal.dayOf(s) })
-      .distinct.sorted
-    Future.traverse(ids.flatMap(t => billsTo(ctx, t)).distinct)(z =>
-      handEntered(Some(z), handDays).map(r => z -> r._1)
-    ).map(_.toMap).map { hands =>
-      raw.map { (t, own) =>
-        t -> ZohoTrace.lengthened(
-          own,
-          left =>
-            billsTo(ctx, t).flatMap(hands.get).flatMap(
-              _.map(_.entry).find(e =>
-                e.date == cal.dayOf(left.start) && e.notes.trim.nonEmpty && left.detail.contains(e.notes.trim)
-              )
-            ).map(_.minutes * 60_000L),
-          all.filter(_.threadId == t).map(i => (i.start, i.end)),
-          cal.nextDayStart
-        )
-      }.withDefaultValue(Vector.empty)
-    }
+  /** Whether some of the stretch is still to bill, or was given to another thread and could be taken back. */
+  private def open(l: LedgerStretch): Boolean =
+    l.state match
+      case StretchState.GivenAway(_) => true
+      case state                     => state.draftable
 
-  /** Where a thread bills, when it does. */
-  private def billsTo(ctx: Context, threadId: String): Option[ZohoTarget] =
-    ctx.resolution.resolved.get(threadId).flatMap(_.target)
-
-  /** One session's threads and stretches, with the lines the ledger would show. */
-  private def sessionDetail(
-    now: Long,
-    cal: IntlCalendar,
-    h: History,
-    sessions: Vector[Session],
-    unbilledMs: Map[Long, Long],
-    s: Session): Future[SessionScreenResult] =
-    val inSplit = h.windows.filter(w => Sessions.containing(sessions, w).contains(s))
-    val ids     = inSplit.map(_.threadId).distinct
-    val days = inSplit.map(_.day).distinct.sorted
-    // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
-    val signals = recorder.signals(s.start, s.end).map(_.getOrElse(Vector.empty))
-    for
-      ctx    <- resolveWithContext(ids)
-      msgs   <- Future.traverse(ids)(t => conversationOf(t, s.end).map(t -> _)).map(_.toMap)
-      // The billing threads' traces are known already, read over the whole history; only the others are worked out.
-      others  = ids.filterNot(h.traces.contains)
-      traces <- timerTraces(ctx, cal, h.recorded.live, others, days, msgs).map(t => (h.traces ++ t).withDefaultValue(Vector.empty))
-      sigs   <- signals
-      led     = ledgerOf()
-      // Long windows are cut at the user's message times exactly as the thread ledgers cut them, so a stretch here
-      // has the key the same stretch has there.
-      inSession = inSplit.flatMap(w =>
-                    Windows.subdivide(
-                      w,
-                      msgs.getOrElse(w.threadId, Vector.empty).filter(_.speaker == Speaker.User).map(_.at),
-                      WindowMaxMs
-                    )
-                  )
-      stretches = Ledger.of(inSession, led.covering, led.struck, h.recorded.gone, traces)
-      described <- summaries.lines(stretches.map(_.window))
-    yield
-      val titles    = ctx.summaries.map((t, sm) => t -> sm.title)
-      val lines     = stretches.map { st =>
-        val w      = st.window
-        val inside = msgs.getOrElse(w.threadId, Vector.empty).filter(m => m.at >= w.start && m.at < w.end)
+  /** The stretches with their lines, and what was said in each. */
+  private def linesOf(r: Reading, messages: Map[String, Vector[Message]], stretches: Vector[LedgerStretch]): Future[Vector[LedgerLine]] =
+    summaries.lines(stretches.map(_.window)).map { described =>
+      stretches.map { l =>
+        val w      = l.window
+        val inside = messages.getOrElse(w.threadId, Vector.empty).filter(m => m.at >= w.start && m.at < w.end)
         LedgerLine(
-          st,
-          described.getOrElse(w.key, summaries.fallbackWindow(titles.getOrElse(w.threadId, w.threadId), inside)),
+          l,
+          described.getOrElse(w.key, summaries.fallbackWindow(r.titles.getOrElse(w.threadId, w.threadId), inside)),
           described.contains(w.key),
           inside
         )
       }
-      SessionScreenResult(
-        now,
-        cal,
-        sessions,
-        unbilledMs,
-        Some(s),
-        ctx.summaries.keys.toVector.map(t =>
-          account(t, ctx, totalsOf(t, led, h.recorded.gone, h.split), led.submissionsOf(t), h.recorded.live.filter(_.threadId == t))
-        ),
-        lines,
-        titles,
-        store.submissionsOf(None).map(sub => sub.id -> sub.createdAt.toLong).toMap,
-        summarizing,
-        sigs.filter(g => ids.contains(g.threadId) && g.start >= s.start && g.start <= s.end)
-      )
-
-  /** The threads under `root`, every level, archived ones included. */
-  private def descendants(root: String): Future[Vector[String]] =
-    bb.sdk.threads.asInstanceOf[js.Dynamic]
-      .experimental_listDescendants(js.Dynamic.literal(
-        "threadIds"       -> js.Array(root),
-        "includeArchived" -> true,
-        "includeHidden"   -> true
-      ))
-      .asInstanceOf[js.Promise[js.Dynamic]]
-      .toFuture
-      .map(_.threads.asInstanceOf[js.Array[js.Dynamic]].toVector.flatMap(t =>
-        t.descendantIds.asInstanceOf[js.Array[String]].toVector
-      ))
-      .recover { case _ => Vector.empty }
-
-  /** The ledger of `root` and, when asked, of the subthreads that bill to the same place. */
-  /** A ledger kept between requests: its result and the recording and subthreads it was computed from, and, once it is
-    * computed, what it read. One still being computed (`inputs` empty) is dropped by any change, since it may have read
-    * the store before it.
-    */
-  private final case class KeptLedger(
-    sources: LedgerSources,
-    result: Future[Either[String, LedgerResult]],
-    inputs: Option[Inputs])
-
-  /** What a ledger reads from outside this plugin's own store, which announces no changes: the recording, read from
-    * `from` on, the root's subthreads, and the open threads' titles (bb tells plugins of no rename made by hand).
-    */
-  private final case class LedgerSources(
-    from: Long,
-    recording: Vector[Interval],
-    subthreads: Vector[String],
-    titles: Map[String, String]):
-    /** True when nothing the ledger reading `inputs` used has moved since `earlier`. */
-    def sameFor(inputs: Inputs, earlier: LedgerSources): Boolean =
-      def of(r: Vector[Interval])         = r.filter(i => inputs.threadIds(i.threadId))
-      def titled(t: Map[String, String])  = t.filter((id, _) => inputs.threadIds(id))
-      subthreads == earlier.subthreads && of(recording) == of(earlier.recording) &&
-        titled(titles) == titled(earlier.titles)
-
-  private val keptLedgers = mutable.Map.empty[(String, Boolean), KeptLedger]
-
-  /** Drops every kept ledger the changes touch. */
-  private def dropAffected(batch: Vector[Change]): Unit =
-    keptLedgers.filterInPlace((_, k) => k.inputs.exists(i => !i.affectedByAny(batch)))
-
-  /** What a ledger read: its threads, those it shares stretches with, and the Zoho project it bills to. */
-  private def inputsOf(l: LedgerResult): Inputs =
-    Inputs(
-      (l.root.threadId +: (l.coveredIds ++ l.leftOut.map(_._1.threadId) ++ l.blocks.flatMap(_._1.threadIds))).toSet,
-      l.target.map(_.projectId).toSet
-    )
-
-  /** The recording from `from` on and the root's subthreads, as a ledger would read them now. */
-  private def ledgerSources(root: String, subthreads: Boolean, from: Long): Future[Either[String, LedgerSources]] =
-    for
-      (cal, _) <- calendar()
-      subs     <- if subthreads then descendants(root) else Future.successful(Vector.empty)
-      read     <- recordedIntervals(from, cal.nextDayStart(js.Date.now().toLong))
-      open     <- openThreads()
-    yield read.map(LedgerSources(from, _, subs.sorted, open.view.mapValues(_.title).toMap))
-
-  /** Where a ledger of `root` reads the recording from: the day before its oldest covered thread began. */
-  private def ledgerFrom(l: LedgerResult): Long =
-    l.calendar.dayStart(l.covered.map(_.createdAt - 24 * 3600_000L).minOption.getOrElse(0L))
-
-  /** The thread's ledger: the one kept, while no change has touched what it read and its recording and subthreads are
-    * as they were, else computed again and kept. A kept one also lets Zoho be read again behind it, so entries made in
-    * Zoho by hand are noticed (see [[zohoEntries]]).
-    */
-  def ledger(root: String, subthreads: Boolean): Future[Either[String, LedgerResult]] =
-    val key = (root, subthreads)
-    keptLedgers.get(key) match
-      case Some(k @ KeptLedger(_, result, Some(inputs))) =>
-        result.value.flatMap(_.toOption).flatMap(_.toOption) match
-          case Some(l) =>
-            ledgerSources(root, subthreads, k.sources.from).flatMap {
-              case Right(now) if now.sameFor(inputs, k.sources) =>
-                val _ = handEntered(l.target, l.stretches.map(_.stretch.window.day).distinct)
-                result
-              case _                                            => computeAndKeep(key)
-            }
-          case None    => computeAndKeep(key)
-      case Some(computing)                               => computing.result
-      case None                                          => computeAndKeep(key)
-
-  private def computeAndKeep(key: (String, Boolean)): Future[Either[String, LedgerResult]] =
-    val (root, subthreads) = key
-    // The sources are read before the ledger, so a kept ledger is never newer than what it is checked against.
-    val computed = computeLedger(root, subthreads).flatMap {
-      case Left(e)  => Future.successful((Left(e), None))
-      case Right(l) => ledgerSources(root, subthreads, ledgerFrom(l)).map(s => (Right(l), s.toOption))
     }
-    val result   = computed.map(_._1)
-    val entry    = KeptLedger(LedgerSources(0L, Vector.empty, Vector.empty, Map.empty), result, None)
-    keptLedgers.update(key, entry)
-    computed.onComplete { done =>
-      if keptLedgers.get(key).exists(_ eq entry) then
-        done.toOption match
-          case Some((Right(l), Some(sources))) => keptLedgers.update(key, KeptLedger(sources, result, Some(inputsOf(l))))
-          case _                               => keptLedgers -= key
-    }
-    result
 
-  private def computeLedger(root: String, subthreads: Boolean): Future[Either[String, LedgerResult]] =
-    for
-      (cal, _) <- calendar()
-      subs     <- if subthreads then descendants(root) else Future.successful(Vector.empty)
-      candidates = root +: subs
-      ctx <- resolveWithContext(candidates)
-      led        = ledgerOf()
-      target     = billsTo(ctx, root)
-      coveredIds = candidates.filter(t => target.nonEmpty && billsTo(ctx, t) == target)
-      // The recording is read from before the oldest covered thread began up to now, on whole local days: stretches
-      // and shared-stretch keys are cut on the recording itself, so a submission's edge or a cut inside a day never
-      // moves a boundary, and cached lines and decisions keep matching.
-      from = coveredIds.flatMap(t => ctx.summaries.get(t).map(_.createdAt - 24 * 3600_000L)).minOption.getOrElse(0L)
-      intervals <- recordedIntervals(cal.dayStart(from), cal.nextDayStart(js.Date.now().toLong))
-      result    <- intervals match
-                     case Left(error) => Future.successful(Left(error))
-                     case Right(raw)  =>
-                       val split = Intervals.splitByDay(raw, cal)
-                       val gone  = givenAwayIn(split)
-                       Future.traverse(coveredIds)(t => conversationOf(t).map(t -> _)).map(_.toMap).flatMap { messages =>
-                         // Long windows are cut at the user's message times, so each line is one stretch of work.
-                         val withSplit = split.flatMap { i =>
-                           if coveredIds.contains(i.threadId) then
-                             Windows.subdivide(
-                               Window(i.threadId, i.day, i.start, i.end),
-                               messages.getOrElse(i.threadId, Vector.empty).filter(_.speaker == Speaker.User).map(_.at),
-                               WindowMaxMs
-                             ).map(w => DayInterval(w.day, w.threadId, w.start, w.end))
-                           else Vector(i)
-                         }
-                         val windows   = withSplit.filter(i => coveredIds.contains(i.threadId)).map(i =>
-                           Window(i.threadId, i.day, i.start, i.end)
-                         )
-                         val days      = windows.map(_.day).distinct.sorted
-                         val rawTraces =
-                           messages.map((t, ms) => t -> ZohoTrace.of(ms.flatMap(_.call))).withDefaultValue(Vector.empty)
-                         for
-                           hand <- handEntered(target, days)
-                           // A timer the thread started and never stopped ran over the thread's recorded activity for
-                           // as long as Zoho's entry for it logs: logged time, not clock time, since it may have paused.
-                           traces    = rawTraces.map((t, trs) =>
-                                         t -> ZohoTrace.lengthened(
-                                           trs,
-                                           left =>
-                                             hand._1.map(_.entry).find(e =>
-                                               e.date == cal.dayOf(left.start) && e.notes.trim.nonEmpty &&
-                                                 left.detail.contains(e.notes.trim)
-                                             ).map(_.minutes * 60_000L),
-                                           raw.filter(_.threadId == t).map(i => (i.start, i.end)),
-                                           cal.nextDayStart
-                                         )
-                                       ).withDefaultValue(Vector.empty)
-                           stretches = Ledger.of(windows, led.covering, led.struck, gone, traces)
-                           // Shared stretches that touch anything a draft could hold or a decision gave away, so every
-                           // decision on the thread's open time can be seen and changed.
-                           open      = stretches.filter(l =>
-                                         l.state.draftable || l.state.isInstanceOf[StretchState.GivenAway]
-                                       ).map(_.window)
-                           // Shared stretches are cut on the recording as recorded, not as this ledger cut its own
-                           // threads' long windows, so every ledger holding a stretch gives it the same key.
-                           shared    = Submissions.plan(coveredIds, open, split, store.decisions(), billsTo(ctx, _).nonEmpty)
-                           blocks    = shared.undecided.map(_ -> None) ++ shared.decided.map((b, a) => b -> Some(a))
-                           others    = blocks.map(_._1).flatMap(_.threadIds).distinct.filterNot(coveredIds.contains)
-                           otherSummaries     <- Future.traverse(others)(t => threadSummary(t).map(t -> _)).map(_.toMap)
-                           // Whether the other threads of the shared stretches are client work: a stretch shared with
-                           // another client thread has two client threads, not one.
-                           othersCtx          <- resolveWithContext(others)
-                           everyBills         = (t: String) => billsTo(ctx, t).orElse(billsTo(othersCtx, t)).nonEmpty
-                           titles            = (ctx.summaries ++ otherSummaries).map((t, s) => t -> s.title)
-                           described         <- summaries.lines(stretches.map(_.window))
-                           lines             = stretches.map { st =>
-                                                 val w      = st.window
-                                                 val inside = messages.getOrElse(w.threadId, Vector.empty)
-                                                   .filter(m => m.at >= w.start && m.at < w.end)
-                                                 LedgerLine(
-                                                   st,
-                                                   described.getOrElse(
-                                                     w.key,
-                                                     summaries.fallbackWindow(titles.getOrElse(w.threadId, w.threadId), inside)
-                                                   ),
-                                                   described.contains(w.key),
-                                                   inside
-                                                 )
-                                               }
-                           available <- summaries.available()
-                           history <- records(coveredIds.flatMap(t => store.submissionsOf(Some(t))).distinctBy(_.id)
-                                        .sortBy(-_.createdAt))
-                           // A covered thread's totals come from the ledger's own stretches (so in-Zoho time is told
-                           // apart); any other thread's from its raw recording.
-                           accountOf = (t: String) =>
-                                         account(
-                                           t,
-                                           ctx,
-                                           if coveredIds.contains(t) then
-                                             Ledger.totals(stretches.filter(_.window.threadId == t))
-                                           else totalsOf(t, led, gone, split),
-                                           led.submissionsOf(t),
-                                           raw.filter(_.threadId == t)
-                                         )
-                         yield Right(
-                           LedgerResult(
-                             root = accountOf(root),
-                             covered = coveredIds.map(accountOf),
-                             leftOut = subs.filterNot(coveredIds.contains).map(t =>
-                               accountOf(t) -> (ctx.resolution.resolved.getOrElse(t, Resolved.Unchosen) match
-                                 case r: Resolved.Billable => s"bills to ${Words.billsTo(r)}"
-                                 case r                    => Words.billsTo(r)
-                               )
-                             ),
-                             target = target,
-                             calendar = cal,
-                             stretches = lines,
-                             blocks = blocks,
-                             history = history,
-                             handEntered = hand._1,
-                             handEnteredError = hand._2,
-                             summariesAvailable = available,
-                             titles = titles,
-                             recording = split,
-                             bills = everyBills,
-                             projectId = ctx.summaries.get(root).map(_.projectId).getOrElse("")
-                           )
-                         )
-                       }
-    yield result
+  /** The threads whose time goes out with `root`'s: it, and those under it that bill to the same place. None when it is
+    * not client work.
+    */
+  private def coveredBy(r: Reading, root: String, subthreads: Boolean): Vector[String] =
+    r.billsTo(root).fold(Vector.empty)(target => family(r, root, subthreads).filter(r.billsTo(_).contains(target)))
 
-  /** The lines of a draft: the ledger's draftable stretches whose keys are ticked. */
-  private def draftLines(l: LedgerResult, keys: Set[String]): Vector[LedgerLine] =
-    l.stretches.filter(ln => ln.stretch.state.draftable && keys(ln.key))
+  /** `root` and, with `subthreads`, every recorded thread under it. */
+  private def family(r: Reading, root: String, subthreads: Boolean): Vector[String] =
+    root +: (if subthreads then r.context.resolution.ancestry.collect { case (t, above) if above.contains(root) => t }.toVector.sorted else Vector.empty)
 
-  /** The stretches of a draft as the summarizer sees them, and the days it would write notes for. */
-  private def toDescribe(l: LedgerResult, keys: Set[String]): (Vector[Window], Vector[summaries.DayToNote]) =
-    val chosen = draftLines(l, keys)
-    val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.bills)
-    val stretches = chosen.map(_.stretch.window)
-    (
-      stretches,
-      p.totalsByDay.keys.toVector.sorted.map(day => summaries.DayToNote(day, stretches.filter(_.day == day)))
-    )
+  /** What `pick` picks of the ledger of `root`. */
+  private def picked(r: Reading, root: String, subthreads: Boolean, pick: DraftPick): Vector[LedgerStretch] =
+    pick.of(coveredBy(r, root, subthreads).flatMap(r.books.stretchesOf).sortBy(l => (l.window.start, l.window.threadId)))
 
   /** Writes the missing lines of the draft `pick` names on the ledger, and the notes of its days. */
   def summarize(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, Unit]] =
-    ledger(root, subthreads).flatMap {
+    reading(Vector(root)).flatMap {
       case Left(e)  => Future.successful(Left(e))
-      case Right(l) =>
-        val (stretches, days) = toDescribe(l, pick.keysOn(l.stretches.map(_.stretch)))
-        summaries.describe(stretches, days)
+      case Right(r) =>
+        val plan = r.books.plan(picked(r, root, subthreads, pick))
+        summaries.describe(plan.windows, plan.byDay.map((day, own) => summaries.DayToNote(day, own.windows)))
           .map(Right(_))
           .recover { case e => Left(errorMessage(e)) }
           .map { result =>
             // A failed run may have written some of the lines.
-            changes(Change.Summarized(stretches.map(_.threadId).toSet + root))
+            changes(Change.Summarized(plan.windows.map(_.threadId).toSet + root))
             result
           }
     }
@@ -1036,7 +722,7 @@ final class Service(
           screen <- sessionScreen(Some(session.start)).map(_.fold(m => throw new RuntimeException(m), identity))
           bills   = screen.threads.filter(_.billsTo.isDefined).map(_.threadId).toSet
           lacking = screen.stretches.filter(l => l.stretch.state == StretchState.Unbilled && !l.fromModel)
-                      .map(_.stretch.window).filter(w => bills(w.threadId))
+                      .map(_.window).filter(w => bills(w.threadId))
           failed <- summaries.writeLines(lacking)
           _       = failed.foreach(m => bb.log.warn(s"a closed session's lines were not all written: $m"))
           _       = if lacking.nonEmpty then changes(Change.Summarized(lacking.map(_.threadId).toSet))
@@ -1068,93 +754,67 @@ final class Service(
 
   def publish(event: BillingEvent): Unit = bb.realtime.publish("billing", WireJs.toJs(event.encode))
 
-  /** Prices a draft on the ledger: totals per day, the entries with their notes, and what is left for later. */
-  def draft(l: LedgerResult, keys: Set[String]): Future[PlanResult] =
-    val root   = l.root.threadId
-    val chosen = draftLines(l, keys)
-    val p = Submissions.plan(l.coveredIds, chosen.map(_.stretch.window), l.recording, store.decisions(), l.bills)
+  /** The draft of `stretches` of the ledger of `root`, priced: the entry of each day with its notes, and what is left for
+    * later.
+    */
+  private def draft(r: Reading, root: String, subthreads: Boolean, stretches: Vector[LedgerStretch]): Future[PlanResult] =
+    val target     = r.billsTo(root)
+    val covered    = coveredBy(r, root, subthreads)
+    val plan       = r.books.plan(stretches)
+    val taken      = plan.stretches.map(_.id).toSet
+    val byHand     = target.flatMap(r.inZoho.get).getOrElse((Vector.empty, None))
+    val history    = r.submissions.filter(s => s.spans.exists(sp => covered.contains(sp.threadId)) || covered.contains(s.rootThreadId))
     for
       increment <- incrementMinutes()
-      // Read again: the ledger may have been kept from before a line was written.
-      described <- summaries.lines(l.stretches.map(_.stretch.window))
-      line       = (ln: LedgerLine) =>
-                     WindowLine(
-                       ln.stretch.window,
-                       described.getOrElse(ln.key, ln.summary),
-                       described.contains(ln.key),
-                       ln.messages
-                     )
-      lineVec    = chosen.map(line)
-      overrides = store.notesOverrides(root)
-      rootTitle = l.titles.getOrElse(root, root)
-      sent      = l.target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))
-      entries   = p.totalsByDay.toVector.sortBy(_._1).map { (day, ms) =>
-                    val before = sent.getOrElse(day, SentThatDay.nothing)
-                    overrides.get(day) match
-                      case Some(text) =>
-                        EntryLine(
-                          day,
-                          ms,
-                          before,
-                          increment,
-                          text,
-                          notesEdited = true,
-                          notesFromModel = false
-                        )
-                      case None       =>
-                        val dayLines  = lineVec.filter(_.window.day == day)
-                        // The model's paragraph for exactly these lines, else the lines joined.
-                        val fromModel = Option.when(dayLines.forall(_.fromModel))(
-                          summaries.notes(day, dayLines.map(l => l.window -> l.summary))
-                        ).flatten
-                        val joined    = dayLines.map(_.summary).distinct match
-                          case Vector() => rootTitle
-                          case ls       => ZohoEntries.joinLines(ls)
-                        EntryLine(
-                          day,
-                          ms,
-                          before,
-                          increment,
-                          fromModel.getOrElse(joined),
-                          notesEdited = false,
-                          notesFromModel = fromModel.isDefined
-                        )
-                  }
-    yield PlanResult(
-      root = l.root,
-      covered = l.covered,
-      leftOut = l.leftOut,
-      target = l.target,
-      calendar = l.calendar,
-      plan = p,
-      lines = lineVec,
-      entries = entries,
-      handEntered = l.handEntered.filter(h => entries.exists(_.day == h.entry.date)),
-      handEnteredError = l.handEnteredError,
-      zohoTraces = l.stretches.flatMap(ln =>
-        ln.stretch.state match
-          case StretchState.InZohoByHand(t) if entries.exists(e => traceOnDay(t, e.day, l.calendar)) =>
-            Some(ln.stretch.window.threadId -> t)
-          case _                                                                                     => None
-      ).distinct,
-      summariesAvailable = l.summariesAvailable,
-      later = l.stretches.filter(ln => ln.stretch.state.draftable && !keys(ln.key)).map(line),
-      history = l.history,
-      titles = l.titles
-    )
+      lines     <- linesOf(r, r.messages, plan.stretches)
+      later     <- linesOf(r, r.messages, covered.flatMap(r.books.stretchesOf).filter(l => l.state.draftable && !taken(l.id)))
+      available <- summaries.available()
+      past      <- records(history)
+    yield
+      val edited  = store.notesOverrides(root)
+      val sent    = target.fold(Map.empty[String, SentThatDay])(t => store.sentByDay(t.projectId, t.taskId))
+      val entries = plan.byDay.map { (day, own) =>
+        val dayLines = lines.filter(_.window.day == day)
+        // The model's paragraph for exactly these lines, else the lines joined.
+        val written  = Option.when(dayLines.forall(_.fromModel))(summaries.notes(day, dayLines.map(l => l.window -> l.summary))).flatten
+        EntryLine(
+          day,
+          own.totalMs,
+          sent.getOrElse(day, SentThatDay.nothing),
+          increment,
+          ZohoEntries.notes(edited.get(day).orElse(written).getOrElse(ZohoEntries.joinLines(dayLines.map(_.summary).distinct))),
+          notesEdited = edited.contains(day),
+          notesFromModel = !edited.contains(day) && written.isDefined
+        )
+      }
+      PlanResult(
+        root = r.account(root),
+        covered = covered.map(r.account),
+        leftOut = family(r, root, subthreads).filterNot(covered.contains).filterNot(_ == root).map(t =>
+          r.account(t) -> (r.context.resolution.resolved.getOrElse(t, Resolved.Unchosen) match
+            case to: Resolved.Billable => s"bills to ${Words.billsTo(to)}"
+            case other                 => Words.billsTo(other)
+          )
+        ),
+        target = target,
+        calendar = r.calendar,
+        plan = plan,
+        lines = lines,
+        entries = entries,
+        handEntered = byHand._1.filter(h => entries.exists(_.day == h.entry.date)),
+        handEnteredError = byHand._2,
+        summariesAvailable = available,
+        later = later,
+        history = past,
+        titles = r.titles
+      )
 
   /** The priced draft `pick` names on the thread's ledger. */
   def planOf(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, PlanResult]] =
-    ledger(root, subthreads).flatMap {
+    reading(Vector(root), fresh = true).flatMap {
       case Left(e)  => Future.successful(Left(e))
-      case Right(l) => draft(l, pick.keysOn(l.stretches.map(_.stretch))).map(Right(_))
+      case Right(r) => draft(r, root, subthreads, picked(r, root, subthreads, pick)).map(Right(_))
     }
-
-  /** True when the trace starts, ends, or was made on local day `day`. */
-  private def traceOnDay(t: ZohoTrace, day: String, cal: Calendar): Boolean =
-    t match
-      case ZohoTrace.TimerRan(s, e, _)      => cal.dayOf(s) == day || cal.dayOf(e) == day
-      case ZohoTrace.TimerLeftRunning(s, _) => cal.dayOf(s) == day
 
   /** For one past submission: what the sent range already had in Zoho from the threads' own timer calls, and the
     * pre-existing Zoho entries on the sent days, so a double billing can be seen.
@@ -1268,109 +928,32 @@ final class Service(
       case None                                                                       => read(from, to)
     answer.entries.map(_.filter(e => from <= e.date && e.date <= to))
 
-  private def handEntered(
-    target: Option[ZohoTarget],
-    days: Seq[String]): Future[(Vector[HandEntered], Option[String])] =
-    (target, days.minOption, days.maxOption) match
-      case (Some(t), Some(from), Some(to)) =>
-        zohoEntries(t.projectId, from, to).map { entries =>
-          val mine = store.allEntryIds()
-          (entries.filterNot(e => mine(e.timeEntryId)).filter(e => days.contains(e.date)).map(HandEntered.apply), None)
-        }.recover { case e => (Vector.empty, Some(errorMessage(e))) }
-      case _                               => Future.successful((Vector.empty, None))
+  /** The entries of the target's Zoho project on `days` that this plugin did not make, or why they could not be read. */
+  private def handEntered(target: ZohoTarget, days: Vector[String]): Future[(Vector[HandEntered], Option[String])] =
+    days.minOption.zip(days.maxOption).fold(Future.successful((Vector.empty, None)))((from, to) =>
+      zohoEntries(target.projectId, from, to).map { entries =>
+        val mine = store.allEntryIds()
+        (entries.filterNot(e => mine(e.timeEntryId)).filter(e => days.contains(e.date)).map(HandEntered.apply), None)
+      }.recover { case e => (Vector.empty, Some(errorMessage(e))) }
+    )
 
-  def setLeftOut(stretch: Span, leftOut: Boolean): Unit =
-    store.setLeftOut(stretch, leftOut)
-    changes(Change.LeftOut(stretch.threadId))
+  def setLeftOut(time: Vector[Span], leftOut: Boolean): Unit =
+    store.setLeftOut(time, leftOut)
+    changes(time.map(_.threadId).distinct.map(Change.LeftOut(_))*)
 
   def setNotes(root: String, day: String, notes: Option[String]): Unit =
     store.setNotesOverride(root, day, notes)
     changes(Change.NotesEdited(root))
 
-  /** Decides a shared stretch of the thread's ledger. */
-  def decide(key: BlockKey, allocation: Allocation, root: String, subthreads: Boolean): Future[Either[String, Unit]] =
-    ledger(root, subthreads).map(_.flatMap { l =>
-      l.blocks.map(_._1).find(_.key == key) match
-        case None        => Left("that stretch is not part of this thread's ledger; reload")
-        case Some(block) =>
-          for
-            valid <- Allocation.validate(allocation, block)
-            _     <- decidable()(key, Some(valid))
-          yield
-            // Pieces decided before the stretch was cut whole are replaced by the decision on the whole.
-            Decisions.piecesOf(key, store.decisions().keys).foreach(store.deleteDecision)
-            store.saveDecision(key, valid)
-            changes(Change.Decided(key))
-    })
-
-  /** Takes back the stretch's decision, made on it or on pieces of it (see [[Decisions.resolve]]). */
-  def undecide(key: BlockKey): Either[String, Unit] =
-    decidable()(key, None).map { _ =>
-      (key +: Decisions.piecesOf(key, store.decisions().keys)).foreach(store.deleteDecision)
-      changes(Change.Decided(key))
-    }
-
-  /** Whether a shared stretch may be decided so (none: left undecided), given what was sent (see
-    * [[Decisions.refusing]]); else why not, for the user.
-    */
-  private def decidable(): (BlockKey, Option[Allocation]) => Either[String, Unit] =
-    val sent   = Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span))
-    val stored = store.decisions()
-    (key, next) =>
-      val now     = Decisions.resolve(Seq(OverlapBlock(key.day, key.start, key.end, key.threadIds)), stored).get(key)
-      val against = Decisions.refusing(key, now, next, Decisions.sentFor(key, sent))
-      Either.cond(
-        against.isEmpty,
-        (),
-        s"time in that shared stretch was already sent for ${against.toVector.sorted.mkString(", ")}; " +
-          "undo that submission first to give it to another thread"
-      )
-
-  /** The shared stretches of the ledger reaching into `period`, decided or not. */
-  private def sharedWithin(l: LedgerResult, period: Option[Period]): Vector[(OverlapBlock, Option[Allocation])] =
-    l.blocks.filter((b, _) => period.forall(p => b.end > p.start && b.start < p.end))
-
-  /** The undecided shared stretches of the ledger reaching into `period`. */
-  private def undecidedWithin(l: LedgerResult, period: Option[Period]): Vector[OverlapBlock] =
-    sharedWithin(l, period).collect { case (b, None) => b }
-
-  /** The ledger of each of `roots` with its subthreads, and its shared stretches reaching into `period`, decided or
-    * not. The stretches come from each root's own ledger, so a decision on one is one that ledger accepts.
-    */
-  def sessionShared(roots: Vector[String], period: Period): Future[Either[String, Vector[(LedgerResult, Vector[SharedBlock])]]] =
-    val distinct = roots.distinct
-    for
-      (cal, _) <- calendar()
-      created  <- Future.traverse(distinct)(threadSummary).map(_.map(_.createdAt))
-      // One read of the recording as far back as the oldest root's ledger reaches serves every ledger.
-      _        <- created.minOption.fold(Future.unit)(oldest =>
-                    recordedIntervals(cal.dayStart(oldest - 24 * 3600_000L), cal.nextDayStart(js.Date.now().toLong))
-                      .map(_ => ())
-                  )
-      ledgers  <- Future.traverse(distinct)(root => ledger(root, subthreads = true))
-    yield
-      val sent = Coverage.of(ledgerOf().covering.filter(_.billed).map(_.span))
-      ledgers.foldLeft(Right(Vector.empty): Either[String, Vector[(LedgerResult, Vector[SharedBlock])]]) { (acc, l) =>
-        for done <- acc; one <- l
-        yield done :+ (one -> sharedWithin(one, Some(period)).map((b, a) =>
-          SharedBlock(b, b.threadIds.filter(one.bills), a, Decisions.sentFor(b.key, sent))
-        ))
+  /** Stores the decisions, all of them or, when one may not be made, none. */
+  def decide(decisions: Vector[Decision]): Future[Either[String, Unit]] =
+    reading().map(_.flatMap { r =>
+      decisions.map(r.books.accepts).foldLeft(Right(Vector.empty): Either[String, Vector[Decision]])((done, d) =>
+        for before <- done; one <- d yield before :+ one
+      ).map { valid =>
+        store.saveDecisions(valid)
+        changes(valid.map(d => Change.Decided(d.key))*)
       }
-
-  /** Every undecided shared stretch of the ledger with exactly one client thread goes to that thread: of those reaching
-    * into `within`, when given.
-    */
-  def decideSoleBillable(root: String, subthreads: Boolean, within: Option[Period]): Future[Either[String, Int]] =
-    ledger(root, subthreads).map(_.map { l =>
-      val allowed   = decidable()
-      val decisions = Submissions.soleBillableDecisions(undecidedWithin(l, within), l.bills)
-        .filter(d => allowed(d.key, Some(d.allocation)).isRight)
-      decisions.foreach { d =>
-        Decisions.piecesOf(d.key, store.decisions().keys).foreach(store.deleteDecision)
-        store.saveDecision(d.key, d.allocation)
-      }
-      changes(decisions.map(d => Change.Decided(d.key))*)
-      decisions.size
     })
 
   final case class SubmitOutcome(submission: Submission, entries: Vector[SubmissionEntry]):
@@ -1387,248 +970,183 @@ final class Service(
         entries
       )
 
-  /** Blockers that stop a plan from being sent. */
-  def blockers(p: PlanResult): Vector[String] =
-    Vector(
-      Option.when(p.target.isEmpty)("the thread is not client work; choose where it bills first"),
-      Option.when(p.plan.undecided.nonEmpty)(s"${p.plan.undecided.size} shared stretch(es) still need a decision"),
-      Option.when(p.entries.isEmpty)("no time to send: every window is left out or nothing was recorded")
-    ).flatten
-
-  /** Sends the draft `pick` names (or records it as settled without billing), if it is still what was `confirmed`. The
-    * submission records the spans of the stretches it covers.
-    */
-  def submit(
-    root: String,
-    subthreads: Boolean,
-    pick: DraftPick,
-    billed: Boolean,
-    confirmed: Confirmed): Future[Either[String, SubmitOutcome]] =
-    submitPlan(root, planOf(root, subthreads, pick), billed, confirmed)
+  /** Marks the time done without billing it, for the threads of `root`. */
+  def settle(root: String, time: Vector[Span]): Future[Either[String, SubmitOutcome]] =
+    reading(Vector(root), fresh = true).map(_.flatMap { r =>
+      val covered = coveredBy(r, root, subthreads = true)
+      val open    = r.books.stretches.filter(_.state.draftable)
+      def isOpen(s: Span) = open.exists(l => l.window.threadId == s.threadId && l.window.start < s.end && l.window.end > s.start)
+      Either.cond(
+        time.forall(s => covered.contains(s.threadId) && isOpen(s)),
+        stands(newSubmission(root, time, sentTo = None), day = None),
+        "some of that time is no longer open; nothing was settled. Look at it again."
+      )
+    })
 
   /** The draft `pick` names as the Zoho entries it would go out in, one draft each: its stretches grouped by the piece
     * of work they were, with the notes for each, priced on its own. A stretch without a line gets one first.
     */
   def prepareEntries(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, Vector[PlanResult]]] =
-    ledger(root, subthreads).flatMap {
+    reading(Vector(root), fresh = true).flatMap {
       case Left(e)  => Future.successful(Left(e))
-      case Right(l) =>
-        draft(l, pick.keysOn(l.stretches.map(_.stretch))).flatMap { whole =>
-          if blockers(whole).nonEmpty then Future.successful(Left(blockers(whole).mkString("; ")))
+      case Right(r) =>
+        draft(r, root, subthreads, picked(r, root, subthreads, pick)).flatMap { whole =>
+          if whole.blockers.nonEmpty then Future.successful(Left(whole.blockers.mkString("; ")))
           else
-            val windows = whole.lines.map(_.window)
+            val stretches = whole.plan.stretches
             for
               failures <- summaries.writeLines(whole.lines.filterNot(_.fromModel).map(_.window))
-              lines    <- summaries.lines(windows)
-              result   <- windows.filterNot(w => lines.contains(w.key)) match
-                            case Vector() =>
+              lines    <- summaries.lines(stretches.map(_.window))
+              result   <- stretches.count(l => !lines.contains(l.key)) match
+                            case 0       =>
                               for
                                 groups <- summaries.entries(
-                                            windows.groupBy(_.day).toVector.sortBy(_._1)
-                                              .map((day, own) => day -> own.map(w => w -> WorkedStretch(lines(w.key), billableMs(l, w))))
+                                            whole.plan.byDay.map((day, own) =>
+                                              day -> own.stretches.map(l => l.window -> WorkedStretch(lines(l.key), l.ownMs))
+                                            )
                                           )
-                                plans  <- draftsOf(l, groups)
+                                plans  <- draftsOf(r, root, subthreads, stretches, groups)
                               yield Right(plans)
-                            case without  =>
+                            case without =>
                               val why = if failures.isEmpty then "" else s": ${failures.mkString("; ")}"
-                              Future.successful(Left(s"${without.size} of these stretches could not be summarized$why"))
+                              Future.successful(Left(s"$without of these stretches could not be summarized$why"))
             yield result
         }
     }
 
-  /** The billable time of one stretch of the ledger: without its shared time that went to other threads. */
-  private def billableMs(l: LedgerResult, w: Window): Long =
-    Submissions.plan(l.coveredIds, Vector(w), l.recording, store.decisions(), l.bills).totalMs
-
-  /** The drafts of `groups`, each with its notes and priced on its own. A group with too little time for an entry goes
-    * along with another of its day; a day with no billable time at all has no draft.
+  /** The drafts of `groups` of `stretches`, each with its notes and priced on its own. A group with too little time for
+    * an entry goes along with another of its day; one with no billable time at all has no draft.
     */
-  private def draftsOf(l: LedgerResult, groups: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
-    def drafts(of: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
-      of.foldLeft(Future.successful(Vector.empty[PlanResult])) { case (prior, (windows, notes)) =>
-        for
-          done <- prior
-          p    <- draft(l, windows.map(_.key).toSet)
-        yield done :+ p.copy(entries = p.entries.map(_.copy(notes = notes, notesEdited = false, notesFromModel = true)))
-      }
-    drafts(groups).flatMap { plans =>
-      val proposed = groups.zip(plans).map { case ((windows, notes), p) => ProposedEntry(windows, p.entries.map(_.exactMs).sum, notes) }
-      val kept     = ProposedEntry.joinSlivers(proposed).filter(_.exactMs > 0)
-      if kept == proposed then Future.successful(plans) else drafts(kept.map(e => (e.windows, e.notes)))
+  private def draftsOf(
+    r: Reading,
+    root: String,
+    subthreads: Boolean,
+    stretches: Vector[LedgerStretch],
+    groups: Vector[(Vector[Window], String)]): Future[Vector[PlanResult]] =
+    val byKey    = stretches.map(l => l.key -> l).toMap
+    val proposed = groups.map((windows, notes) => ProposedEntry(windows, windows.map(w => byKey(w.key).ownMs).sum, notes))
+    ProposedEntry.joinSlivers(proposed).filter(_.exactMs > 0).foldLeft(Future.successful(Vector.empty[PlanResult])) { (prior, e) =>
+      for
+        done <- prior
+        p    <- draft(r, root, subthreads, e.windows.map(w => byKey(w.key)))
+      yield done :+ p.copy(entries = p.entries.map(_.copy(notes = e.notes, notesEdited = false, notesFromModel = true)))
     }
 
   /** What was sent of the entries of one confirmation, in turn, and why the rest was not. */
   final case class SentEntries(outcomes: Vector[SubmitOutcome], failure: Option[String])
 
-  /** Sends each entry as a submission of its own, with the notes confirmed for it, if it still bills the minutes that
-    * were confirmed. Stops at the first that cannot be sent; those before it stand.
+  private val ChangedSince = "What this would send changed after it was confirmed; it was not sent. Look at it again."
+
+  /** Sends each entry as a submission of its own: exactly the time and the notes confirmed for it, if that time can still
+    * be billed and still comes to the minutes confirmed. Stops at the first that cannot be sent; those before it stand,
+    * and nothing says the rest was sent.
     */
-  def submitEntries(root: String, subthreads: Boolean, entries: Vector[EntryToSend]): Future[Either[String, SentEntries]] =
-    val stretches = entries.flatMap(_.stretches)
-    val badNotes  = entries.flatMap(_.confirmed.entries.map(_.notes)).exists(n =>
-      n.trim.isEmpty || n.trim.length > ZohoEntries.NotesMaxLength
-    )
-    if stretches.distinct.size != stretches.size then Future.successful(Left("a stretch is in more than one of the entries"))
-    else if badNotes then
+  def submitEntries(root: String, confirmed: Confirmed): Future[Either[String, SentEntries]] =
+    val entries  = confirmed.entries
+    val badNotes = entries.exists(e => e.notes.trim.isEmpty || e.notes.trim.length > ZohoEntries.NotesMaxLength)
+    if badNotes then
       Future.successful(Left(s"every entry needs notes of at most ${ZohoEntries.NotesMaxLength} characters"))
     else
-      ledger(root, subthreads).flatMap {
+      reading(Vector(root), fresh = true).flatMap {
         case Left(e)  => Future.successful(Left(e))
-        case Right(l) =>
-          for
-            whole  <- draft(l, stretches.toSet)
-            unseen <- if blockers(whole).isEmpty then unseenHandEntries(whole) else Future.successful(None)
-            result <- (blockers(whole) ++ unseen).headOption match
-                        case Some(why) => Future.successful(Left(why))
-                        case None      =>
-                          entries.foldLeft(Future.successful(SentEntries(Vector.empty, None))) { (prior, e) =>
-                            prior.flatMap { done =>
-                              if done.failure.nonEmpty then prior
-                              else
-                                sendEntry(root, l, e).map {
-                                  case Right(o)  => done.copy(outcomes = done.outcomes :+ o)
-                                  case Left(why) => done.copy(failure = Some(why))
-                                }
+        case Right(r) =>
+          val spans   = entries.flatMap(_.spans)
+          val current = r.books.mayBill(spans) && spans.forall(s => r.billsTo(s.threadId).contains(confirmed.target)) &&
+            entries.forall(e => e.spans.nonEmpty && e.spans.forall(s => r.calendar.dayOf(s.start) == e.day && r.calendar.dayOf(s.end - 1) == e.day))
+          if !current then Future.successful(Left(ChangedSince))
+          else
+            unseenHandEntries(confirmed).zip(incrementMinutes()).flatMap {
+              case (Some(why), _)    => Future.successful(Left(why))
+              case (None, increment) =>
+                for
+                  client <- zoho.clientOrFail()
+                  userId <- zoho.userId()
+                  sent   <- entries.foldLeft(Future.successful(SentEntries(Vector.empty, None))) { (prior, e) =>
+                              prior.flatMap { done =>
+                                if done.failure.nonEmpty then prior
+                                else
+                                  sendEntry(client, userId, root, confirmed.target, e, increment).map {
+                                    case Right(o)  => done.copy(outcomes = done.outcomes :+ o)
+                                    case Left(why) => done.copy(failure = Some(why))
+                                  }
+                              }
                             }
-                          }.map(Right(_))
-          yield result
+                yield Right(sent)
+            }
       }
 
-  /** Sends one entry of the ledger as it stands, if it still is what was confirmed. */
-  private def sendEntry(root: String, l: LedgerResult, e: EntryToSend): Future[Either[String, SubmitOutcome]] =
-    draft(l, e.stretches).flatMap { p =>
-      val same = p.plan.windows.map(_.key).toSet == e.stretches && p.confirmed.billsLike(e.confirmed)
-      p.target.filter(_ => same) match
-        case None         =>
-          Future.successful(Left("What this would send changed after it was confirmed; it was not sent. Look at it again."))
-        case Some(target) =>
-          send(root, p.copy(entries = p.entries.zip(e.confirmed.entries).map((own, c) => own.copy(notes = c.notes))), target)
-    }
-
-  /** Sends a priced draft as previewed: cached lines or first messages, never a fresh model run. */
-  private def submitPlan(
-    root: String,
-    planned: Future[Either[String, PlanResult]],
-    billed: Boolean,
-    confirmed: Confirmed): Future[Either[String, SubmitOutcome]] =
-    planned.flatMap {
-      case Left(error)                                => Future.successful(Left(error))
-      case Right(p) if p.confirmed != confirmed       =>
-        Future.successful(Left("What this would send changed after it was confirmed; nothing was sent. Look at it again."))
-      case Right(p) if p.plan.windows.isEmpty         => Future.successful(Left("no stretch to send or settle"))
-      case Right(p) if billed                         =>
-        p.target.filter(_ => blockers(p).isEmpty) match
-          case None         => Future.successful(Left(blockers(p).mkString("; ")))
-          case Some(target) =>
-            unseenHandEntries(p).flatMap {
-              case Some(why) => Future.successful(Left(why))
-              case None      => send(root, p, target)
-            }
-      case Right(p)                                   =>
-        val submission = newSubmission(root, p, sentTo = None)
-        store.recordSubmission(submission)
-        Future.successful(Right(stands(submission)))
-    }
-
-  /** Entries made in Zoho by hand on the plan's days that the plan did not show, read from Zoho now: what was shown may
-    * be minutes old (see [[ZohoEntriesFreshMs]]). Some(the reason not to send) when there are any.
+  /** Entries made in Zoho by hand on the days to send that the user was not shown, read from Zoho now: what they were
+    * shown may be minutes old (see [[ZohoEntriesFreshMs]]). Some(the reason not to send) when there are any.
     */
-  private def unseenHandEntries(p: PlanResult): Future[Option[String]] =
-    val days = p.entries.map(_.day)
-    (p.target, days.minOption, days.maxOption) match
-      case (Some(t), Some(from), Some(to)) =>
-        zohoEntries(t.projectId, from, to, fresh = true).map { entries =>
-          val mine   = store.allEntryIds()
-          val shown  = p.handEntered.map(_.entry.timeEntryId).toSet
-          val unseen = entries.filter(e => days.contains(e.date) && !mine(e.timeEntryId) && !shown(e.timeEntryId))
-          Option.when(unseen.nonEmpty)(
-            s"Zoho has entries on these days made outside bb that the review did not show (" +
-              unseen.map(e => s"${e.date} ${e.logTime} ${e.taskName}").mkString(", ") +
-              "); nothing was sent. Look at it again before sending."
-          )
-        }
-      case _                               => Future.successful(None)
+  private def unseenHandEntries(confirmed: Confirmed): Future[Option[String]] =
+    val days = confirmed.entries.map(_.day)
+    zohoEntries(confirmed.target.projectId, days.min, days.max, fresh = true).map { entries =>
+      val mine   = store.allEntryIds()
+      val unseen = entries.filter(e => days.contains(e.date) && !mine(e.timeEntryId) && !confirmed.seenInZoho(e.timeEntryId))
+      Option.when(unseen.nonEmpty)(
+        s"Zoho has entries on these days made outside bb that the review did not show (" +
+          unseen.map(e => s"${e.date} ${e.logTime} ${e.taskName}").mkString(", ") +
+          "); nothing was sent. Look at it again before sending."
+      )
+    }
 
-  private def newSubmission(root: String, p: PlanResult, sentTo: Option[ZohoTarget]): Submission =
+  private def newSubmission(root: String, spans: Vector[Span], sentTo: Option[ZohoTarget]): Submission =
     // Several can be made in one millisecond.
     val id = Iterator.from(0).map(i => s"sub-${js.Date.now().toLong + i}-${root.takeRight(6)}")
       .find(store.submission(_).isEmpty).get
-    Submission(
-      id = id,
-      rootThreadId = root,
-      spans = p.plan.windows.map(w => Span(w.threadId, w.start, w.end)),
-      sentTo = sentTo,
-      createdAt = js.Date.now()
-    )
+    val submission = Submission(id, root, spans, sentTo, createdAt = js.Date.now())
+    store.recordSubmission(submission)
+    submission
 
-  /** What follows from a recorded submission that stands: its stretches are no longer unbilled. */
-  private def stands(submission: Submission): SubmitOutcome =
+  /** What follows from a recorded submission that stands: its time is no longer unbilled, and notes written for its day
+    * were for it.
+    */
+  private def stands(submission: Submission, day: Option[String]): SubmitOutcome =
     val root = submission.rootThreadId
-    store.clearNotesOverrides(root)
-    changes(Change.Submitted(submission.spans.map(_.threadId).toSet + root), Change.NotesEdited(root))
+    day.foreach(store.setNotesOverride(root, _, None))
+    changes(Change.Submitted(submission.spans.map(_.threadId).toSet + root) +: day.map(_ => Change.NotesEdited(root)).toVector*)
     SubmitOutcome(submission, store.entriesOf(submission.id))
 
-  /** Sends the plan's entries to Zoho, recorded as a submission before the first is asked for. */
-  private def send(root: String, p: PlanResult, target: ZohoTarget): Future[Either[String, SubmitOutcome]] =
-    val submission = newSubmission(root, p, Some(target))
-    val id         = submission.id
-    // Zoho failed part way. The submission is withdrawn only when Zoho surely has none of it; otherwise its stretches
-    // stay billed, since offering them again could bill the client twice.
-    def failed(e: Throwable): Either[String, SubmitOutcome] =
-      val sent    = store.entriesOf(id)
-      val unsent  = p.entries.map(_.day).filterNot(d => sent.exists(_.day == d))
-      val inZoho  = sent.filter(_.timeEntryId.isDefined)
-      val already =
-        if inZoho.isEmpty then ""
-        else s"Sent ${inZoho.map(s => s"${s.day} ${Durations.hoursMinutes(s.minutes * 60_000)}").mkString(", ")} to Zoho. "
-      e match
-        case _: ZohoRefusal if inZoho.isEmpty =>
-          store.deleteSubmission(id)
-          Left(s"Nothing was sent: ${errorMessage(e)}")
-        case _: ZohoRefusal                 =>
-          val _ = stands(submission)
-          Left(
-            s"${already}Not sent: ${unsent.mkString(", ")}, because ${errorMessage(e)}. All of this time counts as sent: " +
-              s"undo submission $id to take it back, or enter the missing days in Zoho by hand."
+  /** Sends one entry, recorded as a submission before Zoho is asked for it. It never fails: what went wrong is said, as
+    * the entries before it were sent.
+    */
+  private def sendEntry(
+    client: ZohoClient,
+    userId: String,
+    root: String,
+    target: ZohoTarget,
+    entry: EntryToSend,
+    increment: Int): Future[Either[String, SubmitOutcome]] =
+    val before = store.sentByDay(target.projectId, target.taskId).getOrElse(entry.day, SentThatDay.nothing)
+    if ZohoEntries.billedMinutes(entry.exactMs, before, increment) != entry.billedMinutes then Future.successful(Left(ChangedSince))
+    else
+      val submission = newSubmission(root, entry.spans, Some(target))
+      val notes      = ZohoEntries.notes(entry.notes)
+      val logTime    = ZohoEntries.logTime(entry.billedMinutes)
+      val created    =
+        if entry.billedMinutes == 0 then Future.successful(None)
+        else client.createTimeEntry(ZohoTimeEntryBody(target.projectId, target.taskId, userId, entry.day, logTime, notes)).map(Some(_))
+      created.transform {
+        case Success(zohoId)               =>
+          store.recordEntry(submission.id, SubmissionEntry(entry.day, zohoId, entry.billedMinutes, notes), entry.exactMs)
+          zohoId.foreach(id =>
+            bb.log.info(
+              s"created Zoho time entry $id: ${entry.day} $logTime ${target.projectName} / ${target.taskName} for thread $root"
+            )
           )
-        case _                              =>
-          val _     = stands(submission)
-          val later = unsent.drop(1)
-          Left(
-            s"${already}Zoho may or may not have the entry for ${unsent.take(1).mkString}, because ${errorMessage(e)}. " +
-              (if later.isEmpty then "" else s"Not sent: ${later.mkString(", ")}. ") +
-              s"So that nothing is billed twice, all of this time counts as sent. Look in Zoho: delete that entry if it is there, then undo submission $id and send again."
-          )
-    for
-      client  <- zoho.clientOrFail()
-      userId  <- zoho.userId()
-      _        = store.recordSubmission(submission)
-      outcome <- p.entries.foldLeft(Future.unit)((before, e) =>
-                   before.flatMap { _ =>
-                     val notes   = ZohoEntries.notes(e.notes)
-                     val logTime = ZohoEntries.logTime(e.billedMinutes)
-                     val created =
-                       if e.billedMinutes == 0 then Future.successful(None)
-                       else
-                         client
-                           .createTimeEntry(
-                             ZohoTimeEntryBody(target.projectId, target.taskId, userId, e.day, logTime, notes)
-                           )
-                           .map(Some(_))
-                     created.map { zohoId =>
-                       store.recordEntry(id, SubmissionEntry(e.day, zohoId, e.billedMinutes, notes), e.exactMs)
-                       zohoId.foreach(zid =>
-                         bb.log.info(
-                           s"created Zoho time entry $zid: ${e.day} $logTime ${target.projectName} / ${target.taskName} for thread $root"
-                         )
-                       )
-                     }
-                   }
-                 ).transform {
-                   case Success(_) => Success(Right(stands(submission)))
-                   case Failure(e) => Success(failed(e))
-                 }
-    yield outcome
+          Success(Right(stands(submission, Some(entry.day))))
+        case Failure(refusal: ZohoRefusal) =>
+          store.deleteSubmission(submission.id)
+          Success(Left(s"Zoho refused the entry of ${entry.day}, and it was not sent: ${errorMessage(refusal)}"))
+        // Zoho may have it, and offering its time again could bill the client twice.
+        case Failure(problem)              =>
+          val _ = stands(submission, day = None)
+          Success(Left(
+            s"Zoho may or may not have the entry of ${entry.day}, because ${errorMessage(problem)}. " +
+              "So that nothing is billed twice, its time counts as sent. " +
+              s"Look in Zoho: delete that entry if it is there, then undo submission ${submission.id} and send again."
+          ))
+      }
 
   /** Deletes a submission: its Zoho entries go, and the stretches it covered are unbilled again. Any submission, in any
     * order, since billed is only ever what the remaining submissions cover.

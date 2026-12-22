@@ -37,7 +37,7 @@ object Cli:
     ),
     (
       "pending",
-      "Archived client threads that still have unbilled recorded time: each needs a decision",
+      "Archived client threads that still have unbilled recorded time, however old: each needs a decision",
       "bb billing pending [--since yyyy-MM-dd]"
     ),
     (
@@ -59,7 +59,7 @@ object Cli:
     (
       "settle",
       "Say who gets a shared stretch: one thread, a split by minutes, or nobody",
-      "bb billing settle <thread> <stretch key> (--to <thread> | --split <thread>=<minutes>[,…] | --nobody)"
+      "bb billing settle <stretch key> (--to <thread> | --split <thread>=<minutes>[,…],<thread|nobody>=rest | --nobody)"
     ),
     (
       "settle-all",
@@ -147,7 +147,7 @@ object Cli:
     bb.cli.register(
       js.Dynamic.literal(
         "name" -> "billing",
-        "summary" -> "Bill recorded thread time to Zoho Books: choose where threads bill, review a thread's windows, settle shared time, send up to a moment, report per customer",
+        "summary" -> "Bill recorded thread time to Zoho Books: choose where threads bill, review a thread's windows, settle shared time, send, report per customer",
         "commands" -> commandTable.map((name, summary, usage) =>
           js.Dynamic.literal("name" -> name, "summary" -> summary, "usage" -> usage)
         ).toJSArray,
@@ -176,23 +176,33 @@ object Cli:
       case Resolved.Unchosen          =>
         "not chosen whether client work: nothing on the thread, above it, or in its bb project says"
 
-  /** `--keys a,b`: the stretches to draft; none means every unbilled stretch. */
-  private def pickArg(flags: Map[String, String]): DraftPick =
-    flags.get("keys").map(_.split(',').map(_.trim).filter(_.nonEmpty).toSet).filter(_.nonEmpty)
-      .fold[DraftPick](DraftPick.AllUnbilled)(DraftPick.Keys.apply)
+  /** The stretches named by `keys`; none given means every unbilled stretch. */
+  def pickOf(keys: Option[Vector[String]]): Either[String, DraftPick] =
+    keys.fold(Right(DraftPick.AllUnbilled)) { named =>
+      val ids = named.map(_.trim).filter(_.nonEmpty).map(k => StretchId.parse(k).toRight(s"not a stretch key: $k"))
+      ids.collectFirst { case Left(why) => why }.toLeft(DraftPick.These(ids.flatMap(_.toOption).toSet))
+    }
 
-  private def allocation(flags: Map[String, String]): Either[String, Allocation] =
+  private def allocation(lengthMs: Long, flags: Map[String, String]): Either[String, Allocation] =
     (flags.get("to"), flags.get("split"), flags.contains("nobody")) match
       case (Some(t), None, false)    => Right(Allocation.WholeTo(t))
       case (None, Some(spec), false) =>
-        val parts = spec.split(',').toList.map(_.trim).filter(_.nonEmpty).map { part =>
-          part.split('=') match
-            case Array(t, m) => m.trim.toDoubleOption.map(minutes => t.trim -> (minutes * 60_000).toLong).toRight(
-                s"not a number of minutes: $m"
-              )
-            case _           => Left(s"expected <thread>=<minutes>, got: $part")
+        // Everyone's minutes, and who gets what they leave: said, so that no time goes to nobody unnoticed.
+        val parts = spec.split(',').toVector.map(_.trim).filter(_.nonEmpty).map(_.split('=').map(_.trim).toVector)
+        val rests = parts.collect { case Vector(who, "rest") => who }
+        val amountsGiven = parts.filterNot(_.lift(1).contains("rest")).map {
+          case Vector(who, m) => m.toDoubleOption.map(minutes => who -> (minutes * 60_000).round).toRight(s"not a number of minutes: $m")
+          case other          => Left(s"expected <thread>=<minutes>, got: ${other.mkString("=")}")
         }
-        parts.collectFirst { case Left(e) => e }.toLeft(Allocation.Portions(parts.collect { case Right(p) => p }.toMap))
+        for
+          amounts <- amountsGiven.collectFirst { case Left(why) => why }.toLeft(amountsGiven.flatMap(_.toOption))
+          _       <- Either.cond(amounts.map(_._1).distinct.size == amounts.size, (), "a thread is in the split twice")
+          rest    <- rests match
+                       case Vector(who) => Right(Some(who).filterNot(_ == "nobody"))
+                       case Vector()    => Left("say who gets the rest: end the split with <thread>=rest or nobody=rest")
+                       case _           => Left("only one can get the rest")
+          a       <- Allocation.split(lengthMs, amounts.toMap.filterNot(_._1 == "nobody"), rest)
+        yield a
       case (None, None, true)        => Right(Allocation.Nobody)
       case _ => Left("say exactly one of --to <thread>, --split <thread>=<minutes>,…, or --nobody")
 
@@ -213,20 +223,16 @@ object Cli:
       )
     def orErr[A](e: Either[String, A])(f: A => Future[js.Dynamic]): Future[js.Dynamic] =
       e.fold(m => Future.successful(err(m)), f)
+    // Everything recorded, unless a date is given.
     def overview: Future[Either[String, Overview]]                                     =
-      service.calendar().flatMap { (cal, _) =>
-        val since = flags.get("since").flatMap(CivilDate.parseOption).map(d => cal.startOfDay(d.iso)).getOrElse(
-          js.Date.now().toLong - 28L * 24 * 3600_000
-        )
-        commands.run(BillingRpc.Overview(since)).map(_.overview)
-      }
+      flags.get("since").map(text => CivilDate.parseOption(text).toRight(s"--since must be yyyy-MM-dd, not $text")) match
+        case Some(Left(why))  => Future.successful(Left(why))
+        case Some(Right(day)) => service.calendar().flatMap((cal, _) => commands.run(BillingRpc.Overview(cal.startOfDay(day.iso))).map(_.overview))
+        case None             => commands.run(BillingRpc.Overview(0L)).map(_.overview)
     val subthreads                                                        = !flags.contains("no-subthreads")
-    def planFor(root: String, withSummaries: Boolean): Future[PlanResult] =
-      val described =
-        if withSummaries then commands.run(BillingRpc.Summarize(root, subthreads, pickArg(flags)))
-        else Future.unit
-      described.flatMap(_ => commands.run(BillingRpc.Draft(root, subthreads, pickArg(flags))))
     val rootArg = positional.headOption.toRight("a thread id is required")
+    // The thread and the stretches of its ledger a draft command is about.
+    val drafted = for root <- rootArg; pick <- pickOf(flags.get("keys").map(_.split(',').toVector)) yield (root, pick)
 
     val result: Future[js.Dynamic] = argv.headOption match
       case Some("status")                    =>
@@ -249,35 +255,38 @@ object Cli:
       case Some("pending")                   => overview.map(_.fold(err, o => ok(Text.pending(o))))
       case Some("threads")                   => overview.map(_.fold(err, o => ok(Text.threads(o))))
       case Some("plan")                      =>
-        orErr(rootArg)(root =>
-          planFor(root, withSummaries = flags.contains("summaries")).map(p => ok(Text.plan(p, service.blockers(p))))
-        )
+        orErr(drafted) { (root, pick) =>
+          for
+            _ <- if flags.contains("summaries") then commands.run(BillingRpc.Summarize(root, subthreads, pick)) else Future.unit
+            p <- commands.run(BillingRpc.Draft(root, subthreads, pick))
+          yield ok(Text.plan(p))
+        }
       case Some("exclude") | Some("include") =>
         orErr(positional.headOption.flatMap(Span.parse).toRight(
           "a window key from `bb billing plan` is required"
         )) { stretch =>
           val out = argv.headOption.contains("exclude")
-          commands.run(BillingRpc.SetExcluded(stretch, out)).map(_ =>
+          commands.run(BillingRpc.SetExcluded(Vector(stretch), out)).map(_ =>
             ok(if out then "Window left out." else "Window included.")
           )
         }
       case Some("settle")                    =>
         orErr(for
-          root <- rootArg
-          key  <- positional.lift(1).flatMap(BlockKey.parse).toRight("a stretch key from `bb billing plan` is required")
-          alloc <- allocation(flags)
-        yield (root, key, alloc)) { (root, key, alloc) =>
-          commands.run(BillingRpc.Decide(root, subthreads, key, alloc)).map(_ => ok("Settled."))
-        }
+          // The thread the stretch was planned for may be named before it, as it once had to be.
+          key   <- positional.flatMap(BlockKey.parse).headOption.toRight("a stretch key from `bb billing plan` is required")
+          alloc <- allocation(key.end - key.start, flags)
+        yield Decision(key, Some(alloc)))(d => commands.run(BillingRpc.Decide(Vector(d))).map(_ => ok("Settled.")))
       case Some("settle-all")                =>
         orErr(rootArg) { root =>
-          commands.run(BillingRpc.SettleAll(root, subthreads, None)).map(n =>
-            ok(s"Settled $n stretch(es) that had exactly one client thread.")
-          )
+          commands.run(BillingRpc.Draft(root, subthreads, DraftPick.AllUnbilled)).flatMap { p =>
+            val sole = Submissions.soleBillableDecisions(p.plan.undecided)
+            val made = if sole.isEmpty then Future.unit else commands.run(BillingRpc.Decide(sole))
+            made.map(_ => ok(s"Settled ${sole.size} stretch(es) that had exactly one client thread."))
+          }
         }
       case Some("unsettle")                  =>
         orErr(positional.headOption.flatMap(BlockKey.parse).toRight("a stretch key is required")) { key =>
-          commands.run(BillingRpc.Undecide(key)).map(_ => ok("Decision removed."))
+          commands.run(BillingRpc.Decide(Vector(Decision(key, None)))).map(_ => ok("Decision removed."))
         }
       case Some("notes")                     =>
         orErr(for
@@ -289,21 +298,21 @@ object Cli:
             .map(_ => ok(if text.isEmpty then "Generated notes restored." else "Notes set."))
         }
       case Some("send")                      =>
-        orErr(rootArg) { root =>
+        orErr(drafted) { (root, pick) =>
           val threadId = str(ctx.threadId)
           if threadId.isEmpty then
             Future.successful(
               err("send must run from a bb thread, where the user confirms the plan; or use the Billing page")
             )
           else
-            SendConfirmation.run(bb, service, commands, threadId, root, pickArg(flags), subthreads, ctx.signal)
+            SendConfirmation.run(bb, commands, threadId, root, pick, subthreads, ctx.signal)
               .map(_.fold(err, ok))
         }
       case Some("skip")                      =>
-        orErr(rootArg) { root =>
-          val pick = pickArg(flags)
-          commands.run(BillingRpc.Draft(root, subthreads, pick)).flatMap(plan =>
-            commands.run(BillingRpc.Submit(root, subthreads, pick, billed = false, plan.confirmed))
+        orErr(drafted) { (root, pick) =>
+          commands.run(BillingRpc.Draft(root, subthreads, pick)).flatMap(p =>
+            if p.plan.windows.isEmpty then Future.failed(new RuntimeException("no stretch to settle"))
+            else commands.run(BillingRpc.Settle(root, p.plan.windows.map(w => Span(w.threadId, w.start, w.end))))
           ).map(s =>
             ok(
               s"Marked settled without billing: ${s.spans.map(_.threadId).distinct.size} thread(s), submission ${s.id}."
@@ -367,7 +376,7 @@ object Cli:
           }
           ok(if lines.isEmpty then "No active Zoho projects." else lines.mkString("\n"))
         }
-      case Some("project-zoho")              => projectZoho(bb, projectMappings, zoho, positional.headOption, flags)
+      case Some("project-zoho")              => projectZoho(bb, commands, projectMappings, zoho, positional.headOption, flags)
       case Some("project-unbillable")        =>
         positional.headOption.fold(Future.successful(err("a bb project name or id is required"))) { text =>
           bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture.flatMap { list =>
@@ -377,7 +386,7 @@ object Cli:
               case None             => Future.successful(err(s"no bb project named \"$text\""))
               case Some((id, name)) =>
                 val on = !flags.contains("off")
-                projectMappings.setNotClientWork(id, on).map(_ =>
+                commands.run(BillingRpc.SetProjectNotClientWork(id, on)).map(_ =>
                   ok(if on then s"$name: not client work unless a thread chooses otherwise"
                      else s"$name: no longer marked not client work")
                 )
@@ -405,6 +414,7 @@ object Cli:
 
   private def projectZoho(
     bb: BbApi,
+    commands: Commands,
     projectMappings: ProjectMappings,
     zoho: Zoho,
     which: Option[String],
@@ -452,7 +462,7 @@ object Cli:
                                               project.project.projectId,
                                               t.taskId
                                             )
-                                          projectMappings.set(bbId, next).map(_ =>
+                                          commands.run(BillingRpc.SetProjectMapping(bbId, next)).map(_ =>
                                             ok(s"$bbName now bills to ${project.project.customerName}: ${project.project.projectName} / ${t.taskName}" + (if next.size == 1
                                                                                                                                                           then " by default"
                                                                                                                                                           else
@@ -468,7 +478,7 @@ object Cli:
                                 )
                                 if keep.size == current.size then
                                   Future.successful(err(s"$bbName does not bill to \"$zohoText\""))
-                                else projectMappings.set(bbId, keep).map(_ => ok(s"$bbName no longer bills to $zohoText"))
+                                else commands.run(BillingRpc.SetProjectMapping(bbId, keep)).map(_ => ok(s"$bbName no longer bills to $zohoText"))
                               case (None, None)           =>
                                 val zs = current.map(z =>
                                   catalog.flatMap(_.target(z.projectId, z.taskId)).fold(s"${z.projectId}/${z.taskId}")(t =>

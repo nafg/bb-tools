@@ -1,7 +1,5 @@
 package billingcore
 
-import activitycore.Window
-
 class OutstandingTest extends munit.FunSuite:
   private val Day                                      = "2026-12-14"
   private def at(minutes: Int): Long                   = 1_000_000_000L + minutes * 60_000L
@@ -16,10 +14,10 @@ class OutstandingTest extends munit.FunSuite:
   private val shared = key(10, 20, "a", "b")
   private val sample = Outstanding(
     today = "2026-12-21",
-    noClient = Vector("Tools" -> Unsent(60_000, Set.empty, Some(moment(0)))),
+    noClient = Vector("Tools" -> Unsent(60_000, Map.empty, Some(moment(0)))),
     unsent = Vector(
-      shop  -> Unsent(1_800_000, Set(shared), Some(moment(5))),
-      other -> Unsent(600_000, Set(shared), Some(moment(3)))
+      shop  -> Unsent(1_800_000, Map(shared -> 600_000L), Some(moment(5))),
+      other -> Unsent(600_000, Map(shared -> 600_000L), Some(moment(3)))
     ),
     zoho = Right(ZohoOpen(
       Vector(UninvoicedEntry(site, "2026-12-01", 30), UninvoicedEntry(site, "2026-11-20", 15)),
@@ -39,7 +37,7 @@ class OutstandingTest extends munit.FunSuite:
     assertEquals(acme("Site").unsent, Unsent.none)
 
   test("a stretch two clients share is counted once in the total"):
-    assertEquals(sample.unsentTotal, Unsent(2_400_000, Set(shared), Some(moment(3))))
+    assertEquals(sample.unsentTotal, Unsent(2_400_000, Map(shared -> 600_000L), Some(moment(3))))
     assertEquals(sample.unsentTotal.toDecideMs, 600_000L)
 
   test("an invoice is overdue the day after it was due, and a draft never is"):
@@ -55,13 +53,13 @@ class OutstandingTest extends munit.FunSuite:
     assertEquals(Outstanding.decode(broken), None)
 
   test("each amount is as old as its own oldest work"):
-    val u = Unsent(1_800_000, Set(shared, key(2, 4, "a", "b")), Some(moment(5)))
+    val u = Unsent(1_800_000, Map(shared -> 600_000L, key(2, 4, "a", "b") -> 120_000L), Some(moment(5)))
     assertEquals((u.toDecideSince, u.readySince, u.since), (Some(moment(2)), Some(moment(5)), Some(moment(2))))
 
   test("a client whose Zoho part could not be read still shows its time in bb"):
     assertEquals(sample.copy(zoho = Left("down")).clients.map(_.name), Vector("Acme", "Beta"))
 
-  test("what is unsent is what sending it all would bill, and what must be decided first"):
+  test("shared time still undecided is not ready, and is counted apart"):
     val recording = Vector(DayInterval(Day, "a", at(0), at(20)), DayInterval(Day, "b", at(10), at(20)))
-    val plan      = Submissions.plan(Seq("a"), Vector(Window("a", Day, at(0), at(20))), recording, Map.empty, Set("a"))
-    assertEquals(Unsent.of(plan), Unsent(600_000, Set(shared), Some(moment(0))))
+    val books     = Books.of(Books.Sources(recording, Set.empty, Map.empty, Vector.empty, Coverage.empty, Vector.empty, Map.empty, Set("a", "b")))
+    assertEquals(Unsent.of(books.plan(books.stretchesOf("a"))), Unsent(600_000, Map(shared -> 600_000L), Some(moment(0))))

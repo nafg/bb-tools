@@ -1,52 +1,44 @@
 package billingcore
 
-/** A send or settle as the user confirmed it: where its time goes and the dated entries it makes. It is done only if
-  * the plan worked out when it runs is the same.
-  */
-final case class Confirmed(target: Option[ZohoTarget], entries: Vector[Confirmed.Entry]):
-  /** Whether `other` bills the same minutes on the same days to the same place, whatever its notes say. */
-  def billsLike(other: Confirmed): Boolean =
-    target == other.target && entries.map(e => e.day -> e.billedMinutes) == other.entries.map(e => e.day -> e.billedMinutes)
+/** One Zoho entry as the user confirmed it: exactly the time it bills, all of `day`, and what goes to Zoho for it. */
+final case class EntryToSend(spans: Vector[Span], day: String, billedMinutes: Long, notes: String):
+  def exactMs: Long = spans.map(_.durationMs).sum
 
+/** A send as the user confirmed it. It names the time itself, so nothing recorded or decided since can get into it; time
+  * in it that can no longer be billed stops it.
+  */
+final case class Confirmed(
+  target: ZohoTarget,
+  /** The ids of the entries made in Zoho outside this plugin that the user was shown beside it. */
+  seenInZoho: Set[String],
+  entries: Vector[EntryToSend]):
   def encode: Wire.Obj =
     Wire.obj(
-      "target"  -> Wire.opt(target.map(_.encode)),
-      "entries" -> Wire.Arr(entries.map(e =>
-        Wire.obj("day" -> Wire.Str(e.day), "billedMinutes" -> Wire.Num(e.billedMinutes.toDouble), "notes" -> Wire.Str(e.notes))
+      "target"     -> target.encode,
+      "seenInZoho" -> Wire.strings(seenInZoho.toVector.sorted),
+      "entries"    -> Wire.Arr(entries.map(e =>
+        Wire.obj(
+          "spans"         -> Wire.strings(e.spans.map(_.key)),
+          "day"           -> Wire.Str(e.day),
+          "billedMinutes" -> Wire.Num(e.billedMinutes.toDouble),
+          "notes"         -> Wire.Str(e.notes)
+        )
       ))
     )
 
-/** One of the Zoho entries a set of stretches is sent as: the stretches it covers, by key, and what was confirmed of it,
-  * with the notes to send.
-  */
-final case class EntryToSend(stretches: Set[String], confirmed: Confirmed):
-  def encode: Wire.Obj =
-    Wire.obj("stretches" -> Wire.strings(stretches.toVector.sorted), "confirmed" -> confirmed.encode)
-
-object EntryToSend:
-  def decode(value: Wire): Option[EntryToSend] =
-    for
-      stretches <- value.field("stretches").flatMap(_.asArr).map(_.flatMap(_.asStr).toSet)
-      confirmed <- value.field("confirmed").flatMap(Confirmed.decode)
-    yield EntryToSend(stretches, confirmed)
-
 object Confirmed:
-  /** One dated entry: the minutes billed for the day, and its notes. */
-  final case class Entry(day: String, billedMinutes: Long, notes: String)
-
   def decode(value: Wire): Option[Confirmed] =
-    val target = value.field("target") match
-      case None    => Some(None)
-      case Some(t) => ZohoTarget.decode(t).map(Some(_))
+    def all[A](values: Vector[Wire])(read: Wire => Option[A]): Option[Vector[A]] =
+      Some(values.map(read)).filter(_.forall(_.nonEmpty)).map(_.flatten)
+    def entry(e: Wire): Option[EntryToSend] =
+      for
+        spans   <- e.field("spans").flatMap(_.asArr).flatMap(all(_)(_.asStr.flatMap(Span.parse)))
+        day     <- e.field("day").flatMap(_.asStr)
+        minutes <- e.field("billedMinutes").flatMap(_.asNum)
+        notes   <- e.field("notes").flatMap(_.asStr)
+      yield EntryToSend(spans, day, minutes.toLong, notes)
     for
-      t       <- target
-      entries <- value.field("entries").flatMap(_.asArr)
-      decoded  = entries.flatMap(e =>
-                   for
-                     day     <- e.field("day").flatMap(_.asStr)
-                     minutes <- e.field("billedMinutes").flatMap(_.asNum)
-                     notes   <- e.field("notes").flatMap(_.asStr)
-                   yield Entry(day, minutes.toLong, notes)
-                 )
-      if decoded.length == entries.length
-    yield Confirmed(t, decoded)
+      target  <- value.field("target").flatMap(ZohoTarget.decode)
+      seen    <- value.field("seenInZoho").flatMap(_.asArr).flatMap(all(_)(_.asStr))
+      entries <- value.field("entries").flatMap(_.asArr).flatMap(all(_)(entry))
+    yield Confirmed(target, seen.toSet, entries)

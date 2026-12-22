@@ -43,13 +43,11 @@ type Served[R] = R match
   case Reply.Ok              => Unit
   case Reply.Overview        => OverviewReply
   case Reply.SessionScreen   => SessionScreenResult
-  case Reply.SessionShared   => Vector[(LedgerResult, Vector[SharedBlock])]
   case Reply.Plan            => PlanResult
   case Reply.Submission      => SubmissionRecord
   case Reply.Entries         => Vector[PlanResult]
   case Reply.Sent            => (Vector[SubmissionRecord], Option[String])
   case Reply.Deleted         => Int
-  case Reply.Decided         => Int
   case Reply.Submissions     => SubmissionsReply
   case Reply.Catalog         => Catalog
   case Reply.Mapping         => MappingReply
@@ -105,29 +103,24 @@ final class Commands(
           result      <- service.overview(since)
         yield OverviewReply(result, since, status, missing, projectZoho, unbillable, catalog, available)
       case BillingRpc.SessionScreen(at)                     => service.sessionScreen(at).flatMap(orFail)
-      case BillingRpc.SessionShared(roots, period)          => service.sessionShared(roots, period).flatMap(orFail)
       case BillingRpc.Draft(threadId, subthreads, pick)     =>
         service.planOf(threadId, subthreads, pick).flatMap(orFail)
       case BillingRpc.Summarize(threadId, subthreads, pick) =>
         service.summarize(threadId, subthreads, pick).flatMap(orFail)
-      case BillingRpc.SetExcluded(stretch, excluded)   => Future.successful(service.setLeftOut(stretch, excluded))
+      case BillingRpc.SetExcluded(time, excluded)      => Future.successful(service.setLeftOut(time, excluded))
       case BillingRpc.SetNotes(threadId, day, notes)   =>
         Future.successful(service.setNotes(threadId, day.iso, notes))
-      case BillingRpc.Decide(threadId, subthreads, key, a)       =>
-        service.decide(key, a, threadId, subthreads).flatMap(orFail)
-      case BillingRpc.Undecide(key)                              => orFail(service.undecide(key))
-      case BillingRpc.SettleAll(threadId, subthreads, within)    =>
-        service.decideSoleBillable(threadId, subthreads, within).flatMap(orFail)
-      case BillingRpc.Submit(threadId, subthreads, pick, billed, confirmed) =>
+      case BillingRpc.Decide(decisions)                          => service.decide(decisions).flatMap(orFail)
+      case BillingRpc.Settle(threadId, time)                     =>
         for
-          outcome <- service.submit(threadId, subthreads, pick, billed, confirmed).flatMap(orFail)
+          outcome <- service.settle(threadId, time).flatMap(orFail)
           records <- recorded(Vector(outcome))
         yield records.head
       case BillingRpc.PrepareEntries(threadId, subthreads, pick) =>
         service.prepareEntries(threadId, subthreads, pick).flatMap(orFail)
-      case BillingRpc.SubmitEntries(threadId, subthreads, entries) =>
+      case BillingRpc.SubmitEntries(threadId, confirmed)          =>
         for
-          sent    <- service.submitEntries(threadId, subthreads, entries).flatMap(orFail)
+          sent    <- service.submitEntries(threadId, confirmed).flatMap(orFail)
           records <- recorded(sent.outcomes)
         yield (records, sent.failure)
       case BillingRpc.Undo(submissionId)                         => service.undo(submissionId).flatMap(orFail)

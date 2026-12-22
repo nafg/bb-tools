@@ -5,7 +5,7 @@ parent design thread; dates are 2026.
 
 ## Settled
 
-- **Nothing is written to Zoho in tests.** Tests use a fake client. The first real send is the user's own reviewed one
+- **Nothing is written to Zoho in tests.** The tests cover the pure logic; nothing in them talks to Zoho. The first real send is the user's own reviewed one
   (Oct 2026). Backdated entries (`log_date` in the past) were never spiked on purpose; they work in practice: entries
   dated Oct 8 were created on Oct 26.
 - **Credentials are plugin settings** (client id, secret, organization id, refresh token) entered by the user. No OAuth
@@ -14,11 +14,17 @@ parent design thread; dates are 2026.
   entries are built for sending.
 - **Time is rounded up once per Zoho project, task and day** (Dec 2026), not once per send. Billing a client more than
   the work recorded is not acceptable, so the rounding must not grow with how many sends or threads a day went out in.
+- **Each recorded instant has one holder, worked out in one place** (Dec 2026). Shared time used to be a fraction worked
+  out beside the recording, in several places, and a send claimed whole stretches. So time given to one thread vanished
+  once the other thread's stretch was sent. Now `Books.of` divides the recording, a send records exactly the time it
+  billed, and everything else is a view of that. A new number about time belongs there, not in a screen.
+- **A send names the exact time confirmed** (Dec 2026), not a moment or a set of stretches to work out again, so nothing
+  recorded or decided meanwhile can get into it.
 - **Time shared by two or more threads always needs a decision**, with one explicit action for "all to the one client
   thread". There is no implicit default. `turn` time (the agent running) is never requested from the recorder.
 - **Archiving a thread is the moment to bill it, or to settle it without billing**, subthreads included. An open thread
-  can be billed at any time. Billing is per thread, not per day: one submission can cover several days and still makes
-  one Zoho entry per calendar day, because a Zoho entry has one date.
+  can be billed at any time. Billing is per thread, not per day. Each Zoho entry is a submission of
+  its own, and has one date, so a stretch of work never spans two.
 - **The user's own sends are deliberate.** A send, a cut ("up to here") or a strike-out is never described as a mistake
   on the page, the CLI or in reports.
 - **Entry notes come from a model run in a hidden thread** on a model the user picks (see the summaries section of the

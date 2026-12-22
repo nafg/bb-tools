@@ -17,13 +17,11 @@ class WireFormsTest extends munit.FunSuite:
     assertEquals(StretchState.decode(Wire.obj("kind" -> Wire.Str("new"))), None)
     assertEquals(StretchState.decode(Wire.obj("kind" -> Wire.Str("sent"))), None)
 
-  test("a shared stretch survives the wire, and one whose decision cannot be read is not taken for undecided"):
+  test("a shared stretch survives the wire, and one whose shares cannot be read, or hold more than it, is not taken for undecided"):
     val block   = OverlapBlock("2026-10-19", 1000L, 2000L, Set("a", "b"))
-    val decided = SharedBlock(block, Set("a"), Some(Allocation.Portions(Map("a" -> 400L))), sentFor = Set("a"))
-    val open    = SharedBlock(block, Set.empty, None)
+    val decided = SharedBlock(block, Set("a"), Map("a" -> 400L), nobodyMs = 600L, sentFor = Map("a" -> 100L))
+    val open    = SharedBlock(block, Set.empty, Map.empty, nobodyMs = 0, sentFor = Map.empty)
     assertEquals(SharedBlock.decode(decided.encode), Some(decided))
     assertEquals(SharedBlock.decode(open.encode), Some(open))
-    assertEquals(
-      SharedBlock.decode(Wire.Obj(open.encode.fields.filterNot(_._1 == "decision") :+ ("decision" -> Wire.obj()))),
-      None
-    )
+    assertEquals(SharedBlock.decode(Wire.Obj(open.encode.fields.filterNot(_._1 == "shares"))), None)
+    assertEquals(SharedBlock.decode(decided.copy(nobodyMs = 601L).encode), None)

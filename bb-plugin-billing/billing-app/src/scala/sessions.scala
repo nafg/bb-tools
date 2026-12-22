@@ -21,12 +21,9 @@ object SessionsView:
   final case class Props(
     call: RpcCall,
     openThread: String => Callback,
-    event: RealtimeEventJs | Null,
+    events: js.Array[RealtimeEventJs],
     at: Option[Long],
     goTo: String => Callback)
-  /** `draft` is the set of ticked stretch keys; `shared` the session's shared stretches, decided or not, by billing
-    * root, read whatever is ticked (None until read).
-    */
   final case class State(
     screen: Option[Screen],
     reading: Reading,
@@ -34,9 +31,10 @@ object SessionsView:
     readError: Option[String],
     /** Why the last change asked for was refused, if it was. */
     error: Option[String],
-    draft: Set[String],
-    shared: Option[Vector[(String, Vector[SharedBlock])]],
-    saving: Saving,
+    /** What the user ticked. A stretch counts as ticked only while it can be, see [[chosen]]. */
+    draft: Set[StretchId],
+    /** Whether a change the page asked for is being saved, other than decisions; one at a time. */
+    saving: Boolean,
     /** The billing roots whose summaries are being written. */
     writing: Set[String],
     /** How many summary runs have ended since summaries last started being written, while others still run. */
@@ -45,37 +43,26 @@ object SessionsView:
     picking: Option[String],
     /** The bb projects, with the Zoho projects each bills to, read the first time a picker opens. */
     projects: Option[Vector[ProjectInfo]],
-    /** The keys of the stretches just left out, put back, sent or settled, until the screen that shows it arrives. */
-    changing: Set[String],
+    /** The stretches just left out, put back, sent or settled, until the screen that shows it arrives. */
+    changing: Set[StretchId],
     /** Columns folded or unfolded by hand, by the id of the column's first thread; true is folded. Any other column
       * is folded when it has nothing left to review.
       */
     folding: Map[String, Boolean],
-    /** The shared stretches whose decision panel is open, by their keys. */
-    deciding: Option[Vector[String]],
+    /** A moment of the shared stretch whose decision panel is open. */
+    deciding: Option[Long],
     /** The ticked stretches whose Zoho entries are being prepared and confirmed, while that dialog is open. */
     preparing: Option[Vector[EntriesDialog.Part]] = None,
     /** What the last send or settle made here did, in a line. */
     outcome: Option[String] = None,
-    /** Shared-stretch decisions made here (none: taken back), shown at once over whatever was read until a reading of
-      * the shared stretches begun after they were all saved arrives.
-      */
-    unsaved: Map[BlockKey, Option[Allocation]] = Map.empty,
-    /** How many runs of decision saves are under way. */
-    decisionSaves: Int = 0,
-    /** How many times decisions were made here: a reading begun before the last of them may lack it. */
-    decisionsMade: Int = 0):
+    /** The decisions made here (none: taken back) that the screen may have been read without. */
+    decided: Map[BlockKey, Option[Allocation]] = Map.empty,
+    /** How many times decisions were made here and are not saved yet. */
+    decisionSaves: Int = 0):
     def loading: Boolean = reading != Reading.Idle
 
     /** While a save runs, nothing else that changes billing is offered. */
-    def busy: Boolean = saving != Saving.Idle
-
-  /** Whether a change the page asked for is being saved; one at a time. */
-  enum Saving:
-    case Idle
-
-    /** `progress` is how far it has got, when it is made of steps that can be counted. */
-    case Running(progress: Option[Count])
+    def busy: Boolean = saving
 
   /** Which session screen to read. */
   enum Read:
@@ -91,44 +78,34 @@ object SessionsView:
   enum Reading:
     case Idle
 
-    /** A read is under way. `next` is the read asked for since it began: its reply is dropped and `next` runs. */
-    case Running(next: Option[Read])
+    /** `read` is under way. `next` is the read asked for since it began: its reply is dropped and `next` runs. */
+    case Running(read: Read, next: Option[Read])
 
-    /** This state once `read` is asked for while it runs. Opening a session wins over reading the open one again. */
-    def ask(read: Read): Reading =
+    /** This state once `asked` is asked for. Reading again while a session is being opened reads that one again. */
+    def ask(asked: Read): Reading =
       this match
-        case Idle                                              => Running(None)
-        case Running(Some(_: Read.At)) if read == Read.Again => this
-        case Running(_)                                        => Running(Some(read))
+        case Idle                => Running(asked, None)
+        case Running(read, next) => Running(read, Some(if asked == Read.Again then next.getOrElse(read) else asked))
 
-  /** Back-to-back shared stretches of the same threads, decided alike, in the ledger of `root`: one strip on the
-    * timeline, decided with one click.
-    */
-  private final case class SharedRun(root: String, blocks: Vector[SharedBlock]):
-    def keys: Vector[String]      = blocks.map(_.key.text)
-    def start: Long               = blocks.head.start
-    def end: Long                 = blocks.last.end
-    def durationMs: Long          = blocks.map(_.durationMs).sum
-    def threadIds: Vector[String] = blocks.head.threadIds.toVector.sorted
-    def toDecide: Boolean         = blocks.exists(_.toDecide)
-
-  /** The session's shared stretches, each once, run together where they follow one another with the same threads and
-    * the same decision.
-    */
-  private def sharedRuns(shared: Vector[(String, Vector[SharedBlock])]): Vector[SharedRun] =
-    shared.flatMap((root, blocks) => blocks.map(root -> _)).distinctBy(_._2.key).sortBy(_._2.start)
-      .foldLeft(Vector.empty[SharedRun]) { case (runs, (root, b)) =>
-        runs.lastOption match
-          case Some(last)
-              if last.root == root && last.end == b.start && last.blocks.last.threadIds == b.threadIds &&
-                last.blocks.last.decision == b.decision =>
-            runs.init :+ last.copy(blocks = last.blocks :+ b)
-          case _ => runs :+ SharedRun(root, Vector(b))
-      }
+  /** The session's shared stretches as decided here, whether the screen shows that yet or not. */
+  private def sharedRuns(s: State): Vector[SharedRun] =
+    SharedRun.of(s.screen.fold(Vector.empty)(_.shared).map(b => s.decided.get(b.key).fold(b)(b.decided)))
 
   /** The shared stretches still to decide that hold some of a thread's window. */
   private def undecidedIn(runs: Vector[SharedRun], w: Window): Vector[SharedRun] =
     runs.filter(r => r.toDecide && r.threadIds.contains(w.threadId) && r.start < w.end && r.end > w.start)
+
+  /** Whether what the screen says of a stretch is about to change, by what was just done to it. */
+  private def isChanging(s: State, l: Stretch): Boolean =
+    s.changing(l.id) || s.decided.keys.exists(k => k.threadIds(l.threadId) && k.start < l.end && k.end > l.start)
+
+  /** Whether a stretch can be ticked: a client thread's, with time that is its own to bill and none left to decide. */
+  private def tickable(s: State, th: Threads, l: Stretch): Boolean =
+    th.bills(l.threadId) && l.state.draftable && l.undecidedMs == 0 && !isChanging(s, l)
+
+  /** What is ticked: what every mark shows, the line above the timeline counts, and a send or settle takes. */
+  private def chosen(s: State, screen: Screen): Vector[Stretch] =
+    screen.stretches.filter(l => s.draft(l.id) && tickable(s, screen.threads, l))
 
   /** The fill of a stretch waiting on a shared-stretch decision: the strips' stripes, faint. */
   private val WaitingHatch = "repeating-linear-gradient(45deg, rgb(245 158 11 / 0.18) 0 6px, transparent 6px 12px)"
@@ -137,12 +114,13 @@ object SessionsView:
   private enum Share:
     case All, Part, NoneOfIt, Undecided
 
-  private def shareOf(b: SharedBlock, threadId: String): Share =
-    b.decision.map(_.share(b.durationMs).getOrElse(threadId, 0L)) match
-      case None                           => Share.Undecided
-      case Some(ms) if ms <= 0            => Share.NoneOfIt
-      case Some(ms) if ms >= b.durationMs => Share.All
-      case Some(_)                        => Share.Part
+  private def shareOf(run: SharedRun, threadId: String): Share =
+    if run.undecidedMs > 0 then Share.Undecided
+    else
+      run.shares.getOrElse(threadId, 0L) match
+        case 0                          => Share.NoneOfIt
+        case ms if ms == run.durationMs => Share.All
+        case _                          => Share.Part
 
   /** `done` of `of` things, `unit` naming one of them. */
   final case class Count(done: Int, of: Int, unit: String)
@@ -151,7 +129,7 @@ object SessionsView:
   final case class Busy(id: String, words: String, count: Option[Count])
 
   /** The ticks of each session, kept outside the component so a reload or a visit elsewhere does not lose them. */
-  private val savedDrafts = scala.collection.mutable.Map.empty[Double, Set[String]]
+  private val savedDrafts = scala.collection.mutable.Map.empty[Double, Set[StretchId]]
 
   /** What the screen knows of the session's threads: who each is, and which thread's submission each bills through. */
   private final class Threads(val accts: Vector[ThreadAccount]):
@@ -170,20 +148,24 @@ object SessionsView:
             case None         => id
         case None    => id
 
-  /** A stretch of the open session, in the state its ledger gave it. `keptMs` is how much of it is its thread's own to
-    * bill: all but what shared-stretch decisions gave away.
+  /** A stretch of the open session, in the state its ledger gave it. Of its time, `ownMs` is its thread's own,
+    * `nobodyMs` is nobody's, `others` have theirs, and the rest is shared and undecided.
     */
   private final case class Stretch(
     key: String,
     title: String,
     window: Window,
     state: StretchState,
-    keptMs: Long,
+    ownMs: Long,
+    nobodyMs: Long,
+    others: Map[String, Long],
     summary: String,
     fromModel: Boolean,
     messages: Vector[UserMessageJs]):
     export window.{day, end, start, threadId}
-    def durationMs: Long = end - start
+    def id: StretchId     = StretchId(threadId, start)
+    def durationMs: Long  = end - start
+    def undecidedMs: Long = durationMs - ownMs - nobodyMs - others.values.sum
 
   /** What the page shows: every session, and the threads, stretches and signals of the one open. `current` is its index
     * in `sessions`, or -1 when there are none.
@@ -194,6 +176,7 @@ object SessionsView:
     current: Int,
     private[SessionsView] val threads: Threads,
     private[SessionsView] val stretches: Vector[Stretch],
+    shared: Vector[SharedBlock],
     signals: Vector[Signal],
     submissions: Map[String, Double],
     summarizing: Set[String])
@@ -212,12 +195,15 @@ object SessionsView:
             l.title,
             Window(l.threadId, l.day, l.start.toLong, l.end.toLong),
             stateOf(l),
-            l.keptMs.toLong,
+            l.ownMs.toLong,
+            l.nobodyMs.toLong,
+            l.others.toMap.view.mapValues(_.toLong).toMap,
             Option(l.summary).fold("")(_.trim),
             l.fromModel,
             l.messages.toVector
           )
         ),
+        r.shared.toVector.map(required(_, SharedBlock.decode)),
         signalsOf(r),
         r.submissions.toMap,
         r.summarizing.toSet
@@ -281,34 +267,12 @@ object SessionsView:
   private def givenTo(to: Iterable[String], title: String => String): String =
     if to.isEmpty then "to nobody" else to.map(title).toVector.sorted.mkString("to ", " + ", "")
 
-  /** What the decisions known to the page gave away, those still being saved included. */
-  private def givenOf(s: State): GivenAway =
-    GivenAway.of(s.shared.getOrElse(Vector.empty).flatMap(_._2).flatMap(b => b.decision.map(b.key -> _)).toMap)
-
-  /** How much of a stretch is its thread's own to bill. The page's own decisions count at once for one that can still
-    * go into a draft; the shared stretches it holds are not all known for any other.
-    */
-  private def keptMs(s: State, gone: GivenAway, l: Stretch): Long =
-    if s.shared.isEmpty || !l.state.draftable then l.keptMs
-    else l.durationMs - gone.givenMs(l.threadId, l.start, l.end)
-
   /** `4m`, or `5s of 4m` when that is all that was kept of it. */
   private def keptOf(keptMs: Long, durationMs: Long): String =
     val (kept, whole) = (Durations.short(keptMs), Durations.short(durationMs))
     if kept == whole then whole
     else if keptMs < 1000 then s"under 1s of $whole"
     else s"$kept of $whole"
-
-  /** Where the time of stretches that their threads did not keep went: `3m 49s to A, 8s to B`; none when they kept
-    * it all.
-    */
-  private def whereItWent(s: State, lines: Vector[Stretch], title: String => String): Option[String] =
-    val gone    = givenOf(s)
-    val to      = lines.flatMap(l => gone.gotMs(l.threadId, l.start, l.end)).groupMapReduce(_._1)(_._2)(_ + _)
-    val nobodys = lines.map(l => gone.givenMs(l.threadId, l.start, l.end)).sum - to.values.sum
-    val parts   = to.toVector.sortBy(-_._2).map((t, ms) => s"${Durations.toTheSecond(ms)} to ${title(t)}") ++
-      Option.when(nobodys >= 1000)(s"${Durations.toTheSecond(nobodys)} to nobody")
-    Option.when(parts.nonEmpty)(parts.mkString(", "))
 
   /** `n` of a noun given in the singular: `1 thread`, `3 stretches`. */
   private def counted(n: Int, noun: String): String =
@@ -320,7 +284,7 @@ object SessionsView:
   final class Backend($ : BackendScope[Props, State]):
     /** Reads `read` now, or, while another read runs, once it ends and in place of its reply. */
     def read(read: Read): Callback =
-      $.state.flatMap(s => $.modState(_.copy(reading = s.reading.ask(read))) >> start(read).when_(!s.loading))
+      $.state.flatMap(s => $.modState(st => st.copy(reading = st.reading.ask(read))) >> start(read).when_(!s.loading))
 
     private def start(read: Read): Callback =
       $.props.zip($.state).flatMap { (p, s) =>
@@ -340,9 +304,9 @@ object SessionsView:
     /** A read ended: its reply shows, unless another read was asked for meanwhile, which runs instead. */
     private def ended(reply: Either[String, Screen]): Callback =
       $.state.flatMap(_.reading match
-        case Reading.Running(Some(next)) => $.modState(_.copy(reading = Reading.Running(None))) >> start(next)
-        case _                           =>
-          reply.fold(e => $.modState(_.copy(reading = Reading.Idle, changing = Set.empty, readError = Some(e))), arrive))
+        case Reading.Running(_, Some(next)) => $.modState(_.copy(reading = Reading.Running(next, None))) >> start(next)
+        case _                              =>
+          reply.fold(e => $.modState(_.copy(reading = Reading.Idle, readError = Some(e))), arrive))
 
     /** Opens the session holding `at` (none: the oldest with time to bill) by putting it in the page's address, so
       * reloading the page opens the same session.
@@ -362,77 +326,37 @@ object SessionsView:
       * opened starts the lines of its stretches that have none being written.
       */
     private def arrive(r: Screen): Callback =
-      val th        = r.threads
-      val draftable = r.stretches.filter(l => th.bills(l.threadId) && l.state.draftable).map(_.key).toSet
-      val saved     = if r.current >= 0 then savedDrafts.get(r.sessions(r.current).start) else None
+      def startOf(sc: Screen) = Option.when(sc.current >= 0)(sc.sessions(sc.current).start)
+      val draftable           = r.stretches.filter(_.state.draftable).map(_.id).toSet
+      val saved               = startOf(r).flatMap(savedDrafts.get).getOrElse(Set.empty)
       $.state.flatMap { before =>
-        val sameSession = before.screen.flatMap(sessionRoots).map(_._2.start) == sessionRoots(r).map(_._2.start)
+        val sameSession = before.screen.exists(startOf(_) == startOf(r))
         $.modState(
           st =>
-            val writing = r.summarizing
             st.copy(
               screen = Some(r),
-              shared = if sameSession then st.shared else None,
               reading = Reading.Idle,
-              changing = Set.empty,
-              writing = writing,
-              written = if writing.isEmpty then 0 else st.written,
+              // Every save ends by asking for a reading, which replaces one under way. So when nothing is being saved,
+              // this one began after the last save, and shows them all.
+              changing = if st.saving then st.changing else Set.empty,
+              decided = if st.decisionSaves > 0 then st.decided else Map.empty,
+              writing = r.summarizing,
+              written = if r.summarizing.isEmpty then 0 else st.written,
               // What is ticked now stays ticked; a session opened takes back the ticks it was left with.
-              draft = (if sameSession then st.draft else saved.getOrElse(Set.empty)).intersect(draftable)
+              draft = (if sameSession then st.draft else saved).intersect(draftable)
             ),
-          saveDraft >> loadShared >> summarizeSession.unless_(sameSession)
+          saveDraft >> summarizeSession.unless_(sameSession)
         )
-      }
-
-    private def keysByRoot(screen: Screen, draft: Set[String]): Map[String, Vector[String]] =
-      val th = screen.threads
-      screen.stretches.filter(l => draft(l.key)).groupMap(l => th.rootOf(l.threadId))(_.key)
-
-    /** The billing roots of the open session's client threads, and the session's span. */
-    private def sessionRoots(screen: Screen): Option[(Vector[String], Period)] =
-      Option.when(screen.current >= 0) {
-        val th  = screen.threads
-        val ref = screen.sessions(screen.current)
-        val roots = screen.stretches.map(_.threadId).filter(th.bills).map(th.rootOf).distinct.sorted
-        (roots, Period(ref.start.toLong, ref.end.toLong))
-      }
-
-    /** Reads the undecided shared stretches of the open session, whatever is ticked: each must be decided before the
-      * time in it can be sent.
-      */
-    private def loadShared: Callback =
-      $.props.zip($.state).flatMap { (p, s) =>
-        s.screen.flatMap(sessionRoots) match
-          case None                                    => $.modState(_.copy(shared = Some(Vector.empty)))
-          case Some((roots, _)) if roots.isEmpty       => $.modState(_.copy(shared = Some(Vector.empty)))
-          case Some((roots, period))                   =>
-            val at = period.start
-            // A reading begun with every decision made here saved shows them all, so they need no showing over it.
-            val complete = Option.when(s.decisionSaves == 0)(s.decisionsMade)
-            Callback.future(
-              rpc(p.call, BillingRpc.SessionShared(roots, period))
-                .map { r =>
-                  val shared = r.roots.toVector.map(x => x.root -> x.blocks.toVector.map(required(_, SharedBlock.decode)))
-                  $.modState { st =>
-                    val unsaved = if complete.contains(st.decisionsMade) then Map.empty else st.unsaved
-                    // A reply for a session no longer open is dropped.
-                    if st.screen.flatMap(sessionRoots).exists(_._2.start == at) then
-                      st.copy(shared = Some(overlay(shared, unsaved)), unsaved = unsaved)
-                    else st
-                  }
-                }
-                .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
-            )
       }
 
     /** The unbilled stretches of the session's billing threads that have no model summary, by billing root: what can be
       * summarized before anything is ticked.
       */
-    private def unsummarized(screen: Screen): Map[String, Vector[String]] =
+    private def unsummarized(screen: Screen): Map[String, Vector[StretchId]] =
       val th = screen.threads
       screen.stretches
         .filter(l => th.bills(l.threadId) && l.state == StretchState.Unbilled && !l.fromModel)
-        .groupMap(l => th.rootOf(l.threadId))(_.key)
+        .groupMap(l => th.rootOf(l.threadId))(_.id)
 
     /** Starts the lines of the session's unbilled stretches that have none being written, for each billing root that
       * is not being written for already.
@@ -441,7 +365,7 @@ object SessionsView:
       $.state.flatMap(s =>
         s.screen.fold(Callback.empty)(screen =>
           Callback.sequence(
-            unsummarized(screen).filterNot((root, _) => s.writing.contains(root)).map((root, keys) => summarize(root, keys))
+            unsummarized(screen).filterNot((root, _) => s.writing.contains(root)).map(summarize(_, _))
           )
         )
       )
@@ -449,11 +373,11 @@ object SessionsView:
     /** Starts the existing summary run for some stretches of a billing root. The run takes a while; `BillingEvent` says
       * when it ended (see `onEvent`).
       */
-    private def summarize(root: String, keys: Vector[String]): Callback =
+    private def summarize(root: String, stretches: Vector[StretchId]): Callback =
       $.props.flatMap { p =>
         $.modState(st => st.copy(writing = st.writing + root, error = None)) >>
           Callback.future(
-            rpc(p.call, BillingRpc.Summarize(root, subthreads = true, DraftPick.Keys(keys.toSet)))
+            rpc(p.call, BillingRpc.Summarize(root, subthreads = true, DraftPick.These(stretches.toSet)))
               .map(_ => Callback.empty)
               .recover { case e => $.modState(st => ended(st, root).copy(error = Some(errorMessage(e)))) }
           )
@@ -494,53 +418,38 @@ object SessionsView:
       val panel = e.currentTarget.asInstanceOf[dom.Element].closest("[data-sessions-panel]").getBoundingClientRect()
       hoverCard.foreachCB(_.backend.show(keys, e.clientX, panel))
 
-    /** Ticks or unticks. */
-    private def tick(keys: Vector[String]): Callback =
+    /** Ticks all of them, or unticks them when they all are. */
+    private def tick(stretches: Vector[StretchId]): Callback =
       $.modState(
-        s =>
-          val on = keys.forall(s.draft)
-          s.copy(draft = if on then s.draft -- keys else s.draft ++ keys, outcome = None),
+        s => s.copy(draft = if stretches.forall(s.draft) then s.draft -- stretches else s.draft ++ stretches, outcome = None),
         saveDraft
       )
 
-    /** Leaves out or puts back the stretches one at a time, counting them off as each is saved. */
+    /** Leaves out or puts back the stretches, all together. */
     private def leaveOut(stretches: Vector[Span], out: Boolean): Callback =
       $.props.flatMap { p =>
-        val keys                     = stretches.map(_.key)
-        def from(i: Int): Callback =
-          if i == keys.length then $.modState(_.copy(saving = Saving.Idle)) >> reloadCurrent
-          else
-            Callback.future(
-              rpc(p.call, BillingRpc.SetExcluded(stretches(i), out))
-                .map(_ =>
-                  $.modState(_.copy(saving = Saving.Running(Some(Count(i + 1, keys.length, "stretch"))))) >> from(i + 1)
-                )
-                .recover { case e =>
-                  $.modState(st => st.copy(saving = Saving.Idle, changing = st.changing -- keys, error = Some(errorMessage(e))))
-                }
-            )
+        val ids = stretches.map(sp => StretchId(sp.threadId, sp.start))
         $.modState(
           s =>
             s.copy(
-              draft = if out then s.draft -- keys else s.draft ++ keys,
-              saving = Saving.Running(Some(Count(0, keys.length, "stretch"))),
-              changing = s.changing ++ keys
+              draft = if out then s.draft -- ids else s.draft ++ ids,
+              saving = true,
+              changing = s.changing ++ ids,
+              error = None
             ),
           saveDraft
-        ) >> from(0)
+        ) >> Callback.future(
+          rpc(p.call, BillingRpc.SetExcluded(stretches, out))
+            .map(_ => None).recover { case e => Some(errorMessage(e)) }
+            .map(failed => $.modState(_.copy(saving = false, error = failed), reloadCurrent))
+        )
       }
 
     /** What the page is waiting on now, in the order the indicator lists them. */
     def busyNow(s: State): Vector[Busy] =
       Vector(
         Option.when(s.loading)(Busy("loading", "Loading", None)),
-        Option.when(!s.loading && s.screen.exists(_.current >= 0) && s.shared.isEmpty)(
-          Busy("shared", "Finding shared stretches", None)
-        ),
-        s.saving match
-          case Saving.Running(progress) => Some(Busy("saving", "Saving", progress))
-          case Saving.Idle              => None
-        ,
+        Option.when(s.saving)(Busy("saving", "Saving", None)),
         Option.when(s.decisionSaves > 0)(Busy("deciding", "Saving decisions", None)),
         Option.when(s.writing.nonEmpty)(
           Busy("writing", "Writing summaries", Some(Count(s.written, s.written + s.writing.size, "thread")))
@@ -556,113 +465,81 @@ object SessionsView:
     /** Reads the open session again, to show a change. */
     def reloadCurrent: Callback = read(Read.Again)
 
-    /** The shared stretches with the decisions in `changes` in place of what was read. */
-    private def overlay(
-      shared: Vector[(String, Vector[SharedBlock])],
-      changes: Map[BlockKey, Option[Allocation]]): Vector[(String, Vector[SharedBlock])] =
-      if changes.isEmpty then shared
-      else shared.map((root, blocks) => root -> blocks.map(b => changes.get(b.key).fold(b)(d => b.copy(decision = d))))
-
-    /** Shows `changes` to decisions at once (none takes one back) while `save` saves them behind; the session is read
-      * again once no save is left. Nothing is sent meanwhile. A refused save shows why, and the reading after it shows
-      * what stands.
+    /** When the last decisions made are saved: each save waits for the one before it, so they are saved in the order
+      * they were made.
       */
-    private def decideNow(changes: Vector[(BlockKey, Option[Allocation])], save: RpcCall => Future[Unit]): Callback =
+    private var decisionsSaved: Future[Unit] = Future.unit
+
+    /** Shows the decisions at once and saves them behind; the session is read again once no save is left. Those made
+      * together are saved together or not at all. Refused ones are no longer shown, and why is.
+      */
+    private def decide(decisions: Vector[Decision]): Callback =
       $.props.flatMap { p =>
-        $.modState(st =>
-          st.copy(
-            shared = st.shared.map(overlay(_, changes.toMap)),
-            unsaved = st.unsaved ++ changes,
-            decisionSaves = st.decisionSaves + 1,
-            decisionsMade = st.decisionsMade + 1,
-            error = None
-          )
-        ) >> Callback.future(
-          save(p.call).map(_ => None).recover { case e => Some(errorMessage(e)) }.map { failed =>
-            $.modState(
-              st =>
-                st.copy(
-                  decisionSaves = st.decisionSaves - 1,
-                  // What was refused is no longer shown as made, unless made again since.
-                  unsaved = failed.fold(st.unsaved)(_ => st.unsaved.filterNot((k, d) => changes.contains(k -> d))),
-                  error = failed.orElse(st.error)
-                ),
-              $.state.flatMap(st => reloadCurrent.when_(st.decisionSaves == 0))
+        val made = decisions.map(d => d.key -> d.allocation)
+        $.modState(st => st.copy(decided = st.decided ++ made, decisionSaves = st.decisionSaves + 1, error = None)) >>
+          Callback {
+            decisionsSaved = decisionsSaved.flatMap(_ =>
+              rpc(p.call, BillingRpc.Decide(decisions)).map(_ => None).recover { case e => Some(errorMessage(e)) }.map { failed =>
+                $.modState(
+                  st =>
+                    st.copy(
+                      decisionSaves = st.decisionSaves - 1,
+                      // Not one made again since.
+                      decided = if failed.isEmpty then st.decided else st.decided.filterNot((k, a) => made.contains(k -> a)),
+                      error = failed.orElse(st.error)
+                    ),
+                  $.state.flatMap(st => reloadCurrent.when_(st.decisionSaves == 0))
+                ).runNow()
+              }
             )
           }
-        )
       }
-
-    /** Runs `call` on each item, one after another, stopping at the first that fails. */
-    private def inTurn[A](items: Vector[A])(call: A => Future[Any]): Future[Unit] =
-      items.foldLeft(Future.unit)((done, item) => done.flatMap(_ => call(item).map(_ => ())))
-
-    /** Each stretch's decision, in the ledger of `root`. */
-    private def decideEach(root: String, decisions: Vector[(BlockKey, Allocation)]): Callback =
-      decideNow(
-        decisions.map((key, a) => key -> Some(a)),
-        call => inTurn(decisions)((key, a) => rpc(call, BillingRpc.Decide(root, subthreads = true, key, a)))
-      )
-
-    private def undecide(keys: Vector[BlockKey]): Callback =
-      decideNow(keys.map(_ -> None), call => inTurn(keys)(key => rpc(call, BillingRpc.Undecide(key))))
 
     /** Gives every undecided shared stretch of the open session that has exactly one client thread to that thread. */
     private def settleSole: Callback =
-      $.state.flatMap { s =>
-        (s.screen.flatMap(sessionRoots), s.shared) match
-          case (Some((_, period)), Some(shared)) =>
-            val sole = shared.map((root, blocks) => root -> blocks.filter(b => b.toDecide && b.billable.size == 1))
-              .filter(_._2.nonEmpty)
-            decideNow(
-              sole.flatMap(_._2).distinctBy(_.key).map(b => b.key -> Some(Allocation.WholeTo(b.billable.head))),
-              call => inTurn(sole)((root, _) => rpc(call, BillingRpc.SettleAll(root, subthreads = true, Some(period))))
-            )
-          case _                                => Callback.empty
-      }
+      $.state.flatMap(s =>
+        decide(
+          sharedRuns(s).filter(r => r.toDecide && r.billable.size == 1)
+            .flatMap(r => r.decide(Some(Allocation.WholeTo(r.billable.head))))
+        )
+      )
 
-    /** The ticked stretches by billing root, as the entries dialog and a settle take them. */
-    private def ticked(screen: Screen, s: State): Vector[EntriesDialog.Part] =
-      val th = screen.threads
-      keysByRoot(screen, s.draft).toVector.sortBy(_._1).map((root, keys) => EntriesDialog.Part(root, th.title(root), keys))
+    /** The ticked stretches by billing root. */
+    private def ticked(screen: Screen, s: State): Vector[(String, Vector[Stretch])] =
+      chosen(s, screen).groupBy(l => screen.threads.rootOf(l.threadId)).toVector.sortBy(_._1)
 
-    /** Submissions were just made of ticked stretches: they are unticked, and the session is read again to show them. */
-    private def submitted(made: Vector[SubmissionRecord], outcome: String): Callback =
+    /** Submissions were just made of these stretches: they are unticked, and the session is read again to show them. */
+    private def submitted(stretches: Set[StretchId], outcome: String): Callback =
       $.modState(
-        st =>
-          val covered = st.screen.toVector.flatMap(_.stretches)
-            .filter(l => made.exists(_.spans.exists(sp => sp.threadId == l.threadId && sp.start <= l.start && sp.end >= l.end)))
-            .map(_.key).filter(st.draft)
-          st.copy(draft = st.draft -- covered, changing = st.changing ++ covered, outcome = Some(outcome)),
+        st => st.copy(draft = st.draft -- stretches, changing = st.changing ++ stretches, outcome = Some(outcome)),
         saveDraft >> reloadCurrent
       )
 
-    private def sent(made: Vector[SubmissionRecord]): Callback =
+    private def sent(made: Vector[SubmissionRecord], stretches: Set[StretchId]): Callback =
       val entries = made.flatMap(_.entries).filter(_.timeEntryId.isDefined)
       submitted(
-        made,
-        if entries.isEmpty then s"Marked ${counted(made.map(_.spans.length).sum, "stretch")} as done; there was nothing new to bill."
+        stretches,
+        if entries.isEmpty then s"Marked ${counted(stretches.size, "stretch")} as done; there was nothing new to bill."
         else s"Sent ${counted(entries.length, "Zoho entry")}, ${hoursMinutes(entries.map(_.minutes).sum * 60_000.0)}. The Submissions tab can undo ${if made.length == 1 then "it" else "each"}."
-      ).when_(made.nonEmpty)
+      )
 
     /** Marks the ticked stretches settled without billing, one billing root after another. */
-    private def settle(parts: Vector[EntriesDialog.Part]): Callback =
-      val count = parts.map(_.keys.length).sum
-      def from(p: Props, left: Vector[EntriesDialog.Part], made: Vector[SubmissionRecord]): Callback =
-        def done = $.modState(_.copy(saving = Saving.Idle)) >>
-          submitted(made, s"Settled ${counted(made.map(_.spans.length).sum, "stretch")} without billing.").when_(made.nonEmpty)
+    private def settle(parts: Vector[(String, Vector[Stretch])]): Callback =
+      def from(p: Props, left: Vector[(String, Vector[Stretch])], made: Vector[Stretch]): Callback =
+        def done(failed: Option[String]) =
+          $.modState(_.copy(saving = false, error = failed)) >>
+            submitted(made.map(_.id).toSet, s"Settled ${counted(made.length, "stretch")} without billing.").when_(made.nonEmpty)
         left match
-          case part +: rest =>
-            val pick = DraftPick.Keys(part.keys.toSet)
+          case (root, stretches) +: rest =>
             Callback.future(
-              rpc(p.call, BillingRpc.Draft(part.root, subthreads = true, pick))
-                .flatMap(plan => rpc(p.call, BillingRpc.Submit(part.root, subthreads = true, pick, billed = false, confirmedOf(plan))))
-                .map(r => from(p, rest, made ++ recordOf(r)))
-                .recover { case e => done >> $.modState(_.copy(error = Some(errorMessage(e)))) }
+              rpc(p.call, BillingRpc.Settle(root, stretches.map(l => Span(l.threadId, l.start, l.end))))
+                .map(_ => from(p, rest, made ++ stretches))
+                .recover { case e => done(Some(errorMessage(e))) }
             )
-          case _            => done
-      if !dom.window.confirm(s"Mark the $count ticked stretches as settled without billing?") then Callback.empty
-      else $.props.flatMap(p => $.modState(_.copy(saving = Saving.Running(None), error = None)) >> from(p, parts, Vector.empty))
+          case _                         => done(None)
+      if !dom.window.confirm(s"Mark the ${counted(parts.map(_._2.length).sum, "ticked stretch")} as settled without billing?") then
+        Callback.empty
+      else $.props.flatMap(p => $.modState(_.copy(saving = true, error = None)) >> from(p, parts, Vector.empty))
 
     private def stateClass(st: StretchState, ticked: Boolean): String =
       val base = st match
@@ -771,7 +648,8 @@ object SessionsView:
           ),
           sample("☑ 5m 22:28 · unbilled", StretchState.Unbilled, ticked = true, "Click to untick. Goes into the next send."),
           sample("☐ 5m 22:28 · unbilled", StretchState.Unbilled, ticked = false, "Click to tick it."),
-          sample("3 short · 1m · unbilled", StretchState.Unbilled, ticked = true, "Several tiny stretches of one thread as one mark. One click ticks or unticks all of them.", dotted = true),
+          sample("◪ 3 short · 1m · unbilled", StretchState.Unbilled, ticked = true, "Several stretches, some of them ticked: only those go into the next send. Click to tick the rest.", dotted = true),
+          sample("☑ 3 short · 1m · unbilled", StretchState.Unbilled, ticked = true, "Several tiny stretches of one thread as one mark. One click ticks or unticks all of them.", dotted = true),
           <.div(
             ^.key       := "not-billable",
             ^.className := "flex items-center gap-2",
@@ -829,17 +707,18 @@ object SessionsView:
       column: Int,
       title: Option[String],
       runs: Vector[SharedRun],
-      kept: String => Long): VdomNode =
+      stretchOf: String => Stretch): VdomNode =
       val folded   = cols.folded(column)
       val members  = pm.mark.members
       val keys     = members.map(_.window.key)
+      val lines    = keys.map(stretchOf)
+      val changing = lines.exists(isChanging(s, _))
       // The shared stretches still to decide that this mark's time is in: a tag on the mark opens the first of them.
-      val toDecide = members.flatMap(m => undecidedIn(runs, m.window)).distinct
-      val open     = th.bills(members.head.window.threadId) && members.forall(m => m.state.draftable)
-      // Time that cannot be sent until a shared stretch is decided is not offered for ticking: a click decides instead.
-      val waiting  = open && toDecide.nonEmpty
-      val canTick  = open && !waiting && !keys.exists(s.changing)
-      val ticked   = open && keys.forall(s.draft)
+      val toDecide = if changing then Vector.empty else members.flatMap(m => undecidedIn(runs, m.window)).distinct
+      // Time that cannot be sent until a shared stretch is decided is not offered for ticking.
+      val canTick  = lines.filter(tickable(s, th, _)).map(_.id)
+      val waiting  = canTick.isEmpty && toDecide.nonEmpty
+      val ticked   = canTick.filter(s.draft)
       val canOut   = th.bills(members.head.window.threadId) &&
         (members.forall(m => m.state.draftable) || members.forall(_.state == StretchState.LeftOut))
       val isOut    = members.forall(_.state == StretchState.LeftOut)
@@ -863,12 +742,12 @@ object SessionsView:
       def length: String =
         if hollow || members.forall(_.state match { case StretchState.GivenAway(_) => true; case _ => false }) then
           Durations.short(pm.mark.durationMs)
-        else keptOf(keys.map(kept).sum, pm.mark.durationMs)
+        else keptOf(lines.map(l => l.ownMs + l.undecidedMs).sum, pm.mark.durationMs)
       def look(st: StretchState): String =
         if unmarked then "border-dashed border-amber-500 bg-background text-amber-700 dark:text-amber-400"
         else if hollow then "border-border/60 bg-background font-normal text-muted-foreground/60"
-        else if waiting then "border-dashed border-amber-500 bg-background" + (if ticked then " ring-2 ring-primary" else "")
-        else stateClass(st, ticked)
+        else if waiting then "border-dashed border-amber-500 bg-background"
+        else stateClass(st, ticked.nonEmpty)
       val withButton = !folded && canOut && height > 26
       // The lines of text that fit under the name strip and the head line, above the leave-out button.
       val bodyLines  =
@@ -894,7 +773,7 @@ object SessionsView:
         ^.onMouseEnter ==> ((e: ReactMouseEvent) => startHover(keys, e)),
         ^.onMouseLeave --> hoverCard.foreachCB(_.backend.hide),
         ^.className := s"absolute overflow-hidden rounded border px-1 text-[10px] leading-tight $cls " +
-          (if canTick || waiting || unmarked then "cursor-pointer " else "") + (if keys.exists(s.changing) then "animate-pulse opacity-60" else ""),
+          (if canTick.nonEmpty || waiting || unmarked then "cursor-pointer " else "") + (if changing then "animate-pulse opacity-60" else ""),
         ^.style     := {
           val st = js.Dynamic.literal(
             "left"   -> (cols.left(column) + 2),
@@ -905,25 +784,28 @@ object SessionsView:
           if waiting then st.updateDynamic("backgroundImage")(WaitingHatch)
           st
         },
-        ^.onClick ==> ((e: ReactMouseEvent) =>
+        ^.onClick --> (
           if s.busy then Callback.empty
           else if waiting then
-            $.modState(_.copy(deciding = Some(toDecide.head.keys)))
-          else if canTick then tick(keys)
+            $.modState(_.copy(deciding = Some(toDecide.head.start)))
+          else if canTick.nonEmpty then tick(canTick)
           else if unmarked then $.state.flatMap(st => if st.picking.contains(threadId) then Callback.empty else togglePicker(threadId))
           else Callback.empty
         ),
         title.map(_ => <.div(^.className := "h-[14px]")),
         <.div(
           ^.className := (if hollow then "flex items-center gap-1 whitespace-nowrap" else "flex items-center gap-1 font-medium whitespace-nowrap"),
-          if canTick then <.span(if ticked then "☑" else "☐") else EmptyVdom,
+          if canTick.isEmpty then EmptyVdom
+          else if ticked.isEmpty then <.span("☐")
+          else if ticked.length == canTick.length then <.span("☑")
+          else <.span(^.title := s"${ticked.length} of its ${canTick.length} stretches are ticked", "◪"),
           toDecide.headOption.map(run =>
             <.button(
               ^.`type`    := "button",
               ^.title     := s"Part of this time was shared with other threads and is still to decide (${counted(toDecide.length, "shared stretch")}). Click to decide.",
               ^.className := "shrink-0 rounded bg-amber-500 px-1 text-[9px] font-semibold leading-[13px] text-white hover:bg-amber-600",
               ^.onClick ==> ((e: ReactMouseEvent) =>
-                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(run.keys)))
+                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(run.start)))
               ),
               if toDecide.length == 1 then "shared: decide" else s"${toDecide.length} shared: decide"
             )
@@ -945,12 +827,12 @@ object SessionsView:
           ^.`type`    := "button",
           // A generous target, so a click meant for it does not land on the mark and tick it instead.
           ^.className := "absolute right-0 bottom-0 z-10 rounded border border-border bg-background px-2 py-1 text-[10px] leading-none hover:bg-muted",
-          ^.disabled  := (s.busy || keys.exists(s.changing)),
+          ^.disabled  := (s.busy || changing),
           ^.onClick ==> ((e: ReactMouseEvent) =>
             e.stopPropagationCB >>
               leaveOut(members.map(m => Span(m.window.threadId, m.window.start, m.window.end)), out = !isOut)
           ),
-          if keys.exists(s.changing) then "saving…"
+          if changing then "saving…"
           else if isOut then "put back"
           else "leave out"
         ).when(withButton)
@@ -1041,9 +923,8 @@ object SessionsView:
       val layout    = SessionGeometry.place(session, SessionView.forest(session, infos, stretches))
       // Every thread in column order, so any thread can be found by name without scrolling the diagram.
       val byColumn = layout.roots.flatMap(allBoxes).groupBy(_.column).toVector.sortBy(_._1)
-      val runs     = sharedRuns(s.shared.getOrElse(Vector.empty))
-      val gone     = givenOf(s)
-      val kept     = screen.stretches.map(l => l.key -> keptMs(s, gone, l)).toMap
+      val runs     = sharedRuns(s)
+      val byKey    = screen.stretches.map(l => l.key -> l).toMap
       val toDecide = runs.filter(_.toDecide).flatMap(_.threadIds).toSet
       val needs    = byColumn.map((column, boxes) => column -> needOf(th, boxes, toDecide)).toMap
       def columnId(boxes: Vector[PlacedBox]): String = boxes.minBy(_.yTop).box.info.id
@@ -1065,13 +946,9 @@ object SessionsView:
       val headerHeight = headerPx(1 + byColumn.map(_._2.length).maxOption.getOrElse(1))
       // The unbilled time of a column's threads: what can be sent now, and what waits on a shared-time decision.
       def leftIn(boxes: Vector[PlacedBox]): (Long, Long) =
-        val open    = boxes.flatMap(_.own).flatMap(_.mark.members)
-          .filter(m => th.bills(m.window.threadId) && m.state == StretchState.Unbilled)
-        val waiting = open.flatMap(m =>
-          undecidedIn(runs, m.window).flatMap(_.blocks).filter(_.toDecide)
-            .map(b => math.max(0L, math.min(b.end, m.window.end) - math.max(b.start, m.window.start)))
-        ).sum
-        (open.map(m => kept(m.window.key)).sum - waiting, waiting)
+        val open = boxes.flatMap(_.own).flatMap(_.mark.members).map(m => byKey(m.window.key))
+          .filter(l => th.bills(l.threadId) && l.state == StretchState.Unbilled)
+        (open.map(_.ownMs).sum, open.map(_.undecidedMs).sum)
       val header   = <.div(
         ^.className := "sticky top-0 z-40 border-b border-border bg-background",
         ^.style     := js.Dynamic.literal("height" -> headerHeight, "width" -> width),
@@ -1160,12 +1037,12 @@ object SessionsView:
           "width"  -> width
         ),
         layout.roots.flatMap(boxView(p, cols, headerHeight, _)).toVdomArray,
-        layout.roots.flatMap(allMarks).map((pm, c, t) => markView(s, th, tz, pm, cols, c, t, runs, kept)).toVdomArray,
+        layout.roots.flatMap(allMarks).map((pm, c, t) => markView(s, th, tz, pm, cols, c, t, runs, byKey)).toVdomArray,
         // Each shared stretch as a strip down the right edge of every thread in it that has a box here.
-        runs.filter(r => r.toDecide || r.blocks.forall(_.decision.nonEmpty)).flatMap { run =>
+        runs.filter(r => r.toDecide || r.undecidedMs == 0).flatMap { run =>
           run.threadIds.flatMap(boxOf.get).map { box =>
             val t      = box.box.info.id
-            val share  = shareOf(run.blocks.head, t)
+            val share  = shareOf(run, t)
             // A strip is never shorter than StripMinPx, centred on its time, so a stretch of seconds can be found.
             val (top, bottom) =
               val (a, b) = (layout.yAt(run.start), layout.yAt(run.end))
@@ -1176,15 +1053,15 @@ object SessionsView:
               case Share.All       => "this thread got it. Click to change."
               case Share.Part      => "this thread got part of it. Click to change."
               case Share.NoneOfIt  =>
-                givenTo(run.blocks.head.threadIds.filter(o => shareOf(run.blocks.head, o) != Share.NoneOfIt), th.title) +
+                givenTo(run.threadIds.filter(shareOf(run, _) != Share.NoneOfIt), th.title) +
                   ". Click to change."
             <.div(
-              ^.key       := s"shared-${run.keys.head}-$t",
+              ^.key       := s"shared-${run.start}-$t",
               ^.title     := s"${clock(run.start.toDouble, tz)}–${clock(run.end.toDouble, tz)} · ${Durations.short(run.durationMs)} shared with $others" +
                 (if run.blocks.length > 1 then s" (${run.blocks.length} stretches)" else "") + s" · $status",
               ^.className := "absolute z-20 cursor-pointer rounded-sm hover:ring-2 hover:ring-primary " +
                 (if share == Share.Undecided then "border border-amber-500 " else "") +
-                (if s.deciding.contains(run.keys) then "ring-2 ring-primary" else ""),
+                (if s.deciding.exists(run.covers) then "ring-2 ring-primary" else ""),
               ^.style     := {
                 val st = sharedStyle(share)
                 st.updateDynamic("left")(cols.left(box.column) + cols.width(box.column) - StripPx - 1)
@@ -1194,7 +1071,7 @@ object SessionsView:
                 st
               },
               ^.onClick ==> ((e: ReactMouseEvent) =>
-                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(run.keys)))
+                e.stopPropagationCB >> $.modState(_.copy(deciding = Some(run.start)))
               )
             ): VdomNode
           }
@@ -1240,7 +1117,7 @@ object SessionsView:
       )
 
     /** All there is to say of the stretches with these keys, for the mark under the pointer. */
-    private def detailCard(s: State, tz: String, screen: Screen, th: Threads, keys: Vector[String]): Option[TagMod] =
+    private def detailCard(tz: String, screen: Screen, th: Threads, keys: Vector[String]): Option[TagMod] =
       val lines = screen.stretches.filter(l => keys.contains(l.key)).sortBy(_.start)
       lines.headOption.map { first =>
         val last     = lines.last
@@ -1273,10 +1150,9 @@ object SessionsView:
             s"${clock(first.start.toDouble, tz)}–${clock(last.end.toDouble, tz)} · ${Durations.short(total)} recorded" +
               (if lines.length > 1 then s" · ${lines.length} stretches" else "")
           ),
-          whereItWent(s, lines, th.title).filter(_ => th.bills(first.threadId) && states.exists(_.draftable)).map { went =>
-            val gone = givenOf(s)
-            <.div(^.className := "tabular-nums", s"${Durations.toTheSecond(lines.map(keptMs(s, gone, _)).sum)} of it is this thread's; you gave $went.")
-          }.whenDefined,
+          whereItWent(lines.flatMap(_.others), lines.map(_.nobodyMs).sum, th.title).filter(_ => th.bills(first.threadId)).map(went =>
+            <.div(^.className := "tabular-nums", s"${Durations.toTheSecond(lines.map(_.ownMs).sum)} of it is this thread's; the rest: $went.")
+          ).whenDefined,
           <.div(^.className := "text-muted-foreground", stateLine),
           <.div(
             summary,
@@ -1332,8 +1208,8 @@ object SessionsView:
       * client thread to it. The stretches themselves are the striped strips on the timeline.
       */
     private def sharedLine(s: State): VdomNode =
-      val runs  = sharedRuns(s.shared.getOrElse(Vector.empty)).filter(_.toDecide)
-      val sole  = runs.flatMap(_.blocks).count(b => b.toDecide && b.billable.size == 1)
+      val runs  = sharedRuns(s).filter(_.toDecide)
+      val sole  = runs.count(_.billable.size == 1)
       if runs.isEmpty then EmptyVdom
       else
         <.div(
@@ -1356,30 +1232,16 @@ object SessionsView:
       * one timeline to decide them on.
       */
     private def decisionPanel(p: Props, s: State, tz: String, screen: Screen, th: Threads): VdomNode =
-      val runs  = sharedRuns(s.shared.getOrElse(Vector.empty))
+      val runs  = sharedRuns(s)
       val areas = OverlapArea.group(runs)(_.start, _.end)
-      s.deciding.flatMap(d => areas.find(_.exists(_.keys.exists(d.contains)))).fold(EmptyVdom: VdomNode) { area =>
-        val byId = area.map(r => r.keys.mkString(" ") -> r).toMap
-        def pieces(run: SharedRun) = run.blocks.map(b => b.key -> b.durationMs)
-        def decisionOf(run: SharedRun): Option[Allocation] =
-          val decided = run.blocks.map(_.decision)
-          Option.when(decided.forall(_.nonEmpty))(Allocation.join(pieces(run).map(_._2).zip(decided.flatten)))
-        // A split of a run is cut along its stretches; anything else is the same for each.
-        def decide(id: String, a: Allocation): Callback =
-          byId.get(id).fold(Callback.empty) { run =>
-            a match
-              case Allocation.Portions(ms) if run.blocks.length > 1 => decideEach(run.root, Allocation.spread(ms, pieces(run)))
-              case _                                               => decideEach(run.root, pieces(run).map(_._1 -> a))
-          }
-        def undo(id: String): Callback =
-          byId.get(id).fold(Callback.empty)(run => undecide(run.blocks.filter(_.decision.nonEmpty).map(_.key)))
+      s.deciding.flatMap(at => areas.find(_.exists(_.covers(at)))).fold(EmptyVdom: VdomNode) { area =>
         val close   = $.modState(_.copy(deciding = None))
-        val due     = runs.filter(_.blocks.exists(_.billable.nonEmpty))
+        val due     = runs.filter(_.billable.nonEmpty)
         val left    = due.filter(_.toDecide)
         // The next area below with something to decide, else the first one above.
         val (above, below) = areas.filterNot(_ eq area).filter(_.exists(_.toDecide)).partition(_.head.start < area.head.start)
         val nextArea       = (below ++ above).headOption.map(a =>
-          $.modState(_.copy(deciding = a.find(_.toDecide).map(_.keys)))
+          $.modState(_.copy(deciding = a.find(_.toDecide).map(_.start)))
         )
         val threads = area.flatMap(_.threadIds).distinct.toSet
         // What was said in the area's threads, the user's messages and the agent's replies, once each.
@@ -1399,20 +1261,9 @@ object SessionsView:
               "transform" -> "translateX(-50%)",
               "width"     -> s"min(96vw, ${20 + 21 * threads.size}rem)"
             ),
-            OverlapAreaView.Component.withKey(area.head.keys.head)(OverlapAreaView.Props(
-              shared = area.map(run =>
-                OverlapAreaView.Shared(
-                  run.keys.mkString(" "),
-                  run.start,
-                  run.end,
-                  run.threadIds,
-                  run.blocks.head.billable,
-                  decisionOf(run),
-                  run.blocks.flatMap(_.sentFor).toSet,
-                  next => run.blocks.forall(_.allows(next))
-                )
-              ),
-              openAt = area.find(_.keys.exists(s.deciding.toVector.flatten.contains)).fold("")(_.keys.mkString(" ")),
+            OverlapAreaView.Component.withKey(area.head.start.toString)(OverlapAreaView.Props(
+              shared = area,
+              openAt = s.deciding,
               progress = OverlapAreaView.Progress(due.length - left.length, due.length, left.map(_.durationMs).sum),
               nextArea = nextArea,
               title = th.title,
@@ -1423,8 +1274,7 @@ object SessionsView:
               busy = s.busy,
               // A refused decision says why in the panel, where it was made.
               error = s.error,
-              decide = decide,
-              undo = undo,
+              decide = (run, next) => decide(run.decide(next)),
               openThread = p.openThread,
               close = close
             ))
@@ -1436,28 +1286,26 @@ object SessionsView:
       * nothing.
       */
     private def tickedLine(s: State, screen: Screen, th: Threads): VdomNode =
-      val runs     = sharedRuns(s.shared.getOrElse(Vector.empty))
-      val tickable = screen.stretches.filter(l =>
-        th.bills(l.threadId) && l.state.draftable &&
-          undecidedIn(runs, l.window).isEmpty
-      )
-      val chosen   = screen.stretches.filter(l => s.draft(l.key))
+      val offered  = screen.stretches.count(tickable(s, th, _))
       val parts    = ticked(screen, s)
-      val gone     = givenOf(s)
+      val picked   = parts.flatMap(_._2)
       val idle     = s.busy || s.decisionSaves > 0 || parts.isEmpty
       <.div(
         ^.className := "sticky top-0 z-50 flex h-9 items-center gap-2 overflow-hidden whitespace-nowrap border-b border-border bg-background text-xs",
-        <.progress(^.className := "h-1.5 w-24", VdomAttr("max") := math.max(1, tickable.length), ^.value := chosen.length.toString),
+        <.progress(^.className := "h-1.5 w-24", VdomAttr("max") := math.max(1, offered), ^.value := picked.length.toString),
         <.span(
           ^.className := "tabular-nums",
-          s"${chosen.length} of ${counted(tickable.length, "stretch")} ticked" +
-            (if chosen.isEmpty then "" else s", ${Durations.short(chosen.map(keptMs(s, gone, _)).sum)} to bill")
+          s"${picked.length} of ${counted(offered, "stretch")} ticked" +
+            (if picked.isEmpty then "" else s", ${Durations.short(picked.map(_.ownMs).sum)} to bill")
         ),
         <.button(
           ^.`type`    := "button",
           ^.className := smallPrimaryButtonClass,
           ^.disabled  := idle,
-          ^.onClick --> $.modState(_.copy(preparing = Some(parts), error = None)),
+          ^.onClick --> $.modState(_.copy(
+            preparing = Some(parts.map((root, stretches) => EntriesDialog.Part(root, th.title(root), stretches.map(_.id)))),
+            error = None
+          )),
           "Bill in Zoho…"
         ),
         <.button(
@@ -1470,7 +1318,7 @@ object SessionsView:
         <.button(
           ^.`type`    := "button",
           ^.className := buttonClass,
-          ^.disabled  := parts.isEmpty,
+          ^.disabled  := s.draft.isEmpty,
           ^.onClick --> $.modState(_.copy(draft = Set.empty), saveDraft),
           "Untick all"
         ),
@@ -1515,14 +1363,14 @@ object SessionsView:
               ^.className := "space-y-3",
               navigation(s, screen, tz, go),
               legend,
-              HoverCard.Component.withRef(hoverCard)(HoverCard.Props(detailCard(s, tz, screen, th, _))),
+              HoverCard.Component.withRef(hoverCard)(HoverCard.Props(detailCard(tz, screen, th, _))),
               decisionPanel(p, s, tz, screen, th),
               s.preparing.map(parts =>
                 EntriesDialog.Component(EntriesDialog.Props(
                   p.call,
                   parts,
                   tz,
-                  keys => whereItWent(s, screen.stretches.filter(l => keys(l.key)), th.title),
+                  th.title,
                   sent,
                   $.modState(_.copy(preparing = None))
                 ))
@@ -1543,14 +1391,12 @@ object SessionsView:
 
   val Component = ScalaComponent
     .builder[Props]("SessionsView")
-    .initialState(State(None, reading = Reading.Idle, readError = None, error = None, Set.empty, shared = None, saving = Saving.Idle, writing = Set.empty, written = 0, picking = None, projects = None, changing = Set.empty, folding = Map.empty, deciding = None))
+    .initialState(State(None, reading = Reading.Idle, readError = None, error = None, Set.empty, saving = false, writing = Set.empty, written = 0, picking = None, projects = None, changing = Set.empty, folding = Map.empty, deciding = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .componentDidMount(x => x.backend.read(Read.At(x.props.at)))
     .componentDidUpdate(x =>
       x.backend.read(Read.At(x.currentProps.at)).when_(x.prevProps.at != x.currentProps.at) >>
-        (arrived(x.prevProps.event, x.currentProps.event) match
-          case Some(event) => x.backend.onEvent(event)
-          case None        => Callback.empty)
+        Callback.traverse(arrived(x.prevProps.events, x.currentProps.events))(x.backend.onEvent)
     )
     .build

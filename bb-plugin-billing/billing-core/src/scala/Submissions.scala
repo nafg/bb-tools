@@ -2,85 +2,55 @@ package billingcore
 
 import activitycore.Window
 
-/** What a draft of `windows` would bill. Stretches are cut on the unclipped recording, so their keys never depend on
-  * what was sent before; only the summing is confined to the draft.
-  */
+/** What a submission of `stretches` would bill, and what it must wait for. */
 final case class SubmissionPlan(
-  windows: Vector[Window],
-  /** Billable milliseconds per local day over the draft's windows: time alone plus decided shares of shared time. */
-  totalsByDay: Map[String, Long],
-  /** Shared stretches touching the draft that involve a billable thread and still need a decision. */
-  undecided: Vector[OverlapBlock],
-  /** Shared stretches touching the draft that are decided. */
-  decided: Vector[(OverlapBlock, Allocation)]):
+  stretches: Vector[LedgerStretch],
+  /** Shared stretches in it that involve a billable thread and still need a decision. */
+  undecided: Vector[SharedBlock],
+  /** Shared stretches in it that are decided, and not wholly sent. */
+  decided: Vector[SharedBlock]):
+  def windows: Vector[Window] = stretches.map(_.window)
+
+  /** Exactly the time it bills. */
+  def spans: Vector[Span] = stretches.flatMap(_.own)
+
+  /** Billable milliseconds per local day. */
+  val totalsByDay: Map[String, Long] =
+    stretches.groupMapReduce(_.window.day)(_.ownMs)(_ + _).filter(_._2 > 0)
+
   def totalMs: Long = totalsByDay.values.sum
 
-object Submissions:
-  /** `windows` is the draft: the stretches ticked for this submission, of the covered `threads`. `intervals` is the
-    * recording of every thread (day-split, unclipped), for the shared stretches. `bills` says whether a thread is
-    * client work.
-    */
-  def plan(
-    threads: Seq[String],
-    windows: Vector[Window],
-    intervals: Seq[DayInterval],
-    decisions: Map[BlockKey, Allocation],
-    bills: String => Boolean): SubmissionPlan =
-    val range    = threads.toSet
-    val included = windows.filter(w => range(w.threadId)).sortBy(w => (w.start, w.threadId))
-    def includedMs(threadId: String, start: Long, end: Long): Long =
-      included.iterator.filter(_.threadId == threadId).map(w =>
-        math.max(0L, math.min(end, w.end) - math.max(start, w.start))
-      ).sum
-
-    val blocks   = included.map(_.day).distinct.flatMap(day => Overlaps.blocks(day, intervals))
-    val relevant = blocks.filter(b => b.threadIds.exists(t => includedMs(t, b.start, b.end) > 0))
-    val decided                          = Decisions.resolve(relevant, decisions)
-    val (decidedBlocks, undecidedBlocks) = relevant.partition(b => decided.contains(b.key))
-    // A stretch needs a decision only when a billable thread is in it.
-    val undecided                        = undecidedBlocks.filter(_.threadIds.exists(bills))
-
-    val byDay = scala.collection.mutable.Map.empty[String, Long].withDefaultValue(0L)
-    // Time alone: segments where exactly one thread is active are not blocks; take each window minus its block overlap.
-    included.foreach { w =>
-      val shared = blocks.iterator.filter(b => b.threadIds(w.threadId)).map(b =>
-        math.max(0L, math.min(w.end, b.end) - math.max(w.start, b.start))
-      ).sum
-      byDay(w.day) += w.durationMs - shared
-    }
-    // Shared time: each decided stretch gives covered threads their share, confined to what the draft includes.
-    decidedBlocks.foreach { b =>
-      val share = decided(b.key).share(b.durationMs)
-      share.foreach { (t, ms) =>
-        val counted = includedMs(t, b.start, b.end)
-        if range.contains(t) && counted > 0 then byDay(b.day) += ms * counted / b.durationMs
-      }
-    }
-    SubmissionPlan(
-      windows = included,
-      totalsByDay = byDay.toMap.filter(_._2 > 0),
-      undecided = undecided.toVector,
-      decided = decidedBlocks.toVector.map(b => b -> decided(b.key))
+  /** It as one plan for each day it bills time on, in order: a Zoho entry has one date. */
+  def byDay: Vector[(String, SubmissionPlan)] =
+    totalsByDay.keys.toVector.sorted.map(day =>
+      day -> SubmissionPlan(
+        stretches.filter(_.window.day == day),
+        undecided.filter(_.block.day == day),
+        decided.filter(_.block.day == day)
+      )
     )
 
+object Submissions:
   /** The one-click decision for a plan: every undecided stretch with exactly one billable thread goes to it. */
-  def soleBillableDecisions(undecided: Vector[OverlapBlock], bills: String => Boolean): Vector[Decision] =
-    undecided.flatMap { block =>
-      block.threadIds.filter(bills).toList match
-        case only :: Nil => Some(Decision(block.key, Allocation.WholeTo(only)))
-        case _           => None
-    }
+  def soleBillableDecisions(undecided: Vector[SharedBlock]): Vector[Decision] =
+    undecided.collect { case b if b.billable.size == 1 => Decision(b.key, Some(Allocation.WholeTo(b.billable.head))) }
 
 object Windows:
   /** The shortest piece a cut may leave at the end of a window. */
   val MinTailMs: Long = 15 * 60_000L
+
+  /** How long a window may run before it is cut at a message. */
+  val MaxMs: Long = 60 * 60_000L
+
+  /** Whether [[subdivide]] may cut `window`, so that the message times matter. */
+  def mayBeCut(window: Window): Boolean = window.durationMs >= MaxMs + MinTailMs
 
   /** Cuts a window longer than `maxMs` into pieces at the user's own message times, so each piece reads as one stretch
     * of work: a cut goes at the first message after the piece reaches `maxMs`, unless it would leave a tail shorter
     * than `MinTailMs`. A window with no messages to cut at stays whole. Keys stay stable because message times do not
     * change.
     */
-  def subdivide(window: Window, messageTimes: Seq[Long], maxMs: Long): Vector[Window] =
+  def subdivide(window: Window, messageTimes: Seq[Long], maxMs: Long = MaxMs): Vector[Window] =
     val cuts   = messageTimes.filter(t => t > window.start && t < window.end).sorted
     val starts = cuts.foldLeft(Vector(window.start)) { (acc, t) =>
       if t - acc.last >= maxMs && window.end - t >= MinTailMs then acc :+ t else acc

@@ -1,7 +1,7 @@
 package billingapp
 
 import activitycore.{Signal, SignalKind}
-import billingcore.{Allocation, Durations, OverlapArea, StretchEvidence}
+import billingcore.{Allocation, Durations, OverlapArea, SharedRun, StretchEvidence}
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
 import org.scalajs.dom
@@ -23,22 +23,6 @@ private[billingapp] val SignalLanes = Vector(
   * a thread's column inside a band gives that stretch to the thread.
   */
 object OverlapAreaView:
-  /** One shared stretch of the area (back-to-back pieces with the same threads and decision count as one). */
-  final case class Shared(
-    id: String,
-    start: Long,
-    end: Long,
-    threadIds: Vector[String],
-    /** The threads that are client work. */
-    billable: Set[String],
-    decision: Option[Allocation],
-    /** The threads whose time in it was already sent to Zoho. */
-    sentFor: Set[String],
-    /** Whether its decision may become this now (none: undecided), given what was sent. */
-    allows: Option[Allocation] => Boolean):
-    def durationMs: Long = end - start
-    def toDecide: Boolean = decision.isEmpty && billable.nonEmpty
-
   /** A message in one of the area's threads: the user's, or the agent's reply. */
   final case class Said(threadId: String, at: Long, byUser: Boolean, text: String)
 
@@ -49,9 +33,9 @@ object OverlapAreaView:
     def left: Int = of - decided
 
   final case class Props(
-    shared: Vector[Shared],
-    /** The stretch in view when the timeline opens. */
-    openAt: String,
+    shared: Vector[SharedRun],
+    /** A moment of the stretch in view when the timeline opens. */
+    openAt: Option[Long],
     /** Of the whole session, this area included. */
     progress: Progress,
     /** Opens the session's next area with a stretch to decide, if another has one. */
@@ -67,15 +51,13 @@ object OverlapAreaView:
     busy: Boolean,
     /** Why the last decision was refused, if it was. */
     error: Option[String],
-    decide: (String, Allocation) => Callback,
-    undo: String => Callback,
+    /** Says who gets a stretch (none: open again). */
+    decide: (SharedRun, Option[Allocation]) => Callback,
     openThread: String => Callback,
     close: Callback)
 
-  final case class State(
-    splitting: Option[String],
-    minutes: Map[String, String],
-    error: Option[String])
+  /** `splitting` is the start of the stretch whose split form is open. */
+  final case class State(splitting: Option[Long])
 
   // Each thread's column has narrow tracks, one per kind of span in a fixed place, where a bar runs from the span's
   // start to its end, so spans at the same time run side by side; and beside them a lane where what was said is pinned
@@ -216,80 +198,58 @@ object OverlapAreaView:
     def showOpened: Callback =
       $.props.map { p =>
         val bands = dom.document.querySelectorAll("[data-overlap-area] [data-stretch]")
-        (0 until bands.length).map(bands(_)).find(_.getAttribute("data-stretch") == p.openAt).foreach(center)
+        (0 until bands.length).map(bands(_))
+          .find(band => p.openAt.flatMap(at => p.shared.find(_.covers(at))).exists(_.start.toString == band.getAttribute("data-stretch")))
+          .foreach(center)
       }
 
-    private def saveSplit(p: Props, s: State, sh: Shared): Callback =
-      val parsed =
-        sh.threadIds.map(t => t -> s.minutes.get(t).map(_.trim).filter(_.nonEmpty).fold(Option(0.0))(_.toDoubleOption))
-      if parsed.exists(_._2.isEmpty) then $.modState(_.copy(error = Some("minutes must be numbers")))
-      else
-        val ms = parsed.collect { case (t, Some(v)) if v > 0 => t -> (v * 60_000).round }.toMap
-        if ms.values.sum > sh.durationMs then $.modState(_.copy(error = Some("more than the stretch holds")))
-        else p.decide(sh.id, Allocation.Portions(ms)) >> $.modState(_.copy(splitting = None, error = None))
-
     /** The band's right edge: how long the stretch is, what was decided, and the choices no column makes. */
-    private def bandEnd(p: Props, s: State, sh: Shared): VdomNode =
-      val state = sh.decision match
-        case None                          =>
-          if sh.billable.isEmpty then <.span(^.className := "text-muted-foreground", "no client thread")
-          else <.span(^.className := "font-semibold text-rose-700", "to decide: click a column")
-        case Some(Allocation.WholeTo(t))   => <.span(^.className := "text-green-700", s"→ ${p.title(t)}")
-        case Some(Allocation.Nobody)       => <.span(^.className := "text-green-700", "→ nobody")
-        case Some(Allocation.Portions(ms)) =>
+    private def bandEnd(p: Props, s: State, run: SharedRun): VdomNode =
+      val state = run.decision match
+        case None                                  =>
+          if run.toDecide then <.span(^.className := "font-semibold text-rose-700", "to decide: click a column")
+          else <.span(^.className := "text-muted-foreground", "no client thread")
+        case Some(Allocation.WholeTo(t))           => <.span(^.className := "text-green-700", s"→ ${p.title(t)}")
+        case Some(Allocation.Nobody)               => <.span(^.className := "text-green-700", "→ nobody")
+        case Some(Allocation.Portions(ms, nobody)) =>
           <.span(
             ^.className := "text-green-700",
-            ms.toVector.sortBy(_._1).map((t, v) => s"${p.title(t)} ${Durations.short(v)}").mkString("split: ", ", ", "")
+            (ms.toVector.sortBy(_._1).map((t, v) => s"${p.title(t)} ${Durations.toTheSecond(v)}") ++
+              Option.when(nobody > 0)(s"nobody ${Durations.toTheSecond(nobody)}")).mkString("split: ", ", ", "")
           )
       <.div(
         ^.className := "space-y-0.5 overflow-hidden px-1.5 py-1 text-[11px] leading-tight",
-        <.div(^.className := "truncate", <.span(^.className := "font-medium", s"${Durations.short(sh.durationMs)} "), state),
+        <.div(^.className := "truncate", <.span(^.className := "font-medium", s"${Durations.short(run.durationMs)} "), state),
         <.div(
           ^.className := "truncate text-muted-foreground",
-          s"already sent for ${sh.sentFor.toVector.map(p.title).sorted.mkString(", ")}"
-        ).when(sh.sentFor.nonEmpty),
+          s"already sent for ${run.sentFor.keys.toVector.map(p.title).sorted.mkString(", ")}"
+        ).when(run.sentFor.nonEmpty),
         <.div(
           ^.className := "flex flex-wrap gap-x-2",
           <.button(
             ^.`type`    := "button",
             ^.className := link,
             ^.disabled  := p.busy,
-            ^.onClick --> p.decide(sh.id, Allocation.Nobody),
+            ^.onClick --> p.decide(run, Some(Allocation.Nobody)),
             "nobody"
-          ).when(!sh.decision.contains(Allocation.Nobody) && sh.allows(Some(Allocation.Nobody))),
+          ).when(run.nobodyMs < run.unsentMs),
           <.button(
             ^.`type`    := "button",
             ^.className := link,
             ^.disabled  := p.busy,
-            ^.onClick --> $.modState(st =>
-              st.copy(splitting = if st.splitting.contains(sh.id) then None else Some(sh.id), error = None)
-            ),
+            ^.onClick --> $.modState(st => st.copy(splitting = Option.when(!st.splitting.contains(run.start))(run.start))),
             "split…"
-          ).when(sh.sentFor.isEmpty),
-          <.button(^.`type` := "button", ^.className := link, ^.disabled := p.busy, ^.onClick --> p.undo(sh.id), "undo")
-            .when(sh.decision.nonEmpty && sh.allows(None))
+          ).when(run.sentFor.isEmpty),
+          <.button(^.`type` := "button", ^.className := link, ^.disabled := p.busy, ^.onClick --> p.decide(run, None), "undo")
+            .when(run.canReopen)
         ),
-        <.div(
-          ^.className := "space-y-1 pt-1",
-          sh.threadIds.map(t =>
-            <.label(
-              ^.key       := t,
-              ^.className := "flex items-center gap-1",
-              <.input(
-                ^.className   := "w-12 rounded border border-input bg-background px-1",
-                ^.placeholder := "min",
-                ^.value       := s.minutes.getOrElse(t, ""),
-                ^.onChange ==> ((e: ReactEventFromInput) =>
-                  val v = e.target.value
-                  $.modState(st => st.copy(minutes = st.minutes.updated(t, v)))
-                )
-              ),
-              <.span(^.className := "truncate", p.title(t))
-            )
-          ).toVdomArray,
-          <.button(^.`type` := "button", ^.className := link, ^.disabled := p.busy, ^.onClick --> saveSplit(p, s, sh), "save split"),
-          s.error.map(m => <.div(^.className := "text-destructive", m))
-        ).when(s.splitting.contains(sh.id))
+        SplitForm.Component.withKey(s"${run.start}-${run.end}")(SplitForm.Props(
+          run.threadIds,
+          run.durationMs,
+          p.title,
+          p.busy,
+          a => p.decide(run, Some(a)) >> $.modState(_.copy(splitting = None))
+        )).when(s.splitting.contains(run.start) && run.sentFor.isEmpty)
       )
 
     def render(p: Props, s: State): VdomElement =
@@ -325,12 +285,12 @@ object OverlapAreaView:
         }
         base.toVector
       val toDecide  = p.shared.count(_.toDecide)
-      def sharedAt(from: Long, to: Long): Option[Shared] = p.shared.find(sh => sh.start <= from && to <= sh.end)
+      def sharedAt(from: Long, to: Long): Option[SharedRun] = p.shared.find(sh => sh.start <= from && to <= sh.end)
       // A dark line where a stretch begins or ends, across the whole row.
       def edgeAt(from: Long): Boolean = p.shared.exists(sh => sh.start == from || sh.end == from)
 
       // The grid rows a stretch spans.
-      def rowsOf(sh: Shared): String =
+      def rowsOf(sh: SharedRun): String =
         val span = rows.count(r => sh.start <= r._1 && r._2 <= sh.end)
         s"${rows.indexWhere(_._1 == sh.start) + 2} / span ${math.max(span, 1)}"
 
@@ -389,17 +349,14 @@ object OverlapAreaView:
         )
 
       // A thread's part of a stretch, under the rows it spans: a click gives the stretch to the thread, or takes it back.
-      def part(sh: Shared, t: String): VdomNode =
-        val whole     = sh.decision.contains(Allocation.WholeTo(t))
-        val clickable = !p.busy && sh.allows(if whole then None else Some(Allocation.WholeTo(t)))
-        val has       = sh.decision.flatMap {
-          case Allocation.WholeTo(x)   => Option.when(x == t)("✓ has this stretch")
-          case Allocation.Portions(ms) => ms.get(t).filter(_ > 0).map(v => s"✓ has ${Durations.short(v)} of it")
-          case Allocation.Nobody       => None
-        }
+      def part(sh: SharedRun, t: String): VdomNode =
+        val hasRest   = sh.hasRest(t)
+        val clickable = !p.busy && sh.unsentMs > 0
+        val has       = sh.shares.get(t).filter(_ > 0)
+          .map(ms => if ms == sh.durationMs then "✓ has this stretch" else s"✓ has ${Durations.toTheSecond(ms)} of it")
         val label     = "rounded px-1 text-[10px] font-medium leading-tight text-white"
         <.div(
-          ^.key       := s"part-${sh.id}-$t",
+          ^.key       := s"part-${sh.start}-$t",
           ^.className := "group/part overflow-hidden py-0.5 " + (if has.nonEmpty then Has else "") +
             (if clickable then " cursor-pointer hover:bg-blue-600/10" else ""),
           ^.style     := js.Dynamic.literal(
@@ -407,11 +364,11 @@ object OverlapAreaView:
             "gridColumn"  -> (lanes.indexOf(t) + 3),
             "paddingLeft" -> s"${TracksPx + 6}px"
           ),
-          (^.onClick --> (if whole then p.undo(sh.id) else p.decide(sh.id, Allocation.WholeTo(t)))).when(clickable),
+          (^.onClick --> p.decide(sh, Option.when(!hasRest)(Allocation.WholeTo(t)))).when(clickable),
           has.map(<.div(^.className := s"$label inline-block bg-green-700" + (if clickable then " group-hover/part:hidden" else ""), _)),
           <.div(
             ^.className := s"$label hidden bg-blue-600 group-hover/part:inline-block",
-            if whole then s"Take it back from ${p.title(t)}" else s"Give to ${p.title(t)}"
+            if hasRest then s"Take it back from ${p.title(t)}" else s"Give to ${p.title(t)}"
           ).when(clickable)
         )
 
@@ -493,9 +450,9 @@ object OverlapAreaView:
             yield cell(t, j, i, from, to)).toVdomArray,
             p.shared.map { sh =>
               <.div(
-                ^.key       := s"end-${sh.id}",
+                ^.key       := s"end-${sh.start}",
                 VdomAttr("data-to-decide") := sh.toDecide.toString,
-                VdomAttr("data-stretch")   := sh.id,
+                VdomAttr("data-stretch")   := sh.start.toString,
                 ^.className := "border-l border-border",
                 ^.style     := js.Dynamic.literal(
                   "gridColumn"      -> 1,
@@ -514,9 +471,84 @@ object OverlapAreaView:
 
   val Component = ScalaComponent
     .builder[Props]("OverlapAreaView")
-    .initialState(State(splitting = None, minutes = Map.empty, error = None))
+    .initialState(State(splitting = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .componentDidMount($ => $.backend.listen >> $.backend.showOpened)
     .componentWillUnmount(_.backend.unlisten)
+    .build
+
+/** Divides a shared stretch between its threads: minutes for each, and always one that gets the rest, so that every
+  * second of it is given to someone or said to be nobody's.
+  */
+private object SplitForm:
+  final case class Props(
+    threadIds: Vector[String],
+    durationMs: Long,
+    title: String => String,
+    busy: Boolean,
+    save: Allocation => Callback)
+
+  /** `minutes` as typed, by thread. `rest` gets what they leave; none: nobody does. */
+  final case class State(minutes: Map[String, String], rest: Option[String])
+
+  /** The division the form says, or what is wrong with it. */
+  private def division(p: Props, s: State): Either[String, Allocation] =
+    val typed = p.threadIds.filterNot(s.rest.contains).flatMap(t => s.minutes.get(t).map(_.trim).filter(_.nonEmpty).map(t -> _))
+    typed.find(_._2.toDoubleOption.forall(v => !v.isFinite)) match
+      case Some((_, text)) => Left(s"\"$text\" is not a number of minutes")
+      case None            =>
+        Allocation.split(p.durationMs, typed.map((t, v) => t -> (v.toDouble * 60_000).round).toMap, s.rest)
+
+  final class Backend($ : BackendScope[Props, State]):
+    def render(p: Props, s: State): VdomElement =
+      val result = division(p, s)
+      val left   = result.toOption.map {
+        case Allocation.WholeTo(t)           => if s.rest.contains(t) then p.durationMs else 0L
+        case Allocation.Portions(ms, nobody) => s.rest.fold(nobody)(ms.getOrElse(_, 0L))
+        case Allocation.Nobody               => p.durationMs
+      }
+      def row(who: Option[String], name: String): VdomNode =
+        <.div(
+          ^.key       := who.getOrElse("nobody"),
+          ^.className := "flex items-center gap-1",
+          who.filterNot(s.rest.contains).map(t =>
+            <.input(
+              ^.className   := "w-12 rounded border border-input bg-background px-1",
+              ^.placeholder := "min",
+              ^.value       := s.minutes.getOrElse(t, ""),
+              ^.onChange ==> ((e: ReactEventFromInput) =>
+                val v = e.target.value
+                $.modState(st => st.copy(minutes = st.minutes.updated(t, v)))
+              )
+            )
+          ),
+          <.span(^.className := "min-w-0 flex-1 truncate", name),
+          <.label(
+            ^.className := "flex shrink-0 items-center gap-0.5",
+            <.input(^.`type` := "radio", ^.checked := (s.rest == who), ^.onChange --> $.modState(_.copy(rest = who))),
+            if s.rest == who then left.fold("the rest")(ms => s"the rest: ${Durations.toTheSecond(ms)}") else "the rest"
+          )
+        )
+      <.div(
+        ^.className := "space-y-1 pt-1",
+        p.threadIds.map(t => row(Some(t), p.title(t))).toVdomArray,
+        row(None, "nobody"),
+        <.button(
+          ^.`type`    := "button",
+          ^.className := link,
+          ^.disabled  := (p.busy || result.isLeft),
+          ^.onClick --> result.fold(_ => Callback.empty, p.save),
+          "save split"
+        ),
+        result.left.toOption.map(m => <.div(^.className := "text-destructive", m))
+      )
+
+  private val link = "underline text-muted-foreground hover:text-foreground disabled:opacity-50"
+
+  val Component = ScalaComponent
+    .builder[Props]("SplitForm")
+    .initialStateFromProps(p => State(Map.empty, rest = p.threadIds.lastOption))
+    .backend(new Backend(_))
+    .render($ => $.backend.render($.props, $.state))
     .build

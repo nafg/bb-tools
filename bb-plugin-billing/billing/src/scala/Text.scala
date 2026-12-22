@@ -15,11 +15,12 @@ object Text:
   /** Threads with unbilled client time, archived ones first: the list to act on. */
   def pending(o: Overview): String =
     val rows = o.threads.filter(_.standing.needsDecision).sortBy(-_.totals.unbilledMs)
-    if rows.isEmpty then "No archived client thread has unbilled time."
+    val range = if o.since == 0 then "all recorded time" else s"threads with time recorded since ${o.calendar.dayOf(o.since)}"
+    if rows.isEmpty then s"No archived client thread has unbilled time ($range)."
     else
-      rows.map { t =>
+      (s"Archived client threads with unbilled time ($range):" +: rows.map { t =>
         s"- ${t.title} [${t.threadId}] (${t.projectName}): ${Words.totals(t.totals, t.submissions)}, ${Words.when(t, o.calendar.dayOf)}; ${Words.billsTo(t.resolved)}"
-      }.mkString("\n")
+      }).mkString("\n")
 
   /** Every thread with recorded time since the overview's start, as a tree by bb project. */
   def threads(o: Overview): String =
@@ -31,7 +32,7 @@ object Text:
           .totals(t.totals, t.submissions)}; ${t.standing.label}; ${Words.when(t, o.calendar.dayOf)}" +:
         children.getOrElse(t.threadId, Vector.empty).sortBy(_.title).flatMap(c => line(c, depth + 1))
     val roots                                              = all.filter(t => t.parentThreadId.filter(ids).isEmpty)
-    val header = s"Threads with recorded attention since ${stamp(o.calendar)(o.since)} (${o.calendar.timeZone})"
+    val header = "Threads with recorded attention" + (if o.since == 0 then "" else s" since ${stamp(o.calendar)(o.since)}") + s" (${o.calendar.timeZone})"
     header +: roots
       .groupBy(t => (t.projectId, t.projectName))
       .toVector
@@ -47,26 +48,21 @@ object Text:
       } mkString "\n"
 
   /** A submission plan in full: windows with keys, stretches to settle with keys, dated entries, hand-entered time. */
-  def plan(p: PlanResult, blockers: Vector[String]): String =
+  def plan(p: PlanResult): String =
     val cal                                                 = p.calendar
+    def title(t: String)                                    = p.titles.getOrElse(t, t)
     val windows                                             = p.lines.map { l =>
-      val w = l.window
-      s"- ${w.day} ${clock(cal)(w.start)}–${clock(cal)(w.end)} (${hm(w.durationMs)}) ${p.titles.getOrElse(
-          w.threadId,
-          w.threadId
-        )}: ${l.summary}${if l.fromModel then "" else " (first message; no summary yet)"}\n  key: ${w.key}"
+      val w     = l.window
+      val bills = if l.stretch.ownMs == w.durationMs then hm(w.durationMs) else s"${hm(l.stretch.ownMs)} of ${hm(w.durationMs)} to bill"
+      s"- ${w.day} ${clock(cal)(w.start)}–${clock(cal)(w.end)} ($bills) ${title(w.threadId)}: ${l.summary}${if l.fromModel then ""
+        else " (first message; no summary yet)"}\n  key: ${w.key}"
     }
-    def block(b: OverlapBlock, decided: Option[Allocation]) =
-      val who = b.threadIds.toSeq.sorted.map(t => s"${p.titles.getOrElse(t, t)} [$t]").mkString(" + ")
-      val d   = decided.map {
-        case Allocation.WholeTo(t)  => s"all to ${p.titles.getOrElse(t, t)}"
-        case Allocation.Portions(m) =>
-          m.map((t, ms) => s"${p.titles.getOrElse(t, t)} ${hm(ms)}").mkString("split: ", ", ", "")
-        case Allocation.Nobody      => "nobody"
-      }
-      s"- ${b.day} ${clock(cal)(b.start)}–${clock(cal)(b.end)} (${hm(
-          b.durationMs
-        )}): $who\n  key: ${b.key.text}${d.fold("")(x => s"\n  settled: $x")}"
+    def shared(b: SharedBlock)                              =
+      val who = b.threadIds.toSeq.sorted.map(t => s"${title(t)} [$t]").mkString(" + ")
+      val has = b.shares.toVector.sortBy(_._1).map((t, ms) => s"${title(t)} ${hm(ms)}") ++
+        Option.when(b.nobodyMs > 0)(s"nobody ${hm(b.nobodyMs)}") ++ Option.when(b.undecidedMs > 0 && b.undecidedMs < b.durationMs)(s"undecided ${hm(b.undecidedMs)}")
+      s"- ${b.block.day} ${clock(cal)(b.start)}–${clock(cal)(b.end)} (${hm(b.durationMs)}): $who\n  key: ${b.key.text}" +
+        (if has.isEmpty then "" else s"\n  ${has.mkString(", ")}")
     val entries                                             = p.entries.map(e =>
       s"- ${e.day}: ${hm(e.exactMs)} recorded, ${ZohoEntries.logTime(e.billedMinutes)} to Zoho${
           if e.lessMinutes > 0 then s" (${Words.lessMinutes(e.lessMinutes)})" else ""
@@ -93,9 +89,9 @@ object Text:
         ).mkString("\n")
       ,
       if p.later.nonEmpty then
-        s"Not in this draft: ${p.later.size} stretch(es), ${hm(p.later.map(_.window.durationMs).sum)}, stay unbilled."
+        s"Not in this draft: ${p.later.size} stretch(es), ${hm(p.later.map(_.stretch.keptMs).sum)}, stay unbilled."
       else "",
-      if blockers.nonEmpty then s"Blocked: ${blockers.mkString("; ")}" else "Ready to send.",
+      if p.blockers.nonEmpty then s"Blocked: ${p.blockers.mkString("; ")}" else "Ready to send.",
       if !p.summariesAvailable then
         "The thread-summaries plugin is unavailable: a stretch without a line shows your first message in it."
       else "",
@@ -104,9 +100,9 @@ object Text:
       if windows.isEmpty then "(none)" else windows.mkString("\n"),
       "",
       s"## Shared stretches to settle (${p.plan.undecided.size})",
-      if p.plan.undecided.isEmpty then "(none)" else p.plan.undecided.map(b => block(b, None)).mkString("\n"),
+      if p.plan.undecided.isEmpty then "(none)" else p.plan.undecided.map(shared).mkString("\n"),
       if p.plan.decided.nonEmpty then
-        s"\n## Settled (${p.plan.decided.size})\n${p.plan.decided.map((b, a) => block(b, Some(a))).mkString("\n")}"
+        s"\n## Settled (${p.plan.decided.size})\n${p.plan.decided.map(shared).mkString("\n")}"
       else "",
       "",
       "## Zoho entries this would create",

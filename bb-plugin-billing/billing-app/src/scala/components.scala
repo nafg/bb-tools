@@ -52,8 +52,6 @@ object ReplyView:
   given Aux[Reply.Ok, js.Any]                             = as
   given Aux[Reply.Overview, OverviewResult]               = as
   given Aux[Reply.SessionScreen, SessionScreenJs]         = as
-  given Aux[Reply.SessionShared, SessionSharedJs]         = as
-  given Aux[Reply.Decided, DecidedJs]                     = as
   given Aux[Reply.Plan, PlanJs]                           = as
   given Aux[Reply.Submission, js.Any]                     = as
   given Aux[Reply.Entries, EntriesJs]                     = as
@@ -66,13 +64,14 @@ object ReplyView:
   given Aux[Reply.Report, ReportResult]                   = as
   given Aux[Reply.Outstanding, js.Any]                    = as
 
-/** The event the backend published, when the latest realtime message is one the contract knows. */
-private def billingEvent(e: RealtimeEventJs | Null): Option[BillingEvent] =
-  nullable(e).flatMap(x => BillingEvent.decode(WireJs.fromJs(x.payload)))
+/** What the backend published between two renders, oldest first: the events the contract knows. */
+private def arrived(prev: js.Array[RealtimeEventJs], current: js.Array[RealtimeEventJs]): Vector[BillingEvent] =
+  val seen = prev.lastOption.fold(0)(_.seq)
+  current.toVector.filter(_.seq > seen).flatMap(e => BillingEvent.decode(WireJs.fromJs(e.payload)))
 
-/** A new realtime message arrived between two renders: the event it carries, if the contract knows it. */
-private def arrived(prev: RealtimeEventJs | Null, current: RealtimeEventJs | Null): Option[BillingEvent] =
-  if nullable(prev).map(_.seq) == nullable(current).map(_.seq) then None else billingEvent(current)
+/** Whether something billing shows changed between two renders. */
+private def changed(prev: js.Array[RealtimeEventJs], current: js.Array[RealtimeEventJs]): Boolean =
+  arrived(prev, current).exists { case BillingEvent.Changed(_) => true; case _ => false }
 
 /** Sends a request of the contract and reads its reply as the view declared for it. */
 private def rpc[R](call: RpcCall, request: BillingRpc[R])(using view: ReplyView[R]): Future[view.Js] =
@@ -401,28 +400,29 @@ object ToBillView:
     call: RpcCall,
     openThread: String => Callback,
     goTo: String => Callback,
-    event: RealtimeEventJs | Null)
+    events: js.Array[RealtimeEventJs])
   final case class State(
     o: Option[OverviewResult],
     loading: Boolean,
     error: Option[String],
     showOthers: Boolean,
-    sinceDays: Int,
-    /** Bumped on every reload so the recent-activity card reloads too. */
-    loads: Int)
+    /** How many days back the last load asked for reaches: only its reply is shown. */
+    sinceDays: Int)
 
   final class Backend($ : BackendScope[Props, State]):
-    def load: Callback =
-      $.props.zip($.state).flatMap { (p, s) =>
-        $.modState(st => st.copy(loading = true, error = None, loads = st.loads + 1)) >>
+    /** Loads the days shown again. */
+    def reload: Callback = $.state.flatMap(s => load(s.sinceDays))
+
+    private def load(days: Int): Callback =
+      def answered(change: State => State): Callback = $.modState(st => if st.sinceDays == days then change(st) else st)
+      $.props.flatMap { p =>
+        $.modState(_.copy(loading = true, error = None, sinceDays = days)) >>
           Callback.future(
-            rpc(p.call, BillingRpc.Overview((js.Date.now() - s.sinceDays.toDouble * 24 * 3600_000).toLong))
-              .map(o => $.modState(_.copy(o = Some(o), loading = false)))
-              .recover { case e => $.modState(_.copy(loading = false, error = Some(errorMessage(e)))) }
+            rpc(p.call, BillingRpc.Overview((js.Date.now() - days.toDouble * 24 * 3600_000).toLong))
+              .map(o => answered(_.copy(o = Some(o), loading = false)))
+              .recover { case e => answered(_.copy(loading = false, error = Some(errorMessage(e)))) }
           )
       }
-
-    def setSince(days: Int): Callback = $.modState(_.copy(sinceDays = days)) >> load
 
     private def setup(o: OverviewResult, p: Props): VdomElement =
       val mapped                                                     = o.projects.count(_.zoho.nonEmpty)
@@ -444,7 +444,7 @@ object ToBillView:
         <.div(
           ^.className := "text-xs text-muted-foreground",
           "bb records when each thread has your attention: speaking, typing, or reading it. Nothing is logged by hand. " +
-            "A stretch of recording is billed once a submission covers it, and not before. You make a submission by choosing stretches, normally everything unbilled up to a moment, and sending them: one Zoho entry per calendar day, with a summary of what you did. Archiving a thread is the natural time; an open thread can be billed at any time. Any submission can be undone, in any order."
+            "On the Sessions tab you tick stretches of work and send them to Zoho, as one entry for each different thing you did. Time is billed once it is sent, and not before. Archiving a thread is the natural time; an open thread can be billed at any time. Anything sent can be undone, in any order."
         ),
         step(
           1,
@@ -479,7 +479,7 @@ object ToBillView:
           "Summaries",
           if o.summariesAvailable then
             <.span(
-              "\"Write summaries\" on the Sessions tab has the thread-summaries plugin describe each stretch of work and write each day's entry notes from those lines. A session's lines are also written when it closes, after two quiet hours."
+              "The thread-summaries plugin describes each stretch of work, when you open its session or once the session closes after two quiet hours, and writes the notes of the Zoho entries from those lines."
             )
           else
             <.span(
@@ -515,7 +515,7 @@ object ToBillView:
                   ^.key       := d,
                   ^.`type`    := "button",
                   ^.className := (if s.sinceDays == d then primaryButtonClass else buttonClass),
-                  ^.onClick --> setSince(d),
+                  ^.onClick --> load(d),
                   s"$d days"
                 )
               ).toVdomArray,
@@ -523,14 +523,15 @@ object ToBillView:
                 ^.`type`    := "button",
                 ^.className := buttonClass,
                 ^.disabled  := s.loading,
-                ^.onClick --> load,
+                ^.onClick --> reload,
                 "Reload"
-              )
+              ),
+              <.span("Loading…").when(s.loading)
             ),
             ThreadTree.render(ThreadTree.Props(
               o,
               p.call,
-              load,
+              reload,
               p.openThread,
               p.goTo,
               s.showOthers,
@@ -548,22 +549,17 @@ object ToBillView:
       loading = false,
       error = None,
       showOthers = false,
-      sinceDays = 28,
-      loads = 0
+      sinceDays = 28
     ))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(_.backend.load)
-    .componentDidUpdate(x =>
-      arrived(x.prevProps.event, x.currentProps.event) match
-        case Some(BillingEvent.Changed(_)) => x.backend.load
-        case _                          => Callback.empty
-    )
+    .componentDidMount(_.backend.reload)
+    .componentDidUpdate(x => x.backend.reload.when_(changed(x.prevProps.events, x.currentProps.events)))
     .build
 
 /** Past submissions, with undo. */
 object SubmissionsView:
-  final case class Props(call: RpcCall, openThread: String => Callback, event: RealtimeEventJs | Null)
+  final case class Props(call: RpcCall, openThread: String => Callback, events: js.Array[RealtimeEventJs])
   final case class State(subs: Vector[SubmissionRecord], timeZone: String, busy: Boolean, error: Option[String])
 
   final class Backend($ : BackendScope[Props, State]):
@@ -630,11 +626,7 @@ object SubmissionsView:
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
     .componentDidMount(_.backend.load)
-    .componentDidUpdate(x =>
-      arrived(x.prevProps.event, x.currentProps.event) match
-        case Some(BillingEvent.Changed(_)) => x.backend.load
-        case _                          => Callback.empty
-    )
+    .componentDidUpdate(x => x.backend.load.when_(changed(x.prevProps.events, x.currentProps.events)))
     .build
 
 /** The Projects tab: which Zoho projects each bb project's threads may bill to, and the default task of each. */
@@ -685,7 +677,7 @@ object ProjectsView:
           <.div(^.className := "text-sm font-medium", "Zoho projects for each bb project"),
           <.div(
             ^.className     := "text-xs text-muted-foreground",
-            "A thread bills to one of its bb project's Zoho projects (or to any other, if it insists). Pick the task its threads bill to by default. A bb project with exactly one Zoho project bills every thread there unless the thread says otherwise."
+            "A thread bills to one of its bb project's Zoho projects. Pick the task its threads bill to by default. A bb project with exactly one Zoho project bills every thread there unless the thread says otherwise."
           ),
           s.error.map(m => banner("error", m)),
           <.div(
@@ -971,12 +963,12 @@ object ReviewPage:
           case "sessions"    =>
             // `sessions/<epoch ms>` opens the session holding that instant.
             val at = sub.stripPrefix("sessions").stripPrefix("/").toLongOption
-            SessionsView.Component(SessionsView.Props(props.call, openThread, props.event, at, goTo))
+            SessionsView.Component(SessionsView.Props(props.call, openThread, props.events, at, goTo))
           case "clients"     => ClientsView.Component(ClientsView.Props(props.call, goTo))
           case "projects"    => ProjectsView.Component(ProjectsView.Props(props.call))
           case "submissions" =>
-            SubmissionsView.Component(SubmissionsView.Props(props.call, openThread, props.event))
-          case _             => ToBillView.Component(ToBillView.Props(props.call, openThread, goTo, props.event))
+            SubmissionsView.Component(SubmissionsView.Props(props.call, openThread, props.events))
+          case _             => ToBillView.Component(ToBillView.Props(props.call, openThread, goTo, props.events))
       )
     )
   }
@@ -1090,7 +1082,7 @@ object SendThreadForm:
                 ^.className    := "py-0.5 pr-2 whitespace-nowrap",
                 s"${w.day} ${clock(w.start, pl.timeZone)}–${clock(w.end, pl.timeZone)}"
               ),
-              <.td(^.className := "py-0.5 pr-2 text-right", hoursMinutes(w.durationMs)),
+              <.td(^.className := "py-0.5 pr-2 text-right", hoursMinutes(w.ownMs)),
               <.td(^.className := "py-0.5", w.summary)
             )
           }.toVdomArray

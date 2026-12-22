@@ -2,9 +2,9 @@ package billing
 
 import bbplugin.BbApi
 import bbplugin.Dyn.str
-import billingcore.{BillingRpc, DraftPick}
+import billingcore.BillingRpc
 
-import scala.concurrent.ExecutionContext
+import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
 
@@ -16,7 +16,7 @@ object AgentTools:
   private def failed(message: String): js.Any =
     js.Dynamic.literal("content" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> message)), "isError" -> true)
 
-  def register(bb: BbApi, service: Service, commands: Commands)(using ExecutionContext): Unit =
+  def register(bb: BbApi, commands: Commands)(using ExecutionContext): Unit =
     bb.agents.registerTool(
       js.Dynamic.literal(
         "name"         -> "billing_clients",
@@ -73,18 +73,11 @@ object AgentTools:
         ),
         "execute"      -> js.Any.fromFunction2 { (input: js.Dynamic, toolCtx: js.Dynamic) =>
           val root       = str(input.threadId)
-          val pick       = input.keys.asInstanceOf[js.UndefOr[js.Array[String]]].toOption
-            .fold[DraftPick](DraftPick.AllUnbilled)(ks => DraftPick.Keys(ks.toSet))
+          val pick       = Cli.pickOf(input.keys.asInstanceOf[js.UndefOr[js.Array[String]]].toOption.map(_.toVector))
           val subthreads = input.subthreads.asInstanceOf[js.UndefOr[Boolean]].getOrElse(true)
-          SendConfirmation.run(
-            bb,
-            service,
-            commands,
-            str(toolCtx.threadId),
-            root,
-            pick,
-            subthreads,
-            toolCtx.signal
+          pick.fold(
+            why => Future.successful(Left(why)),
+            SendConfirmation.run(bb, commands, str(toolCtx.threadId), root, _, subthreads, toolCtx.signal)
           ).map {
             case Right(text) => text: js.Any
             case Left(error) => failed(error)

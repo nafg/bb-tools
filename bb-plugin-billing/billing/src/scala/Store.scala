@@ -2,13 +2,13 @@ package billing
 
 import bbplugin.Dyn.{number, str}
 import bbplugin.SqliteDb
-import billingcore.{Allocation, BlockKey, SentThatDay, Span, SubmissionEntry, WireJs, ZohoTarget}
+import billingcore.*
 
 import scala.scalajs.js
 
-/** A submission as stored: the stretches of one thread (and of the subthreads it covered) sent to Zoho, or deliberately
-  * not billed (`sentTo` none), in one go. The spans are the state: a stretch is billed when a submission's span covers
-  * it.
+/** A submission as stored: time of one thread (and of the subthreads it covered) sent to Zoho as one entry, or
+  * deliberately not billed (`sentTo` none). The spans are the state: they are exactly the time it billed, or the
+  * stretches it settled.
   */
 final case class Submission(
   id: String,
@@ -21,22 +21,35 @@ final case class Submission(
   * window summaries, and the notes the user edited before sending.
   */
 final class Store(db: SqliteDb):
-  def decisions(): Map[BlockKey, Allocation] =
-    db.prepare("SELECT block_key, allocation FROM decisions").all().iterator.flatMap { row =>
-      for key <- BlockKey.parse(str(row.block_key)); alloc <- AllocationJson.parse(str(row.allocation))
-      yield key -> alloc
-    }.toMap
+  /** Runs `change` whole or not at all. */
+  private def atomically(change: => Unit): Unit =
+    val _ = db.prepare("BEGIN IMMEDIATE").run()
+    try
+      change
+      val _ = db.prepare("COMMIT").run()
+    catch
+      case e: Throwable =>
+        val _ = db.prepare("ROLLBACK").run()
+        throw e
 
-  def saveDecision(key: BlockKey, allocation: Allocation): Unit =
-    val _ = db
-      .prepare(
-        """INSERT INTO decisions (block_key, day, allocation, decided_at) VALUES (?, ?, ?, ?)
-          |ON CONFLICT (block_key) DO UPDATE SET allocation = excluded.allocation, decided_at = excluded.decided_at""".stripMargin
-      )
-      .run(key.text, key.day, AllocationJson.write(allocation), js.Date.now())
+  /** Every decision ever made of a shared stretch, the latest first, with when it was made. One that cannot be read is
+    * an error: passed over, time given to one thread could be billed for another.
+    */
+  def decisions(): Vector[(Decision, Long)] =
+    db.prepare("SELECT block_key, allocation, decided_at FROM decisions ORDER BY decided_at DESC, rowid DESC").all().iterator.map { row =>
+      val decision =
+        for key <- BlockKey.parse(str(row.block_key)); made <- DecisionJson.parse(key, str(row.allocation)) yield made
+      decision.getOrElse(throw IllegalStateException(s"the decision on \"${str(row.block_key)}\" cannot be read")) ->
+        number(row.decided_at).fold(0L)(_.toLong)
+    }.toVector
 
-  def deleteDecision(key: BlockKey): Unit =
-    val _ = db.prepare("DELETE FROM decisions WHERE block_key = ?").run(key.text)
+  def saveDecisions(decisions: Vector[Decision]): Unit =
+    atomically(decisions.foreach { d =>
+      // Written anew, so of those made in one millisecond the later row is the later one.
+      val _ = db.prepare("DELETE FROM decisions WHERE block_key = ?").run(d.key.text)
+      val _ = db.prepare("INSERT INTO decisions (block_key, day, allocation, decided_at) VALUES (?, ?, ?, ?)")
+        .run(d.key.text, d.key.day, DecisionJson.write(d), js.Date.now())
+    })
 
   /** The stretches the user left out. A row that names none is an error: passed over, time the user left out would be
     * offered for billing again.
@@ -46,16 +59,21 @@ final class Store(db: SqliteDb):
       Span.parse(key).getOrElse(throw IllegalStateException(s"the left-out stretch \"$key\" cannot be read"))
     ).toVector
 
-  def setLeftOut(stretch: Span, leftOut: Boolean): Unit =
-    if leftOut then
-      val _ =
-        db.prepare("INSERT OR IGNORE INTO excluded_windows (window_key, thread_id, excluded_at) VALUES (?, ?, ?)").run(
-          stretch.key,
-          stretch.threadId,
-          js.Date.now()
-        )
-    else
-      val _ = db.prepare("DELETE FROM excluded_windows WHERE window_key = ?").run(stretch.key)
+  /** Leaves `time` out, or puts it back: all of it, and nothing else, however it was cut when it was left out. */
+  def setLeftOut(time: Vector[Span], leftOut: Boolean): Unit =
+    def add(span: Span) =
+      val _ = db.prepare("INSERT OR IGNORE INTO excluded_windows (window_key, thread_id, excluded_at) VALUES (?, ?, ?)")
+        .run(span.key, span.threadId, js.Date.now())
+    atomically {
+      if leftOut then time.foreach(add)
+      else
+        this.leftOut().foreach { out =>
+          val back = time.filter(t => t.threadId == out.threadId && t.start < out.end && t.end > out.start)
+          if back.nonEmpty then
+            val _ = db.prepare("DELETE FROM excluded_windows WHERE window_key = ?").run(out.key)
+            Ranges.minus((out.start, out.end), back.map(b => (b.start, b.end))).foreach((s, e) => add(Span(out.threadId, s, e)))
+        }
+    }
 
   def windowSummaries(keys: Seq[String]): Map[String, String] =
     keys.iterator.flatMap { key =>
@@ -123,23 +141,20 @@ final class Store(db: SqliteDb):
       case None       =>
         val _ = db.prepare("DELETE FROM notes_overrides WHERE root_thread_id = ? AND day = ?").run(rootThreadId, day)
 
-  def clearNotesOverrides(rootThreadId: String): Unit =
-    val _ = db.prepare("DELETE FROM notes_overrides WHERE root_thread_id = ?").run(rootThreadId)
-
-  /** A submission exists when its row in `submissions` does: the row is written last here and deleted first by
-    * [[deleteSubmission]], so stopping part way leaves the submission whole or gone, never with only some of its spans.
-    */
-  def recordSubmission(s: Submission): Unit =
-    s.spans.foreach(sp =>
+  private def addSpans(submissionId: String, spans: Vector[Span]): Unit =
+    spans.foreach(sp =>
       val _ = db
         .prepare("INSERT INTO submission_spans (submission_id, thread_id, start, end) VALUES (?, ?, ?, ?)")
-        .run(s.id, sp.threadId, sp.start.toDouble, sp.end.toDouble)
+        .run(submissionId, sp.threadId, sp.start.toDouble, sp.end.toDouble)
     )
+
+  def recordSubmission(s: Submission): Unit = atomically {
+    addSpans(s.id, s.spans)
     val _ = db
       .prepare(
         """INSERT INTO submissions
-          |  (id, root_thread_id, threads, billed, project_id, project_name, task_id, task_name, customer_id, customer_name, created_at)
-          |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin
+          |  (id, root_thread_id, threads, billed, project_id, project_name, task_id, task_name, customer_id, customer_name, created_at, spans_are_billed)
+          |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""".stripMargin
       )
       .run(
         s.id,
@@ -154,6 +169,24 @@ final class Store(db: SqliteDb):
         s.sentTo.fold("")(_.customerName),
         s.createdAt
       )
+  }
+
+  /** The submissions to Zoho whose spans are still whole stretches (see [[PastSends]]), by id. */
+  def pastSends(): Vector[(String, PastSends.Past)] =
+    db.prepare("SELECT * FROM submissions WHERE billed = 1 AND spans_are_billed = 0").all().toVector.map(submissionRow).map { s =>
+      val billed = db.prepare("SELECT day, minutes, exact_ms FROM submission_entries WHERE submission_id = ?").all(s.id).iterator.map(row =>
+        str(row.day) -> PastSends.Billed(number(row.minutes).fold(0L)(_.toLong), number(row.exact_ms).map(_.toLong))
+      ).toMap
+      s.id -> PastSends.Past(s.createdAt.toLong, s.spans, billed)
+    }
+
+  /** Records what each of these submissions really billed, in place of the whole stretches. */
+  def correctSpans(corrected: Vector[(String, Vector[Span])]): Unit =
+    atomically(corrected.foreach { (id, spans) =>
+      val _ = db.prepare("DELETE FROM submission_spans WHERE submission_id = ?").run(id)
+      addSpans(id, spans)
+      val _ = db.prepare("UPDATE submissions SET spans_are_billed = 1 WHERE id = ?").run(id)
+    })
 
   /** Records what the submission billed for a day; `exactMs` is the recorded time those minutes were rounded from. */
   def recordEntry(submissionId: String, e: SubmissionEntry, exactMs: Long): Unit =
@@ -179,10 +212,11 @@ final class Store(db: SqliteDb):
   def deleteEntry(submissionId: String, day: String): Unit =
     val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ? AND day = ?").run(submissionId, day)
 
-  def deleteSubmission(id: String): Unit =
+  def deleteSubmission(id: String): Unit = atomically {
     val _ = db.prepare("DELETE FROM submissions WHERE id = ?").run(id)
     val _ = db.prepare("DELETE FROM submission_spans WHERE submission_id = ?").run(id)
     val _ = db.prepare("DELETE FROM submission_entries WHERE submission_id = ?").run(id)
+  }
 
   def submission(id: String): Option[Submission] =
     db.prepare("SELECT * FROM submissions WHERE id = ?").get(id).toOption.map(submissionRow)
@@ -359,12 +393,29 @@ object Store:
     "CREATE TABLE IF NOT EXISTS zoho_entry_reads (project_id TEXT PRIMARY KEY, from_day TEXT NOT NULL, to_day TEXT NOT NULL, read_at REAL NOT NULL, entries TEXT NOT NULL)",
     // The recorded time each entry's minutes were rounded from, so a day is rounded once over all its sends. Not known
     // (null) for entries from before. An entry that billed no minutes has no Zoho entry: its time_entry_id is ''.
-    "ALTER TABLE submission_entries ADD COLUMN exact_ms REAL"
+    "ALTER TABLE submission_entries ADD COLUMN exact_ms REAL",
+    // Whether a submission's spans are exactly the time it billed. Those from before covered whole stretches, with time
+    // in them that was decided for other threads; they are corrected once, from the decisions (see PastSends).
+    "ALTER TABLE submissions ADD COLUMN spans_are_billed INTEGER NOT NULL DEFAULT 0"
   )
 
-/** Allocations as stored: the wire form as a JSON string. */
-object AllocationJson:
-  def write(allocation: Allocation): String = js.JSON.stringify(WireJs.toJs(allocation.encode))
+/** What was decided of a stretch, as stored: the allocation's wire form as a JSON string, or `{"kind":"undecided"}` for
+  * one opened again.
+  */
+object DecisionJson:
+  private val Undecided = Wire.obj("kind" -> Wire.Str("undecided"))
 
-  def parse(text: String): Option[Allocation] =
-    scala.util.Try(js.JSON.parse(text)).toOption.flatMap(v => Allocation.decode(WireJs.fromJs(v)))
+  def write(decision: Decision): String =
+    js.JSON.stringify(WireJs.toJs(decision.allocation.fold(Undecided)(_.encode)))
+
+  def parse(key: BlockKey, text: String): Option[Decision] =
+    scala.util.Try(js.JSON.parse(text)).toOption.map(WireJs.fromJs).flatMap {
+      case Undecided => Some(Decision(key, None))
+      // A split from before it had to say what nobody gets.
+      case old if old.field("ms").nonEmpty && old.field("nobodyMs").isEmpty =>
+        old.field("ms").flatMap(_.asObj).map(_.map((t, ms) => t -> ms.asNum.map(_.toLong))).filter(_.forall(_._2.nonEmpty)).map { ms =>
+          val gets = ms.map((t, v) => t -> v.get).toMap
+          Decision(key, Some(Allocation.of(gets, math.max(0L, key.end - key.start - gets.values.sum))))
+        }
+      case v         => Allocation.decode(v).map(a => Decision(key, Some(a)))
+    }

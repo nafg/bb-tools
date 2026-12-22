@@ -57,49 +57,104 @@ object StretchState:
       case Some("givenAway")    => value.field("to").flatMap(_.asArr).map(to => GivenAway(to.flatMap(_.asStr).toSet))
       case _                    => None
 
-/** A span of a thread's recording that one submission covers. */
+/** A span of a thread's recording that one submission covers: when `billed`, exactly time it sent to Zoho. */
 final case class CoveredBy(submissionId: String, billed: Boolean, span: Span)
 
-/** One stretch of the ledger: a piece of the recording and its state. `givenMs` is how much of it shared-stretch
-  * decisions gave to other threads or to nobody.
+/** Which stretch of a thread's ledger: the one that starts there. Its end is left out, since the stretch the user is in
+  * still grows.
   */
-final case class LedgerStretch(window: Window, state: StretchState, givenMs: Long = 0):
-  def key: String = window.key
+final case class StretchId(threadId: String, start: Long):
+  /** `thread|start` */
+  def text: String = s"$threadId|$start"
 
-  /** The time of it that is its own thread's to bill. */
-  def keptMs: Long = window.durationMs - givenMs
+object StretchId:
+  /** Reads [[StretchId.text]], and a stretch's whole key, `thread|start|end`, too. */
+  def parse(text: String): Option[StretchId] =
+    text.split('|') match
+      case Array(thread, start, _*) if thread.nonEmpty => start.toLongOption.map(StretchId(thread, _))
+      case _                                           => None
+
+/** One stretch of the ledger: a piece of a thread's recording in one state, with who has each part of its time. The
+  * time that is not its thread's to bill says nothing of the state: a stretch is sent when all that was its thread's is.
+  */
+final case class LedgerStretch private[billingcore] (window: Window, state: StretchState, parts: Vector[Held]):
+  def key: String   = window.key
+  def id: StretchId = StretchId(window.threadId, window.start)
+
+  /** The time in it that is its thread's own, in order: what a submission of it bills. */
+  val own: Vector[Span] =
+    Ranges.union(parts.collect {
+      case Held(s, e, Holder.Unsent(t)) if t == window.threadId => (s, e)
+      case Held(s, e, Holder.Sent(t)) if t == window.threadId   => (s, e)
+    }).map((s, e) => Span(window.threadId, s, e))
+
+  def ownMs: Long       = own.map(_.durationMs).sum
+  def undecidedMs: Long = parts.filter(_.holder == Holder.Undecided).map(_.durationMs).sum
+
+  /** What nobody bills of it. */
+  def nobodyMs: Long = parts.filter(_.holder == Holder.Nobody).map(_.durationMs).sum
+
+  /** What each other thread has of it. */
+  val others: Map[String, Long] =
+    parts.collect {
+      case p @ Held(_, _, Holder.Unsent(t)) if t != window.threadId => t -> p.durationMs
+      case p @ Held(_, _, Holder.Sent(t)) if t != window.threadId   => t -> p.durationMs
+    }.groupMapReduce(_._1)(_._2)(_ + _)
+
+  /** The time of it that is its own thread's to bill, or may yet be. */
+  def keptMs: Long  = ownMs + undecidedMs
+  def givenMs: Long = nobodyMs + others.values.sum
 
 object Ledger:
-  /** The ledger's stretches for the given stretches of recording: each is cut where a submission's coverage or a
-    * strike-out begins or ends, so every piece has exactly one state whatever the windows were cut into. A piece is
-    * not cut where time given away begins or ends: it is given away only when all of it is. `traces` is the Zoho timer
-    * evidence per thread.
+  /** The ledger's stretches of `windows`: each is cut where its thread's own time goes from one state to another. Time
+    * in it that is not the thread's stays with what comes before it, or else after. `covering` and `struck` are the
+    * submissions and the strike-outs; `traces` is the Zoho timer evidence per thread.
     */
   def of(
     windows: Seq[Window],
+    ownership: Ownership,
     covering: Seq[CoveredBy],
     struck: Coverage,
-    givenAway: GivenAway,
     traces: Map[String, Seq[ZohoTrace]]): Vector[LedgerStretch] =
     val coveringOf = covering.groupBy(_.span.threadId)
     windows.toVector.flatMap { w =>
-      val spans = coveringOf.getOrElse(w.threadId, Nil).filter(c => c.span.start < w.end && c.span.end > w.start)
-      val struckEdges = struck.spans.getOrElse(w.threadId, Vector.empty).flatMap(s => Vector(s.start, s.end))
-      val cuts        = (Vector(w.start, w.end) ++ spans.flatMap(c => Vector(c.span.start, c.span.end)) ++ struckEdges)
-        .filter(t => t >= w.start && t <= w.end).distinct.sorted
-      cuts.zip(cuts.drop(1)).map { (s, e) =>
-        val piece = w.copy(start = s, end = e)
-        val state = spans.find(c => c.span.start <= s && c.span.end >= e) match
-          case Some(c) if c.billed => StretchState.Sent(c.submissionId)
-          case Some(c)             => StretchState.Settled(c.submissionId)
-          case None                =>
-            if struck.coversAll(w.threadId, s, e) then StretchState.LeftOut
-            else if givenAway.coversAll(w.threadId, s, e) then StretchState.GivenAway(givenAway.recipients(w.threadId, s, e))
-            else
-              traces.getOrElse(w.threadId, Nil).find(_.touches(s, e)) match
-                case Some(t) => StretchState.InZohoByHand(t)
-                case None    => StretchState.Unbilled
-        LedgerStretch(piece, state, givenAway.givenMs(w.threadId, s, e))
+      val covers = coveringOf.getOrElse(w.threadId, Nil).filter(c => c.span.start < w.end && c.span.end > w.start)
+      val out    = struck.spans.getOrElse(w.threadId, Vector.empty)
+      val edges  = (covers.map(_.span) ++ out).flatMap(s => Seq(s.start, s.end)).distinct.sorted
+      val parts  = ownership.of(w.threadId, w.day, w.start, w.end).flatMap { p =>
+        val cuts = p.start +: edges.filter(t => t > p.start && t < p.end) :+ p.end
+        cuts.zip(cuts.drop(1)).map((s, e) => p.copy(start = s, end = e))
+      }
+      def covered(p: Held, billed: Boolean) =
+        covers.find(c => c.billed == billed && c.span.start <= p.start && p.end <= c.span.end).map(_.submissionId)
+      // The state of a part that is the thread's own or may yet be; none of one that is not.
+      def stateOf(p: Held): Option[(StretchState, Held)] =
+        covered(p, billed = true) match
+          case Some(id) => Some(StretchState.Sent(id) -> p.copy(holder = Holder.Sent(w.threadId)))
+          case None     =>
+            p.holder match
+              case Holder.Unsent(w.threadId) | Holder.Undecided =>
+                val state = covered(p, billed = false).map(StretchState.Settled(_)).getOrElse(
+                  if out.exists(o => o.start <= p.start && p.end <= o.end) then StretchState.LeftOut else StretchState.Unbilled
+                )
+                Some(state -> p)
+              case _                                            => None
+      val runs   = parts.foldLeft(Vector.empty[(Option[StretchState], Vector[Held])]) { (acc, p) =>
+        (acc.lastOption, stateOf(p)) match
+          case (Some((state, held)), None)                                                       => acc.init :+ (state, held :+ p)
+          case (Some((state, held)), Some((own, part))) if state.forall(_ == own)                => acc.init :+ (Some(own), held :+ part)
+          case (_, own)                                                                          => acc :+ (own.map(_._1), Vector(own.fold(p)(_._2)))
+      }
+      runs.map { (state, held) =>
+        val window = w.copy(start = held.head.start, end = held.last.end)
+        val whole  = LedgerStretch(window, StretchState.Unbilled, held)
+        whole.copy(state = state match
+          case None                        => StretchState.GivenAway(whole.others.keySet)
+          case Some(StretchState.Unbilled) =>
+            traces.getOrElse(w.threadId, Nil).find(_.touches(window.start, window.end))
+              .fold(StretchState.Unbilled)(StretchState.InZohoByHand(_))
+          case Some(other)                 => other
+        )
       }
     }.sortBy(l => (l.window.start, l.window.threadId))
 
@@ -116,32 +171,31 @@ object Ledger:
         case StretchState.LeftOut         => t.copy(leftOutMs = t.leftOutMs + ms)
         case StretchState.Sent(_)         => t.copy(sentMs = t.sentMs + ms)
         case StretchState.Settled(_)      => t.copy(settledMs = t.settledMs + ms)
-        case StretchState.GivenAway(_)    => t.copy(givenAwayMs = t.givenAwayMs + ms)
+        case StretchState.GivenAway(_)    => t
     }
 
-  /** The keys of every stretch "everything unbilled" takes: the default draft. */
-  def unbilledKeys(stretches: Seq[LedgerStretch]): Set[String] =
-    stretches.filter(_.state.unbilledByDefault).map(_.key).toSet
-
-/** How a caller picks the stretches of a draft: the keys it ticked, or everything unbilled. */
+/** How a caller picks the stretches of a draft: the ones it names, or everything unbilled. */
 enum DraftPick:
-  case Keys(keys: Set[String])
+  case These(stretches: Set[StretchId])
   case AllUnbilled
 
-  def keysOn(stretches: Seq[LedgerStretch]): Set[String] =
+  /** What it picks of `stretches`: only what a draft may include. */
+  def of(stretches: Vector[LedgerStretch]): Vector[LedgerStretch] =
     this match
-      case Keys(keys)  => keys
-      case AllUnbilled => Ledger.unbilledKeys(stretches)
+      case These(ids)  => stretches.filter(l => l.state.draftable && ids(l.id))
+      case AllUnbilled => stretches.filter(_.state.unbilledByDefault)
 
-  /** `["k1", "k2"]` or `"all"`. */
+  /** `["thread|start", …]` or `"all"`. */
   def encode: Wire =
     this match
-      case Keys(keys)  => Wire.strings(keys)
+      case These(ids)  => Wire.strings(ids.map(_.text).toVector.sorted)
       case AllUnbilled => Wire.Str("all")
 
 object DraftPick:
   def decode(value: Wire): Option[DraftPick] =
     value match
       case Wire.Str("all") => Some(AllUnbilled)
-      case Wire.Arr(items) => Some(Keys(items.flatMap(_.asStr).toSet))
+      case Wire.Arr(items) =>
+        val ids = items.map(_.asStr.flatMap(StretchId.parse))
+        Option.when(ids.forall(_.nonEmpty))(These(ids.flatten.toSet))
       case _               => None

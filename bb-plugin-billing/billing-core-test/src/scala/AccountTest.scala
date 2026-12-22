@@ -9,12 +9,14 @@ class AccountTest extends FunSuite:
   private def win(start: Long, end: Long) = Window("a", "2026-10-08", start, end)
 
   test("totals count each state, with in-Zoho time inside unbilled"):
+    def own(window: Window, state: StretchState) =
+      LedgerStretch(window, state, Vector(Held(window.start, window.end, Holder.Unsent("a"))))
     val t = Ledger.totals(Vector(
-      LedgerStretch(win(0, 60_000), StretchState.Unbilled),
-      LedgerStretch(win(60_000, 180_000), StretchState.InZohoByHand(ZohoTrace.TimerRan(60_000, 180_000, "x"))),
-      LedgerStretch(win(180_000, 240_000), StretchState.LeftOut),
-      LedgerStretch(win(240_000, 300_000), StretchState.Sent("s1")),
-      LedgerStretch(win(300_000, 420_000), StretchState.Settled("s2"))
+      own(win(0, 60_000), StretchState.Unbilled),
+      own(win(60_000, 180_000), StretchState.InZohoByHand(ZohoTrace.TimerRan(60_000, 180_000, "x"))),
+      own(win(180_000, 240_000), StretchState.LeftOut),
+      own(win(240_000, 300_000), StretchState.Sent("s1")),
+      own(win(300_000, 420_000), StretchState.Settled("s2"))
     ))
     assertEquals(t, Totals(180_000, 120_000, 60_000, 60_000, 120_000, 0, firstUnbilledAt = Some(0L)))
     assertEquals(t.recordedMs, 420_000L)
