@@ -208,7 +208,7 @@ object Prompts:
        |do with, and have that entry's notes say what it was too, without saying how long it took.
        |
        |An entry of one stretch needs no notes: its line is used as it is. For an entry of several stretches write its
-       |notes from their lines: one paragraph of at most 450 characters, in plain past tense, saying what that work
+       |notes from their lines: one paragraph of at most 55 words, in plain past tense, saying what that work
        |accomplished, without repetition and with nothing the lines do not say.
        |
        |Answer at once, without deliberating, in exactly this format, every day in turn with its entries under it:
@@ -222,8 +222,8 @@ object Prompts:
 
   /** The answer's entries, by day, each with the numbers of its stretches and its notes, which for one stretch are its
     * line; `days` are the days asked about, with their lines. Every stretch of a day must be in exactly one of its
-    * entries, and no notes may be missing or longer than [[EntryNotesMax]]: an answer that breaks that is refused
-    * rather than cut.
+    * entries, and no notes may be missing: an answer that breaks that is refused. Notes may be longer than
+    * [[EntryNotesMax]].
     */
   def parseDayEntries(
     answer: String,
@@ -253,12 +253,23 @@ object Prompts:
                 case (Vector(only), _)  => Vector(only) -> lines(only - 1)
                 case (several, notes)   => several      -> notes
               }
-              noted.collectFirst {
-                case (_, notes) if notes.isEmpty                => s"an entry for $day has no notes"
-                case (_, notes) if notes.length > EntryNotesMax => s"an entry for $day has notes longer than $EntryNotesMax characters"
-              }.toLeft(done + (day -> noted))
+              if noted.exists(_._2.isEmpty) then Left(s"an entry for $day has no notes")
+              else Right(done + (day -> noted))
           }
         }
+
+  /** The prompt for shorter wordings of notes that came out too long; its answer is read by [[parseStretchLines]]. */
+  def shorterNotes(notes: Vector[String]): String =
+    s"""Each text below is the notes of a time entry on a client's invoice, and is too long. Write each again in at most 45
+       |words, as one paragraph in plain past tense that still names every different thing done, dropping detail about
+       |each instead.
+       |
+       |Answer at once, without deliberating, in exactly this format, with every number in turn:
+       |===LINE 1===
+       |<the shorter text 1>
+       |
+       |THE TEXTS:
+       |${notes.zipWithIndex.map((n, i) => s"${i + 1}. $n").mkString("\n")}""".stripMargin
 
   /** The run's answer, or a description of what is wrong with it. */
   def parseSession(answer: String): Either[String, SessionOutput] =

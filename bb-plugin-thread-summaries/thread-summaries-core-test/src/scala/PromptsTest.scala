@@ -47,13 +47,14 @@ class PromptsTest extends munit.FunSuite:
     val prompt = Prompts.dayEntries(Vector("2026-10-19" -> Vector(WorkedStretch("Fixed it.", 60_000), WorkedStretch("Checked it.", 59_999))))
     assert(prompt.endsWith("Day 2026-10-19:\n  1. Fixed it.\n  2. (under a minute) Checked it."), prompt)
 
-  test("entries that leave out or repeat a stretch, or whose notes are missing or too long, are refused, not cut"):
+  test("entries that leave out or repeat a stretch, or whose notes are missing, are refused"):
     def day(entries: String) = Prompts.parseDayEntries(s"===DAY 2026-10-19===\n$entries", Vector("2026-10-19" -> Vector("a", "b")))
     assert(day("===ENTRY 1===\nFixed printing.").isLeft)
     assert(day("===ENTRY 1, 2===\nFixed printing.\n===ENTRY 2===\nAdded search.").isLeft)
     assert(day("").isLeft)
     assert(day("===ENTRY 1, 2===\n").isLeft)
-    assert(day(s"===ENTRY 1, 2===\n${"x" * 501}").isLeft)
+    // Notes too long come whole: whoever asked has them shortened.
+    assertEquals(day(s"===ENTRY 1, 2===\n${"x" * 501}").map(_("2026-10-19").map(_._2.length)), Right(Vector(501)))
     assert(Prompts.parseDayEntries("===ENTRY 1===\nFixed.", Vector("2026-10-19" -> Vector("a"))).isLeft)
 
   test("day notes are read by day, whatever order they come in"):

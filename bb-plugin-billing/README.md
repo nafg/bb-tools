@@ -120,7 +120,8 @@ session is in the page's address, so a reload keeps it.
   dialog in which a model has grouped the ticked stretches into Zoho
   entries, one per piece of work (`dayEntries` in
   `bb-plugin-thread-summaries`), each with its time and its notes, which can
-  be edited; confirming sends exactly those. Each entry is a submission of
+  be edited (and must be, if they are longer than the 500 characters Zoho
+  takes); confirming sends exactly those. Each entry is a submission of
   its own, so each can be undone alone; the day is still rounded up once.
   Work of under a minute goes in the day's entry it has most to do with, or
   failing that the nearest in time, whose notes then say what it was too.

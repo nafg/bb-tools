@@ -11,7 +11,8 @@ package threadsummariescore
   *     long as the model takes, so ask for a few days at a time.
   *   - `dayEntries`: input `{ days: [{ day, stretches: [{ line, ms }] }] }`, output `{ days: [{ day, entries: [{ stretches,
   *     notes }] }] }`: each day's stretches grouped into time entries, one per piece of work, `stretches` being the
-  *     numbers (from 1) of those it covers and `notes` at most 500 characters. Every stretch is in exactly one entry.
+  *     numbers (from 1) of those it covers and `notes` meant to be at most 500 characters, though now and
+  *     then they are longer. Every stretch is in exactly one entry.
   *     The model is asked to put a stretch of under a minute in the entry it has most to do with, but may not. The
   *     call lasts as long as the model takes, so ask for a few days at a time.
   *   - `summaries`: input `{ threadIds, from, to }`, output `{ summaries: [{ threadId, start, end, summary, brief }]

@@ -136,12 +136,24 @@ final class Writer(bb: BbApi, store: Store)(using ExecutionContext):
     }
 
   /** Each day's stretches grouped into time entries, one per piece of work: the numbers (from 1) of the stretches
-    * each entry covers, and its notes.
+    * each entry covers, and its notes. Notes longer than [[Prompts.EntryNotesMax]] are written again shorter; any that
+    * still are too long come as they are.
     */
   def dayEntries(model: Model, days: Vector[(String, Vector[WorkedStretch])]): Future[Map[String, Vector[(Vector[Int], String)]]] =
-    model.ask(Prompts.EntriesSystem, Prompts.dayEntries(days)).map { answer =>
-      store.recordRun("", "entries", model.model, answer.usage)
-      orFail(answer.text, Prompts.parseDayEntries(answer.text, days.map((day, stretches) => day -> stretches.map(_.line))))
+    def ask(prompt: String): Future[String] =
+      model.ask(Prompts.EntriesSystem, prompt).map { answer =>
+        store.recordRun("", "entries", model.model, answer.usage)
+        answer.text
+      }
+    ask(Prompts.dayEntries(days)).flatMap { answer =>
+      val byDay = orFail(answer, Prompts.parseDayEntries(answer, days.map((day, stretches) => day -> stretches.map(_.line))))
+      byDay.values.flatten.map(_._2).filter(_.length > Prompts.EntryNotesMax).toVector.distinct match
+        case Vector() => Future.successful(byDay)
+        case long     =>
+          ask(Prompts.shorterNotes(long)).map { again =>
+            val shorter = Prompts.parseStretchLines(again, long.length).fold(_ => Map.empty, long.zip(_).toMap)
+            byDay.view.mapValues(_.map((stretches, notes) => stretches -> shorter.getOrElse(notes, notes))).toMap
+          }.recover { case _ => byDay }
     }
 
   private def writeSummaries(model: Model, thread: ThreadContext, sessions: Vector[Session], to: Long): Future[WriteReport] =

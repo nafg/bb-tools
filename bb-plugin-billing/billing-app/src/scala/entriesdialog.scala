@@ -126,6 +126,8 @@ object EntriesDialog:
         $.modState(_.copy(sending = true, failure = None)) >> next(ready, Vector.empty)
       }
 
+    private def tooLong(notes: String): Boolean = notes.trim.length > ZohoEntries.NotesMaxLength
+
     private def entry(p: Props, s: State, part: Part, plan: PlanJs, i: Int, text: String): VdomNode =
       val e        = plan.entries(0)
       val nothing  = e.billedMinutes == 0
@@ -147,7 +149,7 @@ object EntriesDialog:
             plan.windows.toVector.sortBy(_.start).map(w => clock(w.start, p.timeZone)).mkString("from ", ", ", "")
           )
         ),
-        if nothing then
+        if nothing && !tooLong(text) then
           <.div(
             "A day's time is rounded up to a whole minute once, and what is already billed for this day covers this. Nothing goes to Zoho for it, so the client will not see:",
             <.div(^.className := "text-muted-foreground", text)
@@ -155,14 +157,17 @@ object EntriesDialog:
         else <.textarea(
           ^.className := "w-full rounded-md border border-input bg-background px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
           ^.rows      := 3,
-          ^.maxLength := ZohoEntries.NotesMaxLength,
           ^.disabled  := s.sending,
           ^.value     := text,
           ^.onChange ==> ((ev: ReactEventFromInput) =>
             val v = ev.target.value
             edit(part.root, i, v)
           )
-        )
+        ),
+        <.div(
+          ^.className := "text-destructive",
+          s"${text.trim.length} characters: Zoho takes at most ${ZohoEntries.NotesMaxLength}. Shorten this to send it."
+        ).when(tooLong(text))
       )
 
     private def partView(p: Props, s: State, part: Part): VdomNode =
@@ -224,10 +229,10 @@ object EntriesDialog:
             <.button(
               ^.`type`    := "button",
               ^.className := primaryButtonClass,
-              ^.disabled  := (waiting || s.sending || ready.isEmpty || ready.exists(_._2.trim.isEmpty)),
+              ^.disabled  := (waiting || s.sending || ready.isEmpty || ready.exists((_, notes) => notes.trim.isEmpty || tooLong(notes))),
               ^.onClick --> send,
               if s.sending then "Sending…"
-              else if waiting then "Send to Zoho"
+              else if waiting || ready.isEmpty then "Send to Zoho"
               else if ready.nonEmpty && inZoho == 0 then "Mark as done"
               else s"Send ${if inZoho == 1 then "1 entry" else s"$inZoho entries"} to Zoho, ${hoursMinutes(minutes * 60_000)}"
             ),
