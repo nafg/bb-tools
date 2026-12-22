@@ -1382,6 +1382,7 @@ object SessionsView:
                   next => run.blocks.forall(_.allows(next))
                 )
               ),
+              openAt = area.find(_.keys.exists(s.deciding.toVector.flatMap(_.keys).contains)).fold("")(_.keys.mkString(" ")),
               progress = OverlapAreaView.Progress(due.length - left.length, due.length, left.map(_.durationMs).sum),
               nextArea = nextArea,
               title = th.title,
@@ -1424,7 +1425,7 @@ object SessionsView:
         ),
         <.button(
           ^.`type`    := "button",
-          ^.className := "rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50",
+          ^.className := smallPrimaryButtonClass,
           ^.disabled  := idle,
           ^.onClick --> $.modState(_.copy(preparing = Some(parts), error = None)),
           "Bill in Zoho…"

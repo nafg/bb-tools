@@ -50,6 +50,8 @@ object OverlapAreaView:
 
   final case class Props(
     shared: Vector[Shared],
+    /** The stretch in view when the timeline opens. */
+    openAt: String,
     /** Of the whole session, this area included. */
     progress: Progress,
     /** Opens the session's next area with a stretch to decide, if another has one. */
@@ -204,7 +206,17 @@ object OverlapAreaView:
         val top    = body.getBoundingClientRect().top
         val all    = (0 until bands.length).map(bands(_))
         all.find(_.getBoundingClientRect().top > top + 80).orElse(all.headOption)
-          .foreach(_.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal("block" -> "center")))
+          .foreach(center)
+      }
+
+    private def center(band: dom.Element): Unit =
+      band.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal("block" -> "center"))
+
+    /** Scrolls the timeline to the stretch it was opened at. */
+    def showOpened: Callback =
+      $.props.map { p =>
+        val bands = dom.document.querySelectorAll("[data-overlap-area] [data-stretch]")
+        (0 until bands.length).map(bands(_)).find(_.getAttribute("data-stretch") == p.openAt).foreach(center)
       }
 
     private def saveSplit(p: Props, s: State, sh: Shared): Callback =
@@ -422,7 +434,7 @@ object OverlapAreaView:
               "Next to decide ↓"
             ).when(toDecide > 0),
             p.nextArea.filter(_ => toDecide == 0).map(next =>
-              <.button(^.`type` := "button", ^.className := primaryButtonClass, ^.onClick --> next, "Next shared time →")
+              <.button(^.`type` := "button", ^.className := smallPrimaryButtonClass, ^.onClick --> next, "Next shared time →")
             ).whenDefined,
             <.button(
               ^.`type`    := "button",
@@ -483,6 +495,7 @@ object OverlapAreaView:
               <.div(
                 ^.key       := s"end-${sh.id}",
                 VdomAttr("data-to-decide") := sh.toDecide.toString,
+                VdomAttr("data-stretch")   := sh.id,
                 ^.className := "border-l border-border",
                 ^.style     := js.Dynamic.literal(
                   "gridColumn"      -> 1,
@@ -504,6 +517,6 @@ object OverlapAreaView:
     .initialState(State(splitting = None, minutes = Map.empty, error = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(_.backend.listen)
+    .componentDidMount($ => $.backend.listen >> $.backend.showOpened)
     .componentWillUnmount(_.backend.unlisten)
     .build

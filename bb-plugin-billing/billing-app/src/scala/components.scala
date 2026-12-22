@@ -28,6 +28,8 @@ private val buttonClass        =
   "rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
 private val primaryButtonClass =
   "rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+private val smallPrimaryButtonClass =
+  "rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
 private val inputClass         =
   "rounded-md border border-input bg-background px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
 private val cardClass          = "space-y-3 rounded-lg border border-border bg-card p-4 text-sm"
