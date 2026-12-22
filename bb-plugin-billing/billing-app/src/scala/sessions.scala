@@ -238,6 +238,33 @@ object SessionsView:
   private def givenTo(to: Iterable[String], title: String => String): String =
     if to.isEmpty then "to nobody" else to.map(title).toVector.sorted.mkString("to ", " + ", "")
 
+  /** What the decisions known to the page gave away, those still being saved included. */
+  private def givenOf(s: State): GivenAway =
+    GivenAway.of(s.shared.getOrElse(Vector.empty).flatMap(_._2).flatMap(b => b.decision.map(b.key -> _)).toMap)
+
+  /** How much of a stretch is its thread's own to bill. The page's own decisions count at once for one that can still
+    * go into a draft; the shared stretches it holds are not all known for any other.
+    */
+  private def keptMs(s: State, gone: GivenAway, l: LedgerStretchJs): Long =
+    if s.shared.isEmpty || !stateOf(l).draftable then l.keptMs.toLong
+    else l.durationMs.toLong - gone.givenMs(l.threadId, l.start.toLong, l.end.toLong)
+
+  /** `4m`, or `5s of 4m` when that is all that was kept of it. */
+  private def keptOf(keptMs: Long, durationMs: Long): String =
+    val (kept, whole) = (Durations.short(keptMs), Durations.short(durationMs))
+    if kept == whole then whole else s"$kept of $whole"
+
+  /** Where the time of stretches that their threads did not keep went: `3m 49s went to A, 8s to B`; none when they kept
+    * it all.
+    */
+  private def whereItWent(s: State, lines: Vector[LedgerStretchJs], title: String => String): Option[String] =
+    val gone    = givenOf(s)
+    val to      = lines.flatMap(l => gone.gotMs(l.threadId, l.start.toLong, l.end.toLong)).groupMapReduce(_._1)(_._2)(_ + _)
+    val nobodys = lines.map(l => gone.givenMs(l.threadId, l.start.toLong, l.end.toLong)).sum - to.values.sum
+    val parts   = to.toVector.sortBy(-_._2).map((t, ms) => s"${Durations.short(ms)} to ${title(t)}") ++
+      Option.when(nobodys >= 1000)(s"${Durations.short(nobodys)} to nobody")
+    Option.when(parts.nonEmpty)(parts.mkString(", "))
+
   /** A running time as `42s`, or `3:07` from a minute on. */
   private def elapsed(ms: Double): String =
     val secs = math.max(0, (ms / 1000).toInt)
@@ -615,7 +642,8 @@ object SessionsView:
         )
         val screen = st.screen.map { sc =>
           val covered = sc.stretches.toVector.filter(of(_).nonEmpty)
-          val done    = covered.map(_.durationMs).sum
+          val gone    = givenOf(st)
+          val done    = covered.map(keptMs(st, gone, _)).sum
           js.Object.assign(
             js.Object(),
             sc,
@@ -647,7 +675,8 @@ object SessionsView:
       val entries = made.flatMap(_.entries).filter(_.timeEntryId.isDefined)
       show(
         made,
-        s"Sent ${counted(entries.length, "Zoho entry")}, ${hoursMinutes(entries.map(_.minutes).sum * 60_000.0)}. The Submissions tab can undo ${if made.length == 1 then "it" else "each"}."
+        if entries.isEmpty then s"Marked ${counted(made.map(_.spans.length).sum, "stretch")} as done; there was nothing new to bill."
+        else s"Sent ${counted(entries.length, "Zoho entry")}, ${hoursMinutes(entries.map(_.minutes).sum * 60_000.0)}. The Submissions tab can undo ${if made.length == 1 then "it" else "each"}."
       ).when_(made.nonEmpty)
 
     /** Marks the ticked stretches settled without billing, one billing root after another. */
@@ -833,7 +862,8 @@ object SessionsView:
       cols: Columns,
       column: Int,
       title: Option[String],
-      runs: Vector[SharedRun]): VdomNode =
+      runs: Vector[SharedRun],
+      kept: String => Long): VdomNode =
       val folded   = cols.folded(column)
       val members  = pm.mark.members
       val keys     = members.map(_.window.key)
@@ -863,6 +893,11 @@ object SessionsView:
           st match
             case StretchState.GivenAway(to) => givenTo(to, th.title)
             case other                      => stateWord(other)
+      // How long it lasted, and how much of that is still the thread's, once some went to others.
+      def length: String =
+        if hollow || members.forall(_.state match { case StretchState.GivenAway(_) => true; case _ => false }) then
+          Durations.short(pm.mark.durationMs)
+        else keptOf(keys.map(kept).sum, pm.mark.durationMs)
       def look(st: StretchState): String =
         if unmarked then "border-dashed border-amber-500 bg-background text-amber-700 dark:text-amber-400"
         else if hollow then "border-border/60 bg-background font-normal text-muted-foreground/60"
@@ -877,14 +912,14 @@ object SessionsView:
         case Mark.One(st)  =>
           (
             look(st.state),
-            s"${Durations.short(st.durationMs)} ${clock(st.window.start.toDouble, tz)} · ${word(st.state)}",
+            s"$length ${clock(st.window.start.toDouble, tz)} · ${word(st.state)}",
             st.text.getOrElse("")
           )
         case Mark.Cluster(f, _) =>
           val states = members.map(m => word(m.state)).distinct
           (
             look(f.state) + " border-dotted",
-            s"$parts ${if tiny then "short" else "parts"} · ${Durations.short(pm.mark.durationMs)} ${clock(f.window.start.toDouble, tz)}" +
+            s"$parts ${if tiny then "short" else "parts"} · $length ${clock(f.window.start.toDouble, tz)}" +
               (if states.length > 1 then " · mixed" else s" · ${states.head}"),
             members.flatMap(_.text).headOption.getOrElse("")
           )
@@ -1041,6 +1076,8 @@ object SessionsView:
       // Every thread in column order, so any thread can be found by name without scrolling the diagram.
       val byColumn = layout.roots.flatMap(allBoxes).groupBy(_.column).toVector.sortBy(_._1)
       val runs     = sharedRuns(s.shared.getOrElse(Vector.empty))
+      val gone     = givenOf(s)
+      val kept     = screen.stretches.toVector.map(l => l.key -> keptMs(s, gone, l)).toMap
       val toDecide = runs.filter(_.toDecide).flatMap(_.threadIds).toSet
       val needs    = byColumn.map((column, boxes) => column -> needOf(th, boxes, toDecide)).toMap
       def columnId(boxes: Vector[PlacedBox]): String = boxes.minBy(_.yTop).box.info.id
@@ -1130,7 +1167,7 @@ object SessionsView:
           "width"  -> width
         ),
         layout.roots.flatMap(boxView(p, cols, headerHeight, _)).toVdomArray,
-        layout.roots.flatMap(allMarks).map((pm, c, t) => markView(s, th, tz, pm, cols, c, t, runs)).toVdomArray,
+        layout.roots.flatMap(allMarks).map((pm, c, t) => markView(s, th, tz, pm, cols, c, t, runs, kept)).toVdomArray,
         // Each shared stretch as a strip down the right edge of every thread in it that has a box here.
         runs.filter(r => r.toDecide || r.blocks.forall(_.decision.nonEmpty)).flatMap { run =>
           run.threadIds.flatMap(boxOf.get).map { box =>
@@ -1247,6 +1284,10 @@ object SessionsView:
             s"${clock(first.start, tz)}–${clock(last.end, tz)} · ${Durations.short(total.toLong)} recorded" +
               (if lines.length > 1 then s" · ${lines.length} stretches" else "")
           ),
+          whereItWent(s, lines, th.title).filter(_ => th.bills(first.threadId) && states.exists(_.draftable)).map { went =>
+            val gone = givenOf(s)
+            <.div(^.className := "tabular-nums", s"${Durations.short(lines.map(keptMs(s, gone, _)).sum)} of it is this thread's; you gave $went.")
+          }.whenDefined,
           <.div(^.className := "text-muted-foreground", stateLine),
           <.div(
             summary,
@@ -1413,6 +1454,7 @@ object SessionsView:
       )
       val chosen   = screen.stretches.toVector.filter(l => s.draft(l.key))
       val parts    = ticked(screen, s)
+      val gone     = givenOf(s)
       val idle     = s.busy || s.decisionSaves > 0 || parts.isEmpty
       <.div(
         // The shadow covers what scrolls by in the page's padding above it.
@@ -1421,7 +1463,7 @@ object SessionsView:
         <.span(
           ^.className := "tabular-nums",
           s"${chosen.length} of ${counted(tickable.length, "stretch")} ticked" +
-            (if chosen.isEmpty then "" else s", ${Durations.short(chosen.map(_.durationMs).sum.toLong)} recorded")
+            (if chosen.isEmpty then "" else s", ${Durations.short(chosen.map(keptMs(s, gone, _)).sum)} to bill")
         ),
         <.button(
           ^.`type`    := "button",
@@ -1487,7 +1529,14 @@ object SessionsView:
               s.hover.map(keys => detailCard(s, tz, screen, th, keys)),
               decisionPanel(p, s, tz, screen, th),
               s.preparing.map(parts =>
-                EntriesDialog.Component(EntriesDialog.Props(p.call, parts, tz, sent, $.modState(_.copy(preparing = None))))
+                EntriesDialog.Component(EntriesDialog.Props(
+                  p.call,
+                  parts,
+                  tz,
+                  keys => whereItWent(s, screen.stretches.toVector.filter(l => keys(l.key)), th.title),
+                  sent,
+                  $.modState(_.copy(preparing = None))
+                ))
               ),
               unmarkedLine(screen, th),
               sharedLine(s),

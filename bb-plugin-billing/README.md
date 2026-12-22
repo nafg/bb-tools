@@ -111,7 +111,8 @@ session is in the page's address, so a reload keeps it.
   (`StretchState` in `billing-core`): unbilled, in Zoho by hand (the agent ran
   the Zoho timer over it), left out (struck out by you), sent, settled, or
   given away (a shared-stretch decision gave it to another thread or to
-  nobody). Nothing leaves the screen when it is sent or left out: its mark
+  nobody). One that kept only part of its time says so ("5s of 4m"), and
+  every total counts only what was kept. Nothing leaves the screen when it is sent or left out: its mark
   changes.
 - **A draft is the ticked stretches.** Click a stretch to tick or untick it;
   "leave out" strikes a stretch out of every send until "put back". A line

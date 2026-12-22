@@ -145,6 +145,9 @@ trait LedgerStretchJs extends js.Object:
   val start: Double
   val end: Double
   val durationMs: Double
+
+  /** How much of it is its thread's own to bill: all but what shared-stretch decisions gave away. */
+  val keptMs: Double
   val summary: String
   val fromModel: Boolean
 

@@ -3,7 +3,7 @@ package billingcore
 /** A thread's recording by state, as the ledger shows it and as every list counts it. `unbilledMs` is everything no
   * submission covers, no strike-out leaves out and no decision gives to other threads; `inZohoByHandMs` is the part of
   * it a Zoho timer in the thread already logged, which only a ledger (with the thread's conversation in hand) can tell
-  * apart. `givenAwayMs` is the time shared-stretch decisions gave wholly to other threads or to nobody.
+  * apart. `givenAwayMs` is the time shared-stretch decisions gave to other threads or to nobody; none of the others count it.
   * `firstUnbilledAt` is where the earliest unbilled stretch begins.
   */
 final case class Totals(

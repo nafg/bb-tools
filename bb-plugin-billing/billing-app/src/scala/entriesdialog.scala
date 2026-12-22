@@ -21,6 +21,8 @@ object EntriesDialog:
     call: RpcCall,
     parts: Vector[Part],
     timeZone: String,
+    /** Where the time went that the stretches with these keys gave away, if they gave any. */
+    whereItWent: Set[String] => Option[String],
     sent: Vector[SubmissionRecord] => Callback,
     close: Callback)
 
@@ -125,26 +127,32 @@ object EntriesDialog:
       }
 
     private def entry(p: Props, s: State, part: Part, plan: PlanJs, i: Int, text: String): VdomNode =
-      val e = plan.entries(0)
+      val e        = plan.entries(0)
+      val nothing  = e.billedMinutes == 0
+      val recorded = Durations.short(e.exactMs.toLong)
       <.div(
         ^.key       := s"${part.root}-$i",
         ^.className := "space-y-1 rounded border border-border p-2",
         <.div(
           ^.className := "flex flex-wrap items-baseline gap-x-2",
           <.span(^.className := "font-medium", Words.dayLabel(e.day)),
-          <.span(^.className := "text-sm font-semibold tabular-nums", hoursMinutes(e.billedMinutes * 60_000)),
+          <.span(^.className := "text-sm font-semibold tabular-nums", if nothing then "Nothing new to bill" else hoursMinutes(e.billedMinutes * 60_000)),
           <.span(
             ^.className := "text-muted-foreground",
-            if e.billedMinutes == 0 then
-              s"${Durations.short(e.exactMs.toLong)} recorded: rounding up the day already bills it, so it gets no Zoho entry"
-            else s"${Durations.short(e.exactMs.toLong)} recorded"
+            p.whereItWent(plan.windows.toVector.map(_.key).toSet)
+              .fold(s"$recorded recorded")(went => s"$recorded left of this thread's time; you gave $went")
           ),
           <.span(
             ^.className := "text-muted-foreground",
             plan.windows.toVector.sortBy(_.start).map(w => clock(w.start, p.timeZone)).mkString("from ", ", ", "")
           )
         ),
-        <.textarea(
+        if nothing then
+          <.div(
+            "A day's time is rounded up to a whole minute once, and what is already billed for this day covers this. Nothing goes to Zoho for it, so the client will not see:",
+            <.div(^.className := "text-muted-foreground", text)
+          )
+        else <.textarea(
           ^.className := "w-full rounded-md border border-input bg-background px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
           ^.rows      := 3,
           ^.maxLength := ZohoEntries.NotesMaxLength,
@@ -220,6 +228,7 @@ object EntriesDialog:
               ^.onClick --> send,
               if s.sending then "Sending…"
               else if waiting then "Send to Zoho"
+              else if ready.nonEmpty && inZoho == 0 then "Mark as done"
               else s"Send ${if inZoho == 1 then "1 entry" else s"$inZoho entries"} to Zoho, ${hoursMinutes(minutes * 60_000)}"
             ),
             <.button(^.`type` := "button", ^.className := buttonClass, ^.disabled := s.sending, ^.onClick --> close, "Cancel (Esc)")

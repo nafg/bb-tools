@@ -147,28 +147,50 @@ object Decisions:
       k != key && k.day == key.day && k.threadIds == key.threadIds && key.start <= k.start && k.end <= key.end
     ).toVector
 
-/** A span of one thread's recording that a shared-stretch decision gave to `to` (nobody when empty). */
-final case class GivenSpan(span: Span, to: Set[String])
+/** A span of one thread's recording that a shared-stretch decision did not leave wholly to it: `shares` is what each
+  * thread got of it, in milliseconds, its own included; the rest went to nobody.
+  */
+final case class GivenSpan(span: Span, shares: Map[String, Long]):
+  def lengthMs: Long  = span.end - span.start
+  def keptMs: Long    = shares.getOrElse(span.threadId, 0L)
+  def to: Set[String] = shares.keySet - span.threadId
 
-/** The time each thread gave up in decided shared stretches: every thread of a decided stretch that gets none of it. */
+/** The time each thread gave up in decided shared stretches. */
 final case class GivenAway(spans: Vector[GivenSpan]):
-  private val coverage = Coverage.of(spans.map(_.span))
+  private val wholly   = Coverage.of(spans.filter(_.keptMs == 0).map(_.span))
+  private val byThread = spans.groupBy(_.span.threadId).view.mapValues(_.sortBy(_.span.start)).toMap
+
+  /** The given spans in `[start, end)` of `threadId`, each with how much of it lies there; time in two counts once. */
+  private def within(threadId: String, start: Long, end: Long): Vector[(GivenSpan, Long)] =
+    byThread.getOrElse(threadId, Vector.empty).foldLeft((Vector.empty[(GivenSpan, Long)], start)) { case ((found, from), g) =>
+      val counted = math.min(end, g.span.end) - math.max(from, g.span.start)
+      if counted <= 0 then (found, from) else (found :+ (g -> counted), math.max(from, g.span.end))
+    }._1
 
   /** True when the whole of `[start, end)` of `threadId` was given away. */
-  def coversAll(threadId: String, start: Long, end: Long): Boolean = coverage.coversAll(threadId, start, end)
+  def coversAll(threadId: String, start: Long, end: Long): Boolean = wholly.coversAll(threadId, start, end)
 
   /** Every thread that got some of `[start, end)` of `threadId`. */
   def recipients(threadId: String, start: Long, end: Long): Set[String] =
-    spans.iterator.filter(g => g.span.threadId == threadId && g.span.start < end && g.span.end > start)
-      .flatMap(_.to).toSet
+    within(threadId, start, end).flatMap(_._1.to).toSet
+
+  /** How much of `[start, end)` `threadId` did not keep. */
+  def givenMs(threadId: String, start: Long, end: Long): Long =
+    within(threadId, start, end).map((g, counted) => counted - g.keptMs * counted / g.lengthMs).sum
+
+  /** What each other thread got of `[start, end)` of `threadId`; less than [[givenMs]] when some went to nobody. */
+  def gotMs(threadId: String, start: Long, end: Long): Map[String, Long] =
+    within(threadId, start, end)
+      .flatMap((g, counted) => g.to.toVector.map(t => t -> g.shares(t) * counted / g.lengthMs))
+      .groupMapReduce(_._1)(_._2)(_ + _)
 
 object GivenAway:
   val none: GivenAway = GivenAway(Vector.empty)
 
   def of(decisions: Map[BlockKey, Allocation]): GivenAway =
     GivenAway(decisions.toVector.flatMap { (k, a) =>
-      val to = a.share(k.end - k.start).filter(_._2 > 0).keySet
-      (k.threadIds -- to).toVector.map(t => GivenSpan(Span(t, k.start, k.end), to))
+      val shares = a.share(k.end - k.start).filter(_._2 > 0)
+      k.threadIds.toVector.map(t => GivenSpan(Span(t, k.start, k.end), shares)).filter(g => g.keptMs < g.lengthMs)
     })
 
 final case class ZohoTarget(

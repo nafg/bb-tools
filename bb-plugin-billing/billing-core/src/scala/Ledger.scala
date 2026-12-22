@@ -60,9 +60,14 @@ object StretchState:
 /** A span of a thread's recording that one submission covers. */
 final case class CoveredBy(submissionId: String, billed: Boolean, span: Span)
 
-/** One stretch of the ledger: a piece of the recording and its state. */
-final case class LedgerStretch(window: Window, state: StretchState):
+/** One stretch of the ledger: a piece of the recording and its state. `givenMs` is how much of it shared-stretch
+  * decisions gave to other threads or to nobody.
+  */
+final case class LedgerStretch(window: Window, state: StretchState, givenMs: Long = 0):
   def key: String = window.key
+
+  /** The time of it that is its own thread's to bill. */
+  def keptMs: Long = window.durationMs - givenMs
 
 object Ledger:
   /** The ledger's stretches for the given stretches of recording: each is cut where a submission's coverage or a
@@ -93,14 +98,15 @@ object Ledger:
               traces.getOrElse(w.threadId, Nil).find(_.touches(s, e)) match
                 case Some(t) => StretchState.InZohoByHand(t)
                 case None    => StretchState.Unbilled
-        LedgerStretch(piece, state)
+        LedgerStretch(piece, state, givenAway.givenMs(w.threadId, s, e))
       }
     }.sortBy(l => (l.window.start, l.window.threadId))
 
-  /** The recording by state. In-Zoho-by-hand stretches are unbilled too, and counted apart. */
+  /** The recording by state, each stretch without what it gave away. In-Zoho-by-hand stretches are unbilled too, and counted apart. */
   def totals(stretches: Seq[LedgerStretch]): Totals =
-    stretches.foldLeft(Totals.zero) { (t, l) =>
-      val ms = l.window.durationMs
+    stretches.foldLeft(Totals.zero) { (before, l) =>
+      val t  = before.copy(givenAwayMs = before.givenAwayMs + l.givenMs)
+      val ms = l.keptMs
       def from = Some(t.firstUnbilledAt.fold(l.window.start)(math.min(_, l.window.start)))
       l.state match
         case StretchState.Unbilled        => t.copy(unbilledMs = t.unbilledMs + ms, firstUnbilledAt = from)

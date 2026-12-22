@@ -33,6 +33,14 @@ class SubmissionsTest extends munit.FunSuite:
     assertEquals(plan.totalsByDay, Map(Day -> minutes(15)))
     assertEquals(plan.undecided, Vector.empty)
 
+  test("what a stretch kept is what a draft of it bills, whatever part of a shared stretch it holds"):
+    val decisions = Map(BlockKey(Day, at(30), at(40), Set("a", "scratch")) -> Allocation.Portions(Map("a" -> 120_000L, "scratch" -> 300_000L)))
+    val gone      = GivenAway.of(decisions)
+    for w <- Seq(win("a", 0, 50), win("a", 35, 50), win("a", 32, 36), win("a", 40, 50)) do
+      val billed = Submissions.plan(Seq("a"), Vector(w), recording, decisions, billability).totalMs
+      assertEquals(w.durationMs - gone.givenMs("a", w.start, w.end), billed, clues(w))
+    assertEquals(gone.gotMs("a", at(35), at(50)), Map("scratch" -> 150_000L))
+
   test("decision keys do not depend on the draft"):
     val early = Submissions.plan(Seq("a"), Vector(win("a", 0, 50)), recording, Map.empty, billability)
     val late  = Submissions.plan(Seq("a"), Vector(win("a", 35, 50)), recording, Map.empty, billability)
@@ -131,8 +139,17 @@ class LedgerTest extends munit.FunSuite:
       Vector(StretchState.GivenAway(Set("b")), StretchState.Unbilled, StretchState.Unbilled)
     )
     assert(!pieces.head.state.draftable)
-    assertEquals(Ledger.totals(pieces).givenAwayMs, 10 * 60_000L)
-    assertEquals(Ledger.totals(pieces).unbilledMs, 20 * 60_000L)
+    // The split left a one minute of its ten.
+    assertEquals(pieces.map(_.keptMs / 60_000), Vector(0L, 1L, 10L))
+    assertEquals(Ledger.totals(pieces).givenAwayMs, 19 * 60_000L)
+    assertEquals(Ledger.totals(pieces).unbilledMs, 11 * 60_000L)
+
+  test("time in two decided stretches is given away once"):
+    val decisions = Map(
+      BlockKey(Day, at(0), at(10), Set("a", "b")) -> Allocation.WholeTo("b"),
+      BlockKey(Day, at(5), at(12), Set("a", "c")) -> Allocation.WholeTo("c")
+    )
+    assertEquals(GivenAway.of(decisions).givenMs("a", at(0), at(20)), 12 * 60_000L)
 
 class WindowsTest extends munit.FunSuite:
   private val Day                    = "2026-10-19"

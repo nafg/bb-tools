@@ -190,6 +190,7 @@ object Json:
       "start"      -> w.start.toDouble,
       "end"        -> w.end.toDouble,
       "durationMs" -> w.durationMs.toDouble,
+      "keptMs"     -> ln.stretch.keptMs.toDouble,
       "summary"    -> ln.summary,
       "fromModel"  -> ln.fromModel,
       "state"      -> WireJs.toJs(ln.stretch.state.encode),

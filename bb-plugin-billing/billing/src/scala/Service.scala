@@ -569,7 +569,7 @@ final class Service(
             traces0   <- timerTraces(everyone, cal, all, billing, windows.map(_.day).distinct.sorted, msgs0)
             unbilledMs = Ledger.of(windows, led0.covering, led0.struck, led0.givenAway, traces0)
                            .filter(l => l.state == StretchState.Unbilled && billable(l.window.threadId))
-                           .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.window.durationMs))
+                           .flatMap(l => Sessions.containing(sessions, l.window).map(_.start -> l.keptMs))
                            .groupMapReduce(_._1)(_._2)(_ + _)
             // The session to open: the one asked for, else the oldest with something left to bill, else the latest.
             chosen     = sessions.find(s => at.exists(a => s.start <= a && a <= s.end))
