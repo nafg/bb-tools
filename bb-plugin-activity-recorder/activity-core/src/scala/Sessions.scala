@@ -30,18 +30,19 @@ object Sessions:
     val items: Vector[(Long, Long, Int, Either[Window, AgentSpan])] =
       stretches.toVector.map(w => (w.start, w.end, 0, Left(w): Either[Window, AgentSpan])) ++
         agentSpans.toVector.map(s => (s.start, s.end, 1, Right(s): Either[Window, AgentSpan]))
-    items.sortBy((start, end, rank, _) => (start, rank, end)).foldLeft(Vector.empty[Session]) { (acc, item) =>
+    items.sortBy((start, end, rank, _) => (start, rank, end)).foldLeft((Vector.empty[Session], Option.empty[Session])) { case ((closed, last), item) =>
       val (start, end, _, content) = item
       val threadId                 = content.fold(_.threadId, _.threadId)
-      val open                     = acc.lastOption.filter(s => start - s.end < gapMs)
+      val open                     = last.filter(s => start - s.end < gapMs)
       // Only the user starts a session; a turn another thread started can only keep an open one going.
       val joins = content.fold(_ => true, span => span.startedBy.isUser || open.exists(s => span.startedBy.threadIds.exists(s.threadIds)))
-      if !joins then acc
+      if !joins then (closed, last)
       else
         open match
-          case Some(s) => acc.init :+ Session(s.start, math.max(s.end, end), s.threadIds + threadId)
-          case None    => acc :+ Session(start, end, Set(threadId))
-    }
+          case Some(s) => (closed, Some(Session(s.start, math.max(s.end, end), s.threadIds + threadId)))
+          case None    => (closed ++ last, Some(Session(start, end, Set(threadId))))
+    } match
+      case (closed, last) => closed ++ last
 
   /** The session a stretch falls in, by where it starts. */
   def containing(sessions: Seq[Session], w: Window): Option[Session] =

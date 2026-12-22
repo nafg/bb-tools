@@ -165,13 +165,14 @@ final class Service(
   private def noteActivity(threadId: String, end: Long): Unit =
     if activityEnd.get(threadId).forall(_ < end) then activityEnd.update(threadId, end.toDouble)
 
-  private def conversationOf(threadId: String): Future[Vector[Message]] =
+  /** The thread's conversation, holding at least everything said until `through`. */
+  private def conversationOf(threadId: String, through: Long = Long.MaxValue): Future[Vector[Message]] =
     archivedConversations.get(threadId) match
       case Some(f) => f
       case None    =>
         val now = js.Date.now()
         conversations.get(threadId).filter((at, _) =>
-          now - at < ConversationTtlMs && activityEnd.get(threadId).forall(end => at >= end + ActivitySettleMs)
+          (now - at < ConversationTtlMs || at >= through + ActivitySettleMs) && activityEnd.get(threadId).forall(end => at >= math.min(end, through.toDouble) + ActivitySettleMs)
         ) match
           case Some((_, f)) => f
           case None         =>
@@ -190,6 +191,12 @@ final class Service(
             f.failed.foreach(_ => conversations.remove(threadId))
             f
 
+  /** The thread's conversation as last read, when it was: what was said since comes with a read begun behind it. */
+  private def conversationSoFar(threadId: String): Future[Vector[Message]] =
+    val kept = conversations.get(threadId).map(_._2).filter(_.value.exists(_.isSuccess))
+    val now  = conversationOf(threadId)
+    kept.getOrElse(now)
+
   /** Drops what is kept for archived threads (their summaries and conversations), one of which may have just been
     * unarchived.
     */
@@ -206,18 +213,18 @@ final class Service(
     )
 
   def calendar(): Future[(IntlCalendar, ZoneSource)] =
-    zoho.timeZone().map((zone, source) => (IntlCalendar(zone), source))
+    zoho.timeZone().map((zone, source) => (IntlCalendar.of(zone), source))
 
   def recorderStatus(): Future[RecorderStatus] = recorder.status()
 
   def summariesAvailable(): Future[Boolean] = summaries.available()
 
   /** How long one listing of the open threads answers for all of them. */
-  private val OpenThreadsTtlMs = 5_000.0
+  private val OpenThreadsTtlMs = 60_000.0
   private val OpenThreadsPage  = 500
   private var openThreadsRead: Option[(Double, Future[Map[String, ThreadSummary]])] = None
 
-  /** Every thread that is not archived, hidden ones included, by id: one listing, kept a few seconds. A screen looks up
+  /** Every thread that is not archived, hidden ones included, by id: one listing, kept a minute. A screen looks up
     * hundreds of threads at once, and bb has no lookup of many threads by id. A failed listing is an empty map, so each
     * thread is then looked up alone.
     */
@@ -281,8 +288,10 @@ final class Service(
         case _                        => ThreadSummary(threadId, "", None, 0L, None, deleted = false)
       }
 
-  /** How long a read of the recording answers narrower reads: one screen reads it for several ledgers at once. */
-  private val RecordingReuseMs = 5_000.0
+  /** How long a read of the recording answers narrower reads: a screen reads it for several ledgers at once, and again
+    * after each change made on it. Only what was recorded since is missing.
+    */
+  private val RecordingReuseMs = 60_000.0
 
   /** A read of the recording: when it began, the range `[from, to)` asked for, and the intervals, clipped to it. */
   private final case class RecordingRead(at: Double, from: Long, to: Long, intervals: Future[Either[String, Vector[Interval]]])
@@ -298,11 +307,11 @@ final class Service(
 
   /** The recorded intervals from `from` to `to`, clipped to it as the recorder clips them, each thread's latest noted
     * for [[conversationOf]]. A read begun in the last [[RecordingReuseMs]] answers it when it reached as far back and
-    * as far on, or on to when it was made (nothing is recorded after then).
+    * as far on, or on to within a second of when it was made (nothing is recorded after then).
     */
   private def recording(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
     val now = js.Date.now()
-    recordingRead.filter(r => now - r.at < RecordingReuseMs && r.from <= from && (r.to >= to || r.to >= r.at)) match
+    recordingRead.filter(r => now - r.at < RecordingReuseMs && r.from <= from && r.to >= math.min(to, r.at - 1000)) match
       case Some(wider) =>
         wider.intervals.map(_.map(_.flatMap { i =>
           val start = math.max(i.start, from)
@@ -321,11 +330,15 @@ final class Service(
   private def deletedAmong(ids: Vector[String]): Future[Set[String]] =
     Future.traverse(ids.distinct)(t => threadSummary(t).map(sm => Option.when(sm.deleted)(t))).map(_.flatten.toSet)
 
+  /** `intervals` without those of deleted threads. */
+  private def ofLiveThreads(intervals: Vector[Interval]): Future[Vector[Interval]] =
+    deletedAmong(intervals.map(_.threadId)).map(deleted => intervals.filterNot(i => deleted(i.threadId)))
+
   /** The recorded intervals from `from` to `to`, without those of deleted threads. */
   private def intervalsOfLiveThreads(from: Long, to: Long): Future[Either[String, Vector[Interval]]] =
     recordedIntervals(from, to).flatMap {
       case Left(error) => Future.successful(Left(error))
-      case Right(all)  => deletedAmong(all.map(_.threadId)).map(deleted => Right(all.filterNot(i => deleted(i.threadId))))
+      case Right(all)  => ofLiveThreads(all).map(Right(_))
     }
 
   /** The agent turns the user set going from `from` to `to`, without those of deleted threads. They only decide how
@@ -421,8 +434,12 @@ final class Service(
     */
   private def givenAwayIn(split: Seq[DayInterval]): GivenAway = GivenAway.of(Decisions.applying(split, store.decisions()))
 
-  private def givenAwayBetween(from: Long, to: Long, cal: IntlCalendar): Future[GivenAway] =
-    recordedIntervals(from, to).map(_.fold(m => throw new RuntimeException(m), all => givenAwayIn(Intervals.splitByDay(all, cal))))
+  /** [[intervalsOfLiveThreads]], and the time decisions gave to other threads on those days. */
+  private def intervalsAndGivenAway(from: Long, to: Long, cal: IntlCalendar): Future[Either[String, (Vector[Interval], GivenAway)]] =
+    recordedIntervals(from, to).flatMap {
+      case Left(error) => Future.successful(Left(error))
+      case Right(all)  => ofLiveThreads(all).map(live => Right((live, givenAwayIn(Intervals.splitByDay(all, cal)))))
+    }
 
   /** The totals of a thread's own recording as the ledger would cut it, without the conversation (so no stretch is told
     * apart as in Zoho by hand).
@@ -491,7 +508,7 @@ final class Service(
             // The account counts the whole recording, from before the oldest listed thread began.
             val from = threadIds.flatMap(t => ctx.summaries.get(t).map(_.createdAt - 24 * 3600_000L)).filter(_ > 0)
               .minOption.fold(since)(math.min(_, since))
-            intervalsOfLiveThreads(cal.dayStart(from), now).zip(givenAwayBetween(cal.dayStart(from), now, cal)).map((read, gone) => read.map { all =>
+            intervalsAndGivenAway(cal.dayStart(from), now, cal).map(_.map { (all, gone) =>
               val split = Intervals.splitByDay(all, cal)
               val led   = ledgerOf()
               Overview(
@@ -557,9 +574,9 @@ final class Service(
     calendar().flatMap { (cal, _) =>
       // From before anything was recorded, so no stretch is cut short and each has the same key here as in its ledger.
       val from = 0L
-      intervalsOfLiveThreads(from, now).zip(agentSpansOfLiveThreads(from, now)).flatMap {
-        case (Left(error), _)       => Future.successful(Left(error))
-        case (Right(all), agentSpans) =>
+      intervalsAndGivenAway(from, now, cal).zip(agentSpansOfLiveThreads(from, now)).flatMap {
+        case (Left(error), _)                 => Future.successful(Left(error))
+        case (Right((all, gone)), agentSpans) =>
           val split    = Intervals.splitByDay(all, cal)
           val windows  = split.map(i => Window(i.threadId, i.day, i.start, i.end))
           val sessions = Sessions.of(windows, agentSpans)
@@ -567,12 +584,11 @@ final class Service(
           for
             everyone  <- resolveWithContext(allIds)
             led0       = ledgerOf()
-            gone      <- givenAwayBetween(from, now, cal)
             billable   = (t: String) => billsTo(everyone, t).isDefined
             billing    = allIds.filter(billable)
             // What is still to bill leaves out time in Zoho by hand, so it takes the timer traces of every thread that
             // bills (their conversations are read once and kept for a couple of minutes).
-            msgs0     <- Future.traverse(billing)(t => conversationOf(t).map(t -> _)).map(_.toMap)
+            msgs0     <- Future.traverse(billing)(t => conversationSoFar(t).map(t -> _)).map(_.toMap)
             traces0   <- timerTraces(everyone, cal, all, billing, windows.map(_.day).distinct.sorted, msgs0)
             unbilledMs = Ledger.of(windows, led0.covering, led0.struck, gone, traces0)
                            .filter(l => l.state == StretchState.Unbilled && billable(l.window.threadId))
@@ -646,14 +662,15 @@ final class Service(
     val inSplit = windows.filter(w => Sessions.containing(sessions, w).contains(s))
     val ids     = inSplit.map(_.threadId).distinct
     val days = inSplit.map(_.day).distinct.sorted
+    // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
+    val signals = recorder.signals(s.start, s.end).map(_.getOrElse(Vector.empty))
     for
       ctx    <- resolveWithContext(ids)
-      msgs   <- Future.traverse(ids)(t => conversationOf(t).map(t -> _)).map(_.toMap)
+      msgs   <- Future.traverse(ids)(t => conversationOf(t, s.end).map(t -> _)).map(_.toMap)
       // The billing threads' traces are known already, read over the whole history; only the others are worked out.
       others  = ids.filterNot(knownTraces.contains)
       traces <- timerTraces(ctx, cal, all, others, days, msgs).map(t => (knownTraces ++ t).withDefaultValue(Vector.empty))
-      // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
-      sigs   <- recorder.signals(s.start, s.end).map(_.getOrElse(Vector.empty))
+      sigs   <- signals
       led     = ledgerOf()
       // Long windows are cut at the user's message times exactly as the thread ledgers cut them, so a stretch here
       // has the key the same stretch has there.

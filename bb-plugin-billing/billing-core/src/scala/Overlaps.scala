@@ -28,12 +28,23 @@ object Overlaps:
 
   private def segments(intervals: Seq[DayInterval]): Vector[Segment] =
     val bounds = intervals.iterator.flatMap(i => Iterator(i.start, i.end)).toVector.distinct.sorted
-    bounds
-      .zip(bounds.drop(1))
-      .map { case (s, e) =>
-        Segment(s, e, intervals.iterator.filter(i => i.start < e && i.end > s).map(_.threadId).toSet)
+    val lasting = intervals.filter(i => i.start < i.end)
+    val begins  = lasting.groupMap(_.start)(_.threadId)
+    val ends    = lasting.groupMap(_.end)(_.threadId)
+    // How many of each thread's intervals are open; one thread's own may overlap.
+    val open    = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
+    var active  = Set.empty[String]
+    bounds.zip(bounds.drop(1)).map { case (s, e) =>
+      ends.getOrElse(s, Nil).foreach { t =>
+        open(t) -= 1
+        if open(t) == 0 then active -= t
       }
-      .filter(_.active.nonEmpty)
+      begins.getOrElse(s, Nil).foreach { t =>
+        open(t) += 1
+        active += t
+      }
+      Segment(s, e, active)
+    }.filter(_.active.nonEmpty)
 
   /** The overlap blocks of one day's intervals, in time order. */
   def blocks(day: String, intervals: Seq[DayInterval]): Vector[OverlapBlock] =

@@ -48,3 +48,15 @@ class OverlapsTest extends munit.FunSuite:
     val key = BlockKey(Day, at(10), at(20), Set("b", "a"))
     assertEquals(key.text, s"$Day|${at(10)}|${at(20)}|a,b")
     assertEquals(BlockKey.parse(key.text), Some(key))
+
+  test("blocks are the spans between any two boundaries where the same two or more threads were open"):
+    val random = scala.util.Random(3)
+    for _ <- 1 to 200 do
+      val intervals = Vector.fill(1 + random.nextInt(12)) {
+        val start = random.nextInt(30).toLong
+        DayInterval("2026-10-19", s"t${random.nextInt(4)}", start, start + 1 + random.nextInt(10))
+      }
+      val bounds    = intervals.flatMap(i => Vector(i.start, i.end)).distinct.sorted
+      val expected  = bounds.zip(bounds.drop(1))
+        .map((s, e) => (s, e, intervals.filter(i => i.start < e && i.end > s).map(_.threadId).toSet)).filter(_._3.size >= 2)
+      assertEquals(Overlaps.blocks("2026-10-19", intervals).map(b => (b.start, b.end, b.threadIds)), expected, clues(intervals))

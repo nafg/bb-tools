@@ -81,8 +81,9 @@ object Ledger:
     struck: Coverage,
     givenAway: GivenAway,
     traces: Map[String, Seq[ZohoTrace]]): Vector[LedgerStretch] =
+    val coveringOf = covering.groupBy(_.span.threadId)
     windows.toVector.flatMap { w =>
-      val spans = covering.filter(c => c.span.threadId == w.threadId && c.span.start < w.end && c.span.end > w.start)
+      val spans = coveringOf.getOrElse(w.threadId, Nil).filter(c => c.span.start < w.end && c.span.end > w.start)
       val struckEdges = struck.spans.getOrElse(w.threadId, Vector.empty).flatMap(s => Vector(s.start, s.end))
       val cuts        = (Vector(w.start, w.end) ++ spans.flatMap(c => Vector(c.span.start, c.span.end)) ++ struckEdges)
         .filter(t => t >= w.start && t <= w.end).distinct.sorted
