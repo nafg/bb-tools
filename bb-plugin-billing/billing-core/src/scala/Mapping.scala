@@ -28,6 +28,13 @@ enum ProjectRule:
   case NotClientWork
 
 object Mapping:
+  /** The thread whose ledger and submissions cover `threadId`: the topmost ancestor reached through threads that all
+    * bill to the same place as it.
+    */
+  def billingRoot(threadId: String, ancestorsParentFirst: Seq[String], billsTo: String => Option[ZohoTarget]): String =
+    val target = billsTo(threadId)
+    ancestorsParentFirst.takeWhile(a => target.nonEmpty && billsTo(a) == target).lastOption.getOrElse(threadId)
+
   /** The project rule a thread falls back to: that of the topmost thread in its chain whose bb project has one, so a
     * thread follows its parent rather than its own bb project. `ruleOf` answers for a thread id.
     */

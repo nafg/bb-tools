@@ -79,3 +79,10 @@ class MappingTest extends munit.FunSuite:
     assertEquals(ProjectMapping.default(Seq(ProjectZoho("p1", "t1"), ProjectZoho("p2", "t2")), lookup), None)
     assertEquals(ProjectMapping.default(Nil, lookup), None)
     assertEquals(ProjectMapping.default(Seq(ProjectZoho("p9", "t9")), lookup), None)
+
+  test("a thread goes out from its topmost ancestor that bills where it does, with none between that bills elsewhere"):
+    val billsTo = Map("root" -> acme, "elsewhere" -> globex, "parent" -> acme, "child" -> acme)
+    def root(ancestors: String*) = Mapping.billingRoot("child", ancestors, billsTo.get)
+    assertEquals(root("parent", "root"), "root")
+    assertEquals(root("parent", "elsewhere", "root"), "parent")
+    assertEquals(Mapping.billingRoot("nowhere", Seq("alsoNowhere"), billsTo.get), "nowhere")

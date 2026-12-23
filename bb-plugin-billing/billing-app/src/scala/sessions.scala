@@ -139,14 +139,10 @@ object SessionsView:
     def bills(id: String): Boolean         = billing(id) == Billing.Bills
     def title(id: String): String          = byId.get(id).fold(id)(_.title)
 
-    /** The topmost ancestor that bills to the same place: the thread whose ledger and submission cover this one. */
+    /** See [[Mapping.billingRoot]]. */
     def rootOf(id: String): String =
-      byId.get(id) match
-        case Some(t) =>
-          t.parentThreadId.flatMap(byId.get).filter(p => p.billsTo.isDefined && p.billsTo == t.billsTo) match
-            case Some(parent) => rootOf(parent.threadId)
-            case None         => id
-        case None    => id
+      val ancestors = List.unfold(id)(byId.get(_).flatMap(_.parentThreadId).map(parent => (parent, parent)))
+      Mapping.billingRoot(id, ancestors, byId.get(_).flatMap(_.billsTo))
 
   /** A stretch of the open session, in the state its ledger gave it. Of its time, `ownMs` is its thread's own,
     * `nobodyMs` is nobody's, `others` have theirs, and the rest is shared and undecided.
