@@ -37,7 +37,7 @@ final class Store(db: SqliteDb):
     */
   def divisions(): Vector[Division] =
     db.prepare("SELECT block_key, parts FROM decisions ORDER BY decided_at DESC, rowid DESC").all().iterator.map { row =>
-      BlockKey.parse(str(row.block_key)).flatMap(Division.decode(_, stored(row.parts)))
+      BlockKey.parse(str(row.block_key)).flatMap(Division.decode(_, scala.util.Try(js.JSON.parse(str(row.parts))).fold(_ => Wire.Null, WireJs.fromJs(_))))
         .getOrElse(throw IllegalStateException(s"the decision on \"${str(row.block_key)}\" cannot be read"))
     }.toVector
 
@@ -48,21 +48,6 @@ final class Store(db: SqliteDb):
       val _ = db.prepare("INSERT INTO decisions (block_key, day, parts, decided_at) VALUES (?, ?, ?, ?)")
         .run(d.key.text, d.key.day, js.JSON.stringify(WireJs.toJs(d.encode)), js.Date.now())
     })
-
-  /** The decisions still kept as how much each thread was to have (see [[PastDecisions]]). */
-  def pastDecisions(): Vector[Decision] =
-    db.prepare("SELECT block_key, parts FROM decisions WHERE parts LIKE '{%'").all().iterator.map { row =>
-      BlockKey.parse(str(row.block_key)).flatMap(key => PastDecisions.decode(key, stored(row.parts)))
-        .getOrElse(throw IllegalStateException(s"the decision on \"${str(row.block_key)}\" cannot be read"))
-    }.toVector
-
-  /** Puts these in place of the same decisions as they were kept, each still made when it was. */
-  def replacePastDecisions(divided: Vector[Division]): Unit =
-    atomically(divided.foreach { d =>
-      val _ = db.prepare("UPDATE decisions SET parts = ? WHERE block_key = ?").run(js.JSON.stringify(WireJs.toJs(d.encode)), d.key.text)
-    })
-
-  private def stored(json: js.Dynamic): Wire = scala.util.Try(js.JSON.parse(str(json))).fold(_ => Wire.Null, WireJs.fromJs(_))
 
   /** The stretches the user left out. A row that names none is an error: passed over, time the user left out would be
     * offered for billing again.
@@ -394,6 +379,6 @@ object Store:
     // in them that was decided for other threads; they were corrected once, from the decisions.
     "ALTER TABLE submissions ADD COLUMN spans_are_billed INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE submissions DROP COLUMN spans_are_billed",
-    // A decision names the moments each thread got, not how much each was to have; PastDecisions turns those from before.
+    // A decision names the moments each thread got, not how much each was to have. Those from before were turned into that once.
     "ALTER TABLE decisions RENAME COLUMN allocation TO parts"
   )

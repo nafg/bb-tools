@@ -445,7 +445,6 @@ final class Service(
     calendar().zip(recording(0L, now, fresh)).flatMap {
       case (_, Left(error))                     => Future.successful(Left(error))
       case ((cal, zoneSource), Right(recorded)) =>
-        dividePastDecisions(recorded)
         val everyones = Intervals.splitByDay(recorded, cal)
         val threads   = everyones.map(_.threadId).distinct
         val long      = everyones.filter(i => Windows.mayBeCut(Window(i.threadId, i.day, i.start, i.end))).map(_.threadId).toSet
@@ -486,13 +485,6 @@ final class Service(
             ))
           ))
     }
-
-  /** Fixes, once, which moments the decisions gave that were kept as how much each thread was to have. */
-  private def dividePastDecisions(recorded: Vector[Interval]): Unit =
-    val past = store.pastDecisions()
-    if past.nonEmpty then
-      val sent = store.submissionsOf(None).filter(_.sentTo.isDefined).flatMap(_.spans)
-      store.replacePastDecisions(past.map(PastDecisions.divided(_, recorded, sent)))
 
   /** A thread's Zoho timer runs, one it left running measured by the time Zoho logged for its entry: logged time, not
     * clock time, since it may have paused. That entry is dated the day the timer started.

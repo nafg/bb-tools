@@ -74,7 +74,7 @@ object Ownership:
   /** `sent`, in order, each moment once: where two threads were sent for the same time in the past, the first keeps it
     * here; both stay sent.
     */
-  private[billingcore] def keptByFirst(sent: Vector[Span]): Vector[Span] =
+  private def keptByFirst(sent: Vector[Span]): Vector[Span] =
     sent.foldLeft(Vector.empty[Span]) { (acc, s) =>
       val start = math.max(s.start, acc.lastOption.fold(s.start)(_.end))
       if s.end > start then acc :+ s.copy(start = start) else acc
