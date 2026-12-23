@@ -46,7 +46,8 @@ class BillingRpcTest extends FunSuite:
     BillingRpc.ProjectMappings,
     BillingRpc.SetProjectMapping("proj_1", Vector(ProjectZoho("p1", "t1"), ProjectZoho("p2", "t2"))),
     BillingRpc.SetProjectNotClientWork("proj_1", notClientWork = true),
-    BillingRpc.Report("c1", CivilDate(2026, 10, 1), CivilDate(2026, 10, 31)),
+    BillingRpc.History(Some("c1"), Some(CivilDate(2026, 10, 1)), Some(CivilDate(2026, 10, 31))),
+    BillingRpc.History(None, None, None),
     BillingRpc.Outstanding
   )
 
@@ -84,6 +85,9 @@ class BillingRpcTest extends FunSuite:
     assert(BillingRpc.decode("setExcluded", Wire.obj("windowKeys" -> Wire.strings(Vector("thr_1|1000")))).isLeft)
     assertEquals(Span.parse(Span("thr_1", 1000L, 2000L).key), Some(Span("thr_1", 1000L, 2000L)))
     assertEquals(Span("thr_1", 1000L, 2000L).key, activitycore.Window("thr_1", "2026-10-26", 1000L, 2000L).key)
+
+  test("a date that cannot be read is refused, never taken for no limit"):
+    assert(BillingRpc.decode("history", Wire.obj("clientId" -> Wire.Str("c1"), "from" -> Wire.Str("last week"))).isLeft)
 
   test("an unknown method is refused"):
     assertEquals(BillingRpc.decode("plan", Wire.obj()), Left("unknown method plan"))

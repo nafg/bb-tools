@@ -21,9 +21,10 @@ object AgentTools:
       js.Dynamic.literal(
         "name"         -> "billing_clients",
         "description"  ->
-          ("What is worked and not paid for, per client and Zoho Books project, stage by stage: shared time still to decide, " +
-            "time ready to send, time in Zoho on no invoice, and unpaid invoices with their due dates. Also the time of threads nobody has " +
-            "said are client work or not. Reads bb's recording and Zoho Books now; changes nothing."),
+          ("What is worked and not paid for, per client, in hours and dollars. What is the user's to do (shared time to decide, time to " +
+            "send, time in Zoho to invoice) is apart from what is on its way (time Zoho invoices by itself and when, unpaid invoices with " +
+            "their due dates). Also the time of threads nobody has said are client work or not. Reads bb's recording and Zoho Books now; " +
+            "changes nothing."),
         "presentation" -> js.Dynamic.literal(
           "label" -> js.Dynamic.literal(
             "pending"   -> "Reading what clients have not paid for",

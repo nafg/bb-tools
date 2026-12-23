@@ -104,6 +104,9 @@ trait PlanJs extends js.Object:
   val target: Target | Null
   val timeZone: String
   val windows: js.Array[LedgerStretchJs]
+
+  /** Of the other threads that have some of the windows' time, by id. */
+  val titles: js.Dictionary[String]
   val entries: js.Array[EntryJs]
   val totalMs: Double
   val handEntered: js.Array[HandEnteredJs]
@@ -155,12 +158,6 @@ trait LedgerStretchJs extends js.Object:
 
 def stateOf(l: LedgerStretchJs): StretchState = required(l.state, StretchState.decode)
 
-trait SubmissionsResult extends js.Object:
-  val timeZone: String
-
-  /** `billingcore.SubmissionRecord`s in their wire form. */
-  val submissions: js.Array[js.Any]
-
 trait CatalogTask extends js.Object:
   val taskId: String
   val taskName: String
@@ -191,23 +188,6 @@ trait MappingResult extends js.Object:
 
   /** The Zoho projects and tasks the thread's bb project bills to: the only ones it may choose. */
   val choices: js.Array[Target]
-
-trait ReportLine extends js.Object:
-  val threadId: String
-  val title: String
-  val minutes: Double
-  val days: js.Array[String]
-  val project: String
-  val task: String
-
-trait ReportResult extends js.Object:
-  val customerId: String
-  val customerName: String
-  val from: String
-  val to: String
-  val totalMinutes: Double
-  val markdown: String
-  val lines: js.Array[ReportLine]
 
 /** A message on the "billing" realtime channel; `seq` grows with each one. */
 trait RealtimeEventJs extends js.Object:
@@ -286,6 +266,13 @@ def localDay(ms: Double, timeZone: String): String = localDayWords(ms, timeZone)
 
 /** `Oct 18, 2:05 PM` of an instant in the given zone. */
 def stamp(ms: Double, timeZone: String): String = stampWords(ms, timeZone)
+
+/** `n` of a noun given in the singular: `1 thread`, `3 stretches`. */
+def counted(n: Int, noun: String): String =
+  if n == 1 then s"$n $noun"
+  else if noun.endsWith("ch") then s"$n ${noun}es"
+  else if noun.endsWith("ry") then s"$n ${noun.init}ies"
+  else s"$n ${noun}s"
 
 def hoursMinutes(ms: Double): String = billingcore.Durations.hoursMinutes(ms.toLong)
 

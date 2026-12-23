@@ -17,7 +17,7 @@ object Reply:
   sealed trait Catalog
   sealed trait Mapping
   sealed trait ProjectMappings
-  sealed trait Report
+  sealed trait History
   sealed trait Outstanding
   sealed trait Audit
   sealed trait SessionScreen
@@ -85,9 +85,13 @@ enum BillingRpc[Reply]:
   case ProjectMappings                                                 extends BillingRpc[Reply.ProjectMappings]
   case SetProjectMapping(projectId: String, zoho: Vector[ProjectZoho]) extends BillingRpc[Reply.Ok]
   case SetProjectNotClientWork(projectId: String, notClientWork: Boolean) extends BillingRpc[Reply.Ok]
-  case Report(customerId: String, from: CivilDate, to: CivilDate)      extends BillingRpc[Reply.Report]
 
-  /** What is worked and not paid for, per client and Zoho project, from recorded time to unpaid invoice. */
+  /** What was sent to Zoho or settled before with work on the days from `from` to `to` (none: no limit), for the client
+    * with this id. No client: what was settled in threads that bill to nobody.
+    */
+  case History(clientId: Option[String], from: Option[CivilDate], to: Option[CivilDate]) extends BillingRpc[Reply.History]
+
+  /** What is worked and not paid for, per client, from recorded time to unpaid invoice. */
   case Outstanding extends BillingRpc[Reply.Outstanding]
 
   /** Whether it changes which time is billed, to whom, or what has been sent. Summarize and SetNotes change only the
@@ -100,7 +104,7 @@ enum BillingRpc[Reply]:
           SetProjectMapping(_, _) | SetProjectNotClientWork(_, _) => true
       case Overview(_) | SessionScreen(_) | Draft(_, _, _) | Summarize(_, _, _) |
           SetNotes(_, _, _) | PrepareEntries(_, _, _) | Audit(_) | Submissions | Catalog(_) | Mapping(_) |
-          ProjectMappings | Report(_, _, _) | Outstanding => false
+          ProjectMappings | History(_, _, _) | Outstanding => false
 
   /** The method name on the wire. */
   def method: String =
@@ -149,8 +153,12 @@ enum BillingRpc[Reply]:
           "projectId" -> Str(projectId),
           "zoho"      -> Wire.Arr(zoho.map(z => Wire.obj("projectId" -> Str(z.projectId), "taskId" -> Str(z.taskId))))
         )
-      case Report(customerId, from, to)                  =>
-        Wire.obj("customerId" -> Str(customerId), "from" -> Str(from.iso), "to" -> Str(to.iso))
+      case History(clientId, from, to)                   =>
+        Wire.obj(
+          "clientId" -> Wire.opt(clientId.map(Str(_))),
+          "from"     -> Wire.opt(from.map(d => Str(d.iso))),
+          "to"       -> Wire.opt(to.map(d => Str(d.iso)))
+        )
 
 /** What the plugin tells the page on the "billing" realtime channel. */
 enum BillingEvent:
@@ -207,7 +215,7 @@ object BillingRpc:
     "outstanding",
     "setProjectMapping",
     "setProjectNotClientWork",
-    "report"
+    "history"
   )
 
   /** The request a method name and its input mean, or what is wrong with the input. */
@@ -285,7 +293,8 @@ object BillingRpc:
         required("projectId").map(projectId =>
           SetProjectNotClientWork(projectId, input.field("notClientWork").flatMap(_.asBool).getOrElse(false))
         )
-      case "report"            =>
-        for customerId <- required("customerId"); from <- date("from"); to <- date("to")
-        yield Report(customerId, from, to)
+      case "history"           =>
+        def dateIfAny(name: String) = input.field(name).fold(Right(None))(_ => date(name).map(Some(_)))
+        for from <- dateIfAny("from"); to <- dateIfAny("to")
+        yield History(input.field("clientId").flatMap(_.asStr), from, to)
       case other               => Left(s"unknown method $other")

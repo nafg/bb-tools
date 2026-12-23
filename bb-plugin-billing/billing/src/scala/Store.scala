@@ -236,25 +236,6 @@ final class Store(db: SqliteDb):
       str(submission.customer_name)
     )
 
-  /** Entries sent for a customer in a day range, each with the thread its submission was made from and where it went. */
-  def entriesBetween(
-    customerId: String,
-    fromDay: String,
-    toDay: String): Vector[(String, ZohoTarget, SubmissionEntry)] =
-    db.prepare(
-      """SELECT s.*, e.day AS e_day, e.time_entry_id AS e_id, e.minutes AS e_minutes, e.notes AS e_notes
-        |FROM submission_entries e JOIN submissions s ON s.id = e.submission_id
-        |WHERE s.customer_id = ? AND e.day >= ? AND e.day <= ? ORDER BY e.day""".stripMargin
-    ).all(customerId, fromDay, toDay).toVector.map { row =>
-      val entry = SubmissionEntry(
-        str(row.e_day),
-        Some(str(row.e_id)).filter(_.nonEmpty),
-        str(row.e_minutes).toDoubleOption.fold(0L)(_.toLong),
-        str(row.e_notes)
-      )
-      (str(row.root_thread_id), targetOf(row), entry)
-    }
-
   private def submissionRow(row: js.Dynamic): Submission =
     val id    = str(row.id)
     val spans =

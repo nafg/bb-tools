@@ -16,13 +16,20 @@ final class SqliteDatabase(@annotation.unused path: String) extends js.Object:
   def exec(sql: String): Unit          = js.native
   def prepare(sql: String): SqliteStmt = js.native
 
-/** The plugin's whole server, on a database of its own, in a bb where `recorded` is the time recorded and each of its
-  * threads bills to `target`. Requests go in as the page's do.
+/** The plugin's whole server, on a database of its own, in a bb where `recorded` is the time recorded. Its threads bill to
+  * `target`, except the `unchosen`, which nobody has said anything of; `parents` says which are under which. Requests go
+  * in as the page's do.
   */
-final class TestServer(recorded: Vector[Span], target: ZohoTarget, db: SqliteDatabase = SqliteDatabase(":memory:")):
+final class TestServer(
+  recorded: Vector[Span],
+  target: ZohoTarget,
+  db: SqliteDatabase = SqliteDatabase(":memory:"),
+  unchosen: Set[String] = Set.empty,
+  parents: Map[String, String] = Map.empty):
   private val kv       = js.Map.empty[String, js.Any]
   private val metadata =
-    recorded.map(_.threadId).distinct.map(_ -> js.Dynamic.literal("zoho" -> Json.targetJs(target))).toMap
+    (recorded.map(_.threadId) ++ parents.values).distinct
+      .map(t => t -> (if unchosen(t) then js.Dynamic.literal() else js.Dynamic.literal("zoho" -> Json.targetJs(target)))).toMap
   private var handlers = js.Dictionary.empty[js.Function1[js.Any, js.Promise[js.Dynamic]]]
 
   private def thread(id: String) =
@@ -92,7 +99,7 @@ final class TestServer(recorded: Vector[Span], target: ZohoTarget, db: SqliteDat
           ofThreads(args)(t => js.Dynamic.literal("threadId" -> t, "metadata" -> metadata(t)))
         ),
         "experimental_listAncestors"      -> js.Any.fromFunction1((args: js.Dynamic) =>
-          ofThreads(args)(t => js.Dynamic.literal("threadId" -> t, "ancestorIds" -> js.Array()))
+          ofThreads(args)(t => js.Dynamic.literal("threadId" -> t, "ancestorIds" -> List.unfold(t)(parents.get(_).map(p => (p, p))).toJSArray))
         )
       )
     )

@@ -503,27 +503,73 @@ final class Service(
   /** Everything worked and not paid for, from recorded time to unpaid invoice. Zoho is read afresh. */
   def outstanding(): Future[Either[String, Outstanding]] =
     val open = zoho.clientOrFail().flatMap(_.open()).map(Right(_)).recover { case e => Left(errorMessage(e)) }
-    reading().zip(open).map { (read, inZoho) =>
-      read.map { r =>
-        val unbilled       = r.books.stretches.filter(_.state == StretchState.Unbilled).groupBy(_.window.threadId)
-        def of(threads: Vector[String]) = threads.flatMap(unbilled)
-        val (client, rest) = unbilled.keys.toVector.partition(r.billsTo(_).isDefined)
-        val unchosen       = rest.filter(t => r.context.resolution.resolved.getOrElse(t, Resolved.Unchosen) == Resolved.Unchosen)
-        Outstanding(
-          today = r.calendar.dayOf(r.at),
-          noClient = unchosen.groupBy(r.account(_).projectName).toVector.map { (name, threads) =>
+    val past = byClient(store.submissionsOf(None))
+    for read <- reading(); inZoho <- open; submitted <- past yield read.map { r =>
+      val unbilled       = r.books.stretches.filter(_.state == StretchState.Unbilled).groupBy(_.window.threadId)
+      val ancestry       = r.context.resolution.ancestry.withDefaultValue(Vector.empty)
+      val (client, rest) = unbilled.toVector.partition((t, _) => r.billsTo(t).isDefined)
+      def isUnchosen(t: String) =
+        r.context.resolution.resolved.getOrElse(t, Resolved.Unchosen) == Resolved.Unchosen && !r.context.summaries.get(t).exists(_.deleted)
+      Outstanding(
+        today = r.calendar.dayOf(r.at),
+        timeZone = r.calendar.timeZone,
+        unchosen = rest.filter((t, _) => isUnchosen(t))
+          .groupMap((t, _) => ancestry(t).filter(isUnchosen).lastOption.getOrElse(t))(identity).toVector
+          .map { (top, threads) =>
+            val stretches = threads.flatMap(_._2)
             // A stretch shared with a client thread waits for that client's decision, and is counted there.
-            val open = r.books.sharedWith(of(threads)).filter(b => b.undecidedMs > 0 && b.billable.isEmpty)
-            name -> Unsent.of(r.books.plan(of(threads)).copy(undecided = open))
-          }.filterNot(_._2.isEmpty).sortBy(_._1),
-          unsent = client.flatMap(t => r.billsTo(t).map(z => ZohoPlace(z.customerId, z.customerName, z.projectName) -> t))
-            .groupMap(_._1)(_._2).toVector
-            // What a send of all of these threads' unbilled time would bill, and what it would wait for.
-            .map((place, threads) => place -> Unsent.of(r.books.plan(of(threads)))).filterNot(_._2.isEmpty),
-          zoho = inZoho
-        )
-      }
+            val shared    = r.books.sharedWith(stretches).filter(b => b.undecidedMs > 0 && b.billable.isEmpty)
+            val since     = stretches.map(_.window.start).min
+            UnchosenThread(
+              r.account(top),
+              under = threads.count(_._1 != top),
+              ownMs = stretches.map(_.ownMs).sum,
+              shared = shared.map(b => b.key -> b.undecidedMs).toMap,
+              since = Moment(since, r.calendar.dayOf(since))
+            )
+          }.filter(_.ms > 0).sortBy(-_.ms),
+        unsent = client.groupMap { (t, _) =>
+          val to = r.billsTo(t).get
+          ZohoPlace(Client(to.customerId, to.customerName), to.projectName, inZoho.toOption.map(_.terms(to.projectId, to.taskId)))
+        }(_._2).toVector.map((place, stretches) =>
+          place -> Unsent.of(
+            r.books,
+            stretches.flatten.sortBy(l => (l.window.start, l.window.threadId)),
+            t =>
+              val root = Mapping.billingRoot(t, ancestry(t), r.billsTo)
+              (root, r.titles.getOrElse(root, root))
+          )
+        ).filterNot(_._2.isEmpty),
+        zoho = inZoho.map(_.open),
+        past = submitted.map(_._2).toSet
+      )
     }
+
+  /** Each submission with the client it is for: the one it was sent to, or the one that the thread of a settled one bills
+    * to now. None when that thread bills to nobody.
+    */
+  private def byClient(subs: Vector[Submission]): Future[Vector[(Submission, Option[Client])]] =
+    resolveWithContext(subs.filter(_.sentTo.isEmpty).map(_.rootThreadId).distinct).map { ctx =>
+      subs.map(s =>
+        s -> s.sentTo.orElse(ctx.resolution.resolved.get(s.rootThreadId).flatMap(_.target)).map(t => Client(t.customerId, t.customerName))
+      )
+    }
+
+  /** What was sent or settled with work on the days from `from` to `to`, for a client, or in threads that bill to nobody. */
+  def history(clientId: Option[String], from: Option[CivilDate], to: Option[CivilDate]): Future[History] =
+    for
+      submitted <- byClient(store.submissionsOf(None))
+      its        = submitted.filter(_._2.map(_.id) == clientId)
+      all       <- records(its.map(_._1))
+      (cal, _)  <- calendar()
+    yield History.of(
+      its.flatMap(_._2).headOption.map(_.name).orElse(clientId).getOrElse("Not for a client"),
+      all,
+      from,
+      to,
+      cal,
+      cal.timeZone
+    )
 
   /** Submissions as the page, the CLI and the agent see them: with the threads' titles. */
   private def records(subs: Vector[Submission]): Future[Vector[SubmissionRecord]] =
@@ -1166,53 +1212,3 @@ final class Service(
         }
 
   def submissions(threadId: Option[String]): Future[Vector[SubmissionRecord]] = records(store.submissionsOf(threadId))
-
-  final case class ReportLine(
-    threadId: String,
-    title: String,
-    minutes: Long,
-    days: Vector[String],
-    project: String,
-    task: String)
-  final case class Report(
-    customerId: String,
-    customerName: String,
-    from: String,
-    to: String,
-    lines: Vector[ReportLine]):
-    def totalMinutes: Long = lines.map(_.minutes).sum
-    def markdown: String   =
-      val header = s"# $customerName: $from to $to\n\nTotal: ${Durations.hoursMinutes(totalMinutes * 60_000)}\n"
-      val rows   = lines.map(l =>
-        s"- ${l.title} (${l.project} / ${l.task}): ${Durations.hoursMinutes(l.minutes * 60_000)} on ${l.days.mkString(", ")}"
-      )
-      (header +: rows).mkString("\n")
-
-  /** What was sent for a customer in a day range, one line per thread under each project and task. */
-  def report(customerId: String, from: String, to: String): Future[Report] =
-    val rows   = store.entriesBetween(customerId, from, to)
-    val groups = rows.groupBy((threadId, target, _) => (threadId, target.projectId, target.taskId)).toVector
-    Future
-      .traverse(groups) { case ((threadId, _, _), sent) =>
-        val entries = sent.map(_._3)
-        val target  = sent.head._2
-        threadTitle(threadId).map { title =>
-          ReportLine(
-            threadId,
-            title,
-            entries.map(_.minutes).sum,
-            entries.map(_.day).distinct.sorted,
-            target.projectName,
-            target.taskName
-          )
-        }
-      }
-      .map(lines =>
-        Report(
-          customerId,
-          rows.headOption.map(_._2.customerName).getOrElse(customerId),
-          from,
-          to,
-          lines.sortBy(l => (l.days.headOption, l.title))
-        )
-      )

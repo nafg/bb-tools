@@ -195,6 +195,55 @@ object Words:
     val whole = (cents / 100).toString.reverse.grouped(3).mkString(",").reverse
     f"$$$whole.${cents % 100}%02d"
 
+  /** `$1,164`: to the whole dollar, and `under $1` for what would round to nothing. */
+  def wholeDollars(cents: Long): String =
+    if cents > 0 && cents < 50 then "under $1" else dollars(math.round(cents / 100.0) * 100).dropRight(3)
+
+  /** What time comes to, with `amount` writing the cents: `$3,515`, or `$300, and 1h 10m with no rate` when part of it
+    * has none. None when none of it has one.
+    */
+  def money(w: Worth, amount: Long => String): Option[String] =
+    w.cents.map(c => amount(c) + (if w.unpricedMs == 0 then "" else s", and ${Durations.short(w.unpricedMs)} with no rate"))
+
+  /** `23h 26m · $3,515`, or the time alone when it has no rate. */
+  def worth(w: Worth, amount: Long => String): String = (Durations.short(w.ms) +: money(w, amount).toVector).mkString(" · ")
+
+  private def weekday(day: CivilDate): String =
+    Vector("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")(day.dayOfWeek)
+
+  /** When Zoho invoices time by itself: `Zoho invoices it Thursday, Dec 24`. */
+  def invoicedOn(day: String, today: String): String =
+    CivilDate.parseOption(day).fold(s"Zoho invoices it $day")(d =>
+      if day == today then "Zoho invoices it today"
+      else if day < today then s"Zoho was to invoice it ${shortDay(day, today)}"
+      else s"Zoho invoices it ${weekday(d)}, ${shortDay(day, today)}"
+    )
+
+  /** By when to send time so that it is on the invoice Zoho makes by itself, early in the morning of `day`. None when that
+    * day has begun.
+    */
+  def sendBy(day: String, today: String): Option[String] =
+    for d <- CivilDate.parseOption(day); t <- CivilDate.parseOption(today); if d.epochDay > t.epochDay yield
+      d.epochDay - t.epochDay match
+        case 1           => "Send tonight for tomorrow's invoice"
+        case n if n <= 7 => s"Send by ${weekday(d.plusDays(-1))} night for ${weekday(d)}'s invoice"
+        case _           => s"Send by ${shortDay(d.plusDays(-1).iso, today)} for the invoice of ${shortDay(day, today)}"
+
+  /** `Nov 26, part paid, overdue since Nov 26`: what there is to say of an unpaid invoice beside its number and balance. */
+  def invoice(i: OpenInvoice, today: String): String =
+    val due =
+      if i.draft then Some("draft, never sent")
+      else if i.overdue(today) then Some(s"overdue since ${shortDay(i.dueDay, today)}")
+      else Option.when(i.dueDay.nonEmpty)(s"due ${shortDay(i.dueDay, today)}")
+    (Vector(shortDay(i.day, today)) ++ Option.when(i.partPaid)("part paid") ++ due).mkString(", ")
+
+  /** `5 invoices, oldest 26 days`. */
+  def unpaid(invoices: Vector[OpenInvoice], today: String): String =
+    val oldest = invoices.map(_.day).minOption.flatMap(CivilDate.parseOption).zip(CivilDate.parseOption(today))
+      .map((d, t) => t.epochDay - d.epochDay)
+    val count  = if invoices.size == 1 then "1 invoice" else s"${invoices.size} invoices"
+    count + oldest.fold("")(n => s", ${if invoices.size == 1 then "" else "oldest "}$n ${if n == 1 then "day" else "days"}${if invoices.size == 1 then " old" else ""}")
+
   /** Why an entry bills `minutes` fewer than its own time rounded up. */
   def lessMinutes(minutes: Long): String =
     s"$minutes ${if minutes == 1 then "minute" else "minutes"} less: rounding up earlier sends that day already billed ${if minutes == 1 then "it" else "them"}"

@@ -113,38 +113,55 @@ object Text:
       p.handEnteredError.fold("")(e => s"\nCould not read Zoho's existing entries: $e")
     ).filter(_.nonEmpty).mkString("\n")
 
-  /** Everything worked and not paid for, stage by stage, per client and Zoho project. */
+  /** Everything worked and not paid for: per client, what is the user's to do and what is on its way. */
   def outstanding(o: Outstanding): String =
-    def oldest(m: Option[Moment])             = m.fold("")(s => s" (oldest ${s.day})")
-    def inBb(u: Unsent)                       =
-      Vector(
-        Option.when(u.toDecideMs > 0)(s"${Durations.short(u.toDecideMs)} shared with other threads, to decide${oldest(u.toDecideSince)}"),
-        Option.when(u.readyMs > 0)(s"${Durations.short(u.readyMs)} ready to send to Zoho${oldest(u.readySince)}")
-      ).flatten.mkString("; ")
-    def inZoho(z: ZohoOpen): Vector[String]   =
-      Option.when(z.entries.nonEmpty)(
-        s"in Zoho, not invoiced: ${hm(z.minutes * 60_000)} in ${z.entries.size} entries (oldest ${z.entries.map(_.day).min})"
-      ).toVector ++ Option.when(z.awaited.nonEmpty)(
-        s"invoiced, not paid: ${Words.dollars(z.awaitedCents)}: " + z.awaited.sortBy(_.day).map(i =>
-          s"${i.number} of ${i.day}, ${Words.dollars(i.balanceCents)}, ${if i.overdue(o.today) then "overdue since" else "due"} ${i.dueDay}"
-        ).mkString("; ")
-      ) ++ z.drafts.map(i => s"draft invoice, not sent: ${i.number} of ${i.day}, ${Words.dollars(i.balanceCents)}")
-    def section(title: String, lines: Seq[String]) = (s"## $title" +: lines.map("- " + _)).mkString("\n")
-    val unread   = o.zoho.left.toOption.map(e => s"Zoho could not be read, so what is in Zoho or invoiced is not shown: $e")
-    val noClient = Option.when(o.noClient.nonEmpty)(section(
-      "Not chosen whether client work",
-      o.noClient.map((name, u) => s"$name: ${Durations.short(u.readyMs + u.toDecideMs)}${oldest(u.since)}")
+    def money(w: Worth)                                = Words.worth(w, Words.wholeDollars)
+    def places(ps: Iterable[ZohoPlace])                = ps.map(_.project).toVector.distinct.sorted.mkString(", ")
+    def range(days: Iterable[String])                  = if days.min == days.max then days.min else s"${days.min} to ${days.max}"
+    def entries(es: Outstanding.Entries)               =
+      s"${money(es.worth)}, ${places(es.all.map(_.place))}, worked ${range(es.all.map(_.day))}"
+    def invoices(is: Vector[OpenInvoice])              =
+      is.map(i => s"  - ${i.number}, ${Words.dollars(i.balanceCents)}: ${Words.invoice(i, o.today)}")
+    def section(title: String, lines: Seq[String])     = (s"## $title" +: lines).mkString("\n")
+    val unread   = o.zoho.left.toOption.map(e => s"Zoho could not be read, so what is in Zoho or invoiced is not shown, and hours have no dollars: $e")
+    val totals   =
+      s"To send: ${money(o.toSend)}. In Zoho for you to invoice: ${money(o.toInvoice)}. Invoiced, waiting to be paid: ${Words.dollars(o.unpaidCents)}."
+    val unchosen = Option.when(o.unchosen.nonEmpty)(section(
+      s"No client chosen: ${Durations.short(o.unchosenMs)}",
+      o.unchosen.map { t =>
+        val under = if t.under == 0 then "" else s", with ${t.under} under it"
+        s"- ${t.account.title} [${t.account.threadId}] (${t.account.projectName})$under: ${Durations.short(t.ms)}, since ${t.since.day}"
+      }
     ))
-    val clients  = o.clients.map(c =>
-      section(
-        c.name,
-        c.projects.map(p =>
-          s"${if p.name.isEmpty then "no project" else p.name}: " +
-            (Option.when(!p.unsent.isEmpty)(s"in bb: ${inBb(p.unsent)}").toVector ++ p.zoho.fold(_ => Vector.empty, inZoho)).mkString("\n  ")
+    val clients  = o.clients.map { c =>
+      val yours = Vector(
+        Option.when(c.toDecide.nonEmpty)(s"- decide who gets ${Durations.short(c.toDecide.values.sum)} shared with other threads"),
+        Option.when(c.waitingMs > 0)(s"- ${Durations.short(c.waitingMs)} can be sent once the time shared around it is decided"),
+        Option.when(c.ready.ms > 0) {
+          val ready = c.unsent.filter(_._2.ready.nonEmpty)
+          s"- send ${money(c.ready)}, ${places(ready.map(_._1))}, worked ${range(ready.flatMap(_._2.ready.map(_.day)))}" +
+            c.readyInvoicedOn.flatMap(Words.sendBy(_, o.today)).fold("")(by => s". $by")
+        },
+        Option.when(c.toInvoice.all.nonEmpty)(
+          s"- invoice ${entries(c.toInvoice)}${c.lastInvoiced.fold("")(d => s"; last invoiced $d")}"
         )
+      ).flatten ++ Option.when(c.drafts.nonEmpty)(("- send these draft invoices" +: invoices(c.drafts)).mkString("\n"))
+      val onIts = c.automatic.map((day, es) => s"- ${entries(es)}: ${Words.invoicedOn(day, o.today)}") ++
+        Option.when(c.unpaid.nonEmpty)(
+          (s"- unpaid: ${Words.dollars(c.unpaidCents)}, ${Words.unpaid(c.unpaid, o.today)}" +: invoices(c.unpaid)).mkString("\n")
+        )
+      section(
+        c.client.name,
+        Option.when(yours.nonEmpty)("Yours to do:").toVector ++ yours ++ Option.when(onIts.nonEmpty)("On its way:") ++ onIts
       )
-    )
-    (Vector(s"# Worked and not paid for, ${o.today}") ++ unread ++ noClient ++ clients).mkString("\n\n")
+    }
+    val old      = Option.when(o.old.entries.nonEmpty || o.old.invoices.nonEmpty)(section(
+      "Over a year old, in none of the above",
+      o.old.entries.groupBy(_.place.client).toVector.sortBy(_._1.name).map((c, es) =>
+        s"- ${c.name}: in Zoho, not invoiced: ${entries(Outstanding.Entries(es))}"
+      ) ++ o.old.invoices.groupBy(_.client).toVector.sortBy(_._1.name).map((c, is) => (s"- ${c.name}: invoices" +: invoices(is)).mkString("\n"))
+    ))
+    (Vector(s"# Worked and not paid for, ${o.today}") ++ unread ++ Vector(totals) ++ unchosen ++ clients ++ old).mkString("\n\n")
 
   def trace(t: ZohoTrace, cal: Calendar): String =
     t match

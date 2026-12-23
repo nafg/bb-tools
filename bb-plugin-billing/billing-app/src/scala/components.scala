@@ -3,13 +3,11 @@ package billingapp
 import billingcore.{
   BillingEvent,
   BillingRpc,
-  CivilDate,
   MappingSource,
   ProjectZoho,
   Reply,
   Resolved,
   Standing,
-  SubmissionRecord,
   ThreadAccount,
   WireJs,
   Words,
@@ -17,7 +15,6 @@ import billingcore.{
 }
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
-import org.scalajs.dom
 
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
@@ -57,11 +54,11 @@ object ReplyView:
   given Aux[Reply.Entries, EntriesJs]                     = as
   given Aux[Reply.Sent, SentJs]                           = as
   given Aux[Reply.Deleted, js.Any]                        = as
-  given Aux[Reply.Submissions, SubmissionsResult]         = as
+  given Aux[Reply.Submissions, js.Any]                    = as
   given Aux[Reply.Catalog, CatalogResult]                 = as
   given Aux[Reply.Mapping, MappingResult]                 = as
   given Aux[Reply.ProjectMappings, ProjectMappingsResult] = as
-  given Aux[Reply.Report, ReportResult]                   = as
+  given Aux[Reply.History, js.Any]                        = as
   given Aux[Reply.Outstanding, js.Any]                    = as
 
 /** What the backend published between two renders, oldest first: the events the contract knows. */
@@ -557,78 +554,6 @@ object ToBillView:
     .componentDidUpdate(x => x.backend.reload.when_(changed(x.prevProps.events, x.currentProps.events)))
     .build
 
-/** Past submissions, with undo. */
-object SubmissionsView:
-  final case class Props(call: RpcCall, openThread: String => Callback, events: js.Array[RealtimeEventJs])
-  final case class State(subs: Vector[SubmissionRecord], timeZone: String, busy: Boolean, error: Option[String])
-
-  final class Backend($ : BackendScope[Props, State]):
-    def load: Callback =
-      $.props.flatMap(p =>
-        Callback.future(rpc(p.call, BillingRpc.Submissions).map(r =>
-          $.modState(_.copy(subs = records(r.submissions), timeZone = r.timeZone))
-        ).recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) })
-      )
-
-    def undo(id: String): Callback =
-      $.props.flatMap { p =>
-        if !dom.window.confirm(
-            "Undo this submission? Its Zoho entries are deleted and the threads become unbilled again from where they were."
-          )
-        then Callback.empty
-        else
-          $.modState(_.copy(busy = true, error = None)) >>
-            Callback.future(rpc(p.call, BillingRpc.Undo(id)).map(_ =>
-              $.modState(_.copy(busy = false)) >> load
-            ).recover { case e => $.modState(_.copy(busy = false, error = Some(errorMessage(e)))) })
-      }
-
-    def render(p: Props, s: State): VdomElement =
-      <.div(
-        ^.className := cardClass,
-        <.div(^.className := "text-sm font-medium", "Submissions"),
-        <.div(
-          ^.className     := "text-xs text-muted-foreground",
-          "Every send to Zoho and every \"mark settled\", newest first. Undo deletes the Zoho entries it created and makes the time unbilled again."
-        ),
-        s.error.map(m => banner("error", m)),
-        <.div(^.className := "text-xs text-muted-foreground", "Nothing sent or settled yet.").when(s.subs.isEmpty),
-        s.subs.map { sub =>
-          <.div(
-            ^.key       := sub.id,
-            ^.className := "flex flex-wrap items-center justify-between gap-2 border-b border-border py-1 text-xs",
-            <.div(
-              <.button(
-                ^.`type`    := "button",
-                ^.className := "font-medium hover:underline",
-                ^.onClick --> p.openThread(sub.rootThreadId),
-                sub.rootTitle
-              ),
-              <.span(
-                ^.className := "ml-2 text-muted-foreground",
-                Words.submission(sub, ms => stamp(ms.toDouble, s.timeZone))
-              )
-            ),
-            <.button(
-              ^.`type`    := "button",
-              ^.className := buttonClass,
-              ^.disabled  := s.busy,
-              ^.onClick --> undo(sub.id),
-              if sub.sentTo.isDefined then "Undo this send" else "Undo this settle"
-            )
-          )
-        }.toVdomArray
-      )
-
-  val Component = ScalaComponent
-    .builder[Props]("SubmissionsView")
-    .initialState(State(subs = Vector.empty, timeZone = "UTC", busy = false, error = None))
-    .backend(new Backend(_))
-    .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(_.backend.load)
-    .componentDidUpdate(x => x.backend.load.when_(changed(x.prevProps.events, x.currentProps.events)))
-    .build
-
 /** The Projects tab: which Zoho projects each bb project's threads may bill to, and the default task of each. */
 object ProjectsView:
   final case class Props(call: RpcCall)
@@ -771,168 +696,16 @@ object ProjectsView:
     .componentDidMount(_.backend.load)
     .build
 
-/** Client report: what was sent to Zoho for a customer over a date range. */
-object ReportView:
-  final case class Props(call: RpcCall, openThread: String => Callback)
-  final case class State(
-    catalog: Option[CatalogResult],
-    customerId: String,
-    from: String,
-    to: String,
-    report: Option[ReportResult],
-    busy: Boolean,
-    error: Option[String])
-
-  final class Backend($ : BackendScope[Props, State]):
-    def loadCatalog: Callback =
-      $.props.flatMap { p =>
-        Callback.future(
-          rpc(p.call, BillingRpc.Catalog(refresh = false))
-            .map(c => $.modState(s => s.copy(catalog = Some(c))))
-            .recover { case e =>
-              $.modState(_.copy(error =
-                Some(s"Connect Zoho in the plugin settings to list customers. (${errorMessage(e)})")
-              ))
-            }
-        )
-      }
-
-    def generate(customerId: String): Callback =
-      $.props.zip($.state).flatMap { (p, s) =>
-        (CivilDate.parseOption(s.from), CivilDate.parseOption(s.to)) match
-          case (Some(from), Some(to)) =>
-            $.modState(_.copy(busy = true, error = None, customerId = customerId)) >>
-              Callback.future(
-                rpc(p.call, BillingRpc.Report(customerId, from, to))
-                  .map(r => $.modState(_.copy(busy = false, report = Some(r))))
-                  .recover { case e => $.modState(_.copy(busy = false, error = Some(errorMessage(e)))) }
-              )
-          case _                      => $.modState(_.copy(error = Some("from and to must be yyyy-MM-dd")))
-      }
-
-    private def set(f: (State, String) => State)(e: ReactEventFromInput): Callback =
-      val v = e.target.value
-      $.modState(s => f(s, v))
-
-    def render(p: Props, s: State): VdomElement =
-      val customers = s.catalog.fold(Vector.empty[(String, String)])(_.projects.map(x =>
-        x.customerId -> x.customerName
-      ).toVector.distinct.sortBy(_._2))
-      <.div(
-        ^.className := cardClass,
-        <.div(^.className := "text-sm font-medium", "What was sent to Zoho for a customer"),
-        <.div(
-          ^.className     := "text-xs text-muted-foreground",
-          "Per thread, the time this plugin sent to Zoho Books in the date range, with the Markdown to paste into an email or invoice note. Only sent time counts; recorded time that was never sent is not here."
-        ),
-        <.div(
-          ^.className     := "flex flex-wrap items-end gap-2",
-          <.label(
-            ^.className := "flex flex-col text-xs",
-            <.span("From"),
-            <.input(
-              ^.`type`    := "date",
-              ^.className := inputClass,
-              ^.value     := s.from,
-              ^.onChange ==> set((st, v) => st.copy(from = v))
-            )
-          ),
-          <.label(
-            ^.className := "flex flex-col text-xs",
-            <.span("To"),
-            <.input(
-              ^.`type`    := "date",
-              ^.className := inputClass,
-              ^.value     := s.to,
-              ^.onChange ==> set((st, v) => st.copy(to = v))
-            )
-          )
-        ),
-        <.div(
-          ^.className     := "flex flex-wrap gap-2",
-          customers.map { (id, name) =>
-            <.button(
-              ^.key       := id,
-              ^.`type`    := "button",
-              ^.className := (if s.customerId == id then primaryButtonClass else buttonClass),
-              ^.disabled  := (s.busy || s.from.isEmpty || s.to.isEmpty),
-              ^.onClick --> generate(id),
-              name
-            )
-          }.toVdomArray
-        ),
-        <.div(^.className := "text-xs text-muted-foreground", "Pick the dates, then click a customer.").when(
-          customers.nonEmpty && s.report.isEmpty
-        ),
-        s.error.map(m => banner("error", m)),
-        s.report.map { r =>
-          <.div(
-            ^.className := "space-y-2",
-            <.div(
-              ^.className          := "font-medium",
-              s"${r.customerName}: ${r.from} to ${r.to}, ${hoursMinutes(r.totalMinutes * 60_000)} sent"
-            ),
-            <.div(
-              ^.className := "text-xs text-muted-foreground",
-              "Nothing was sent to Zoho for this customer in this range."
-            ).when(r.lines.isEmpty),
-            <.table(
-              ^.className := "w-full text-xs",
-              <.tbody(
-                r.lines.map { l =>
-                  <.tr(
-                    ^.key := l.threadId,
-                    <.td(
-                      ^.className    := "py-0.5 pr-2",
-                      <.button(
-                        ^.`type`    := "button",
-                        ^.className := "text-left hover:underline",
-                        ^.onClick --> p.openThread(l.threadId),
-                        l.title
-                      )
-                    ),
-                    <.td(^.className := "py-0.5 pr-2 text-muted-foreground", s"${l.project} / ${l.task}"),
-                    <.td(^.className := "py-0.5 pr-2 text-muted-foreground", l.days.mkString(", ")),
-                    <.td(^.className := "py-0.5 text-right font-medium", hoursMinutes(l.minutes * 60_000))
-                  )
-                }.toVdomArray
-              )
-            ).when(r.lines.nonEmpty),
-            <.textarea(^.className := inputClass + " h-40 w-full font-mono", ^.readOnly := true, ^.value := r.markdown)
-          )
-        }
-      )
-
-  /** The current month so far, as the default range. */
-  private def defaultRange: (String, String) =
-    val now   = new js.Date()
-    val today = CivilDate(now.getFullYear().toInt, now.getMonth().toInt + 1, now.getDate().toInt)
-    (today.copy(day = 1).iso, today.iso)
-
-  val Component = ScalaComponent
-    .builder[Props]("ReportView")
-    .initialState {
-      val (from, to) = defaultRange
-      State(catalog = None, customerId = "", from = from, to = to, report = None, busy = false, error = None)
-    }
-    .backend(new Backend(_))
-    .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(_.backend.loadCatalog)
-    .build
-
-/** The plugin page: what to bill, the sessions, what clients owe, the bb-project-to-Zoho setup, past submissions, and the
-  * client report.
-  */
+/** The plugin page: what to bill, the sessions, the clients, and the bb-project-to-Zoho setup. */
 object ReviewPage:
   val Component = ScalaFnComponent[ReviewPageProps] { props =>
     val openThread: String => Callback       = id => Callback(props.openThread(id))
     val goTo: String => Callback             = sub => Callback(props.navigate(sub))
     val sub                                  = props.subPath.stripPrefix("/")
     val tab                                  =
-      if sub.startsWith("report") then "report"
-      else if sub.startsWith("clients") then "clients"
+      // Past sends and reports have had pages of their own; their addresses still lead to where those are.
+      if Vector("clients", "submissions", "report").exists(sub.startsWith) then "clients"
       else if sub.startsWith("projects") then "projects"
-      else if sub.startsWith("submissions") then "submissions"
       else if sub.startsWith("sessions") then "sessions"
       else "bill"
     def tabButton(id: String, label: String) =
@@ -954,21 +727,16 @@ object ReviewPage:
           tabButton("bill", "To bill"),
           tabButton("sessions", "Sessions"),
           tabButton("clients", "Clients"),
-          tabButton("projects", "Projects"),
-          tabButton("submissions", "Submissions"),
-          tabButton("report", "Client report")
+          tabButton("projects", "Projects")
         ),
         tab match
-          case "report"      => ReportView.Component(ReportView.Props(props.call, openThread))
-          case "sessions"    =>
+          case "sessions" =>
             // `sessions/<epoch ms>` opens the session holding that instant.
             val at = sub.stripPrefix("sessions").stripPrefix("/").toLongOption
             SessionsView.Component(SessionsView.Props(props.call, openThread, props.events, at, goTo))
-          case "clients"     => ClientsView.Component(ClientsView.Props(props.call, goTo))
-          case "projects"    => ProjectsView.Component(ProjectsView.Props(props.call))
-          case "submissions" =>
-            SubmissionsView.Component(SubmissionsView.Props(props.call, openThread, props.events))
-          case _             => ToBillView.Component(ToBillView.Props(props.call, openThread, goTo, props.events))
+          case "clients"  => ClientsView.Component(ClientsView.Props(props.call, openThread, goTo, props.events))
+          case "projects" => ProjectsView.Component(ProjectsView.Props(props.call))
+          case _          => ToBillView.Component(ToBillView.Props(props.call, openThread, goTo, props.events))
       )
     )
   }

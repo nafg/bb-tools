@@ -38,8 +38,18 @@ parent design thread; dates are 2026.
   remaining uses were editing entry notes, which moved to the Sessions tab, and seeing a thread's older time, which "Bill
   in Sessions →" on the To bill tab now opens. Shared time is decided on one timeline per area of overlap, by clicking
   in a thread's column, not through a list of choices.
+- **The Clients tab is by who has to act next** (Dec 2026): what is the user's to do apart from what is on its way
+  without them, with the clients that wait on the user most first. It used to be a table of stages, which showed what
+  there was and not what to do about it. Dollars stand beside hours because invoices are in dollars.
+- **Past sends and the client report are in the client's row** (Dec 2026), not tabs of their own: one place to see all
+  of a client. That there is no longer one list on the page of every client's sends was accepted; `bb billing
+  submissions` still prints it.
+- **What is over a year old is folded away with its totals showing** (Dec 2026), so it neither hides the current work
+  nor is forgotten. Time that Zoho will still invoice by itself is not old, whatever its age.
 
 ## Turned down
+
+- **Making invoices from the Clients tab**, for now (Dec 2026). "Invoice" shows the time that needs one.
 
 - **A setting for which attention kinds count** ("is view time too generous?"). The recorder's defaults were designed
   deliberately; the user does not want them re-argued.

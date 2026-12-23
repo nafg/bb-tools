@@ -90,26 +90,6 @@ object Json:
       "choices"  -> m.choices.map(targetJs).toJSArray
     )
 
-  def report(r: Service#Report): js.Dynamic =
-    js.Dynamic.literal(
-      "customerId"   -> r.customerId,
-      "customerName" -> r.customerName,
-      "from"         -> r.from,
-      "to"           -> r.to,
-      "totalMinutes" -> r.totalMinutes.toDouble,
-      "markdown"     -> r.markdown,
-      "lines"        -> r.lines.map(l =>
-        js.Dynamic.literal(
-          "threadId" -> l.threadId,
-          "title"    -> l.title,
-          "minutes"  -> l.minutes.toDouble,
-          "days"     -> l.days.toJSArray,
-          "project"  -> l.project,
-          "task"     -> l.task
-        )
-      ).toJSArray
-    )
-
   /** The reply of a request as the page reads it. */
   def reply[R](rpc: BillingRpc[R], out: Served[R]): js.Any =
     rpc match
@@ -135,7 +115,7 @@ object Json:
         js.Dynamic.literal("projects" -> out.projects.map((id, name, zoho) =>
           project(id, name, zoho, out.notClientWork(id), out.catalog)
         ).toJSArray)
-      case _: BillingRpc.Report                         => report(out)
+      case _: BillingRpc.History                        => WireJs.toJs(out.encode)
       case _: BillingRpc.Outstanding.type               => WireJs.toJs(out.encode)
       case _: (BillingRpc.SetExcluded | BillingRpc.SetNotes | BillingRpc.Decide |
             BillingRpc.Assign | BillingRpc.MarkUnbillable | BillingRpc.ClearMapping | BillingRpc.SetProjectMapping |
@@ -212,6 +192,7 @@ object Json:
       "target"      -> p.target.map(targetJs).orNull,
       "timeZone"    -> p.calendar.timeZone,
       "windows"     -> p.lines.map(stretchLine(_, p.titles)).toJSArray,
+      "titles"      -> js.Dictionary(p.lines.flatMap(_.stretch.others.keys).distinct.map(t => t -> p.titles.getOrElse(t, t))*),
       "entries"     -> p.entries.map { e =>
         js.Dynamic.literal(
           "day"            -> e.day,

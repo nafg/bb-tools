@@ -52,7 +52,7 @@ type Served[R] = R match
   case Reply.Catalog         => Catalog
   case Reply.Mapping         => MappingReply
   case Reply.ProjectMappings => ProjectMappingsReply
-  case Reply.Report          => Service#Report
+  case Reply.History         => History
   case Reply.Outstanding     => Outstanding
   case Reply.Audit           => Service#Audit
 
@@ -168,5 +168,5 @@ final class Commands(
         )
       case BillingRpc.SetProjectMapping(projectId, zohoList) => projectMappings.set(projectId, zohoList).map(_ => ())
       case BillingRpc.SetProjectNotClientWork(projectId, on) => projectMappings.setNotClientWork(projectId, on)
-      case BillingRpc.Report(customerId, from, to)           => service.report(customerId, from.iso, to.iso)
+      case BillingRpc.History(clientId, from, to)            => service.history(clientId, from, to)
       case BillingRpc.Outstanding                            => service.outstanding().flatMap(orFail)

@@ -1,7 +1,7 @@
 package billing
 
 import bbplugin.Dyn.{number, str}
-import billingcore.{OpenInvoice, UninvoicedEntry, ZohoEntries, ZohoOpen, ZohoPlace}
+import billingcore.{Client, OpenInvoice, UninvoicedEntry, ZohoEntries, ZohoOpen, ZohoPlace, ZohoTerms}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 import scala.scalajs.js.URIUtils.encodeURIComponent
@@ -18,6 +18,9 @@ final case class ZohoCredentials(clientId: String, clientSecret: String, organiz
 final case class ZohoOrganization(name: String, timeZone: String)
 final case class ZohoProject(projectId: String, projectName: String, customerId: String, customerName: String)
 final case class ZohoTask(taskId: String, taskName: String)
+
+/** What Zoho holds that is not money yet, and the terms of any project and task, by their ids. */
+final case class ZohoOpenRead(open: ZohoOpen, terms: (String, String) => ZohoTerms)
 
 /** Zoho Books REST (https://www.zoho.com/books/api/v3/). Access tokens come from the refresh token and are kept until
   * shortly before they expire. Every request carries the organization id.
@@ -166,30 +169,113 @@ class ZohoClient(credentials: ZohoCredentials, log: String => Unit)(using Execut
       )
     })
 
-  private def placeOf(item: js.Dynamic): ZohoPlace =
-    ZohoPlace(str(item.customer_id), str(item.customer_name), str(item.project_name))
+  /** What a recurring invoice bills by itself when it next runs: the projects' hours. */
+  private final case class Recurring(modified: String, projectIds: Vector[String])
+
+  /** By the recurring invoice's id. Zoho lists recurring invoices without their projects, and each one's own reply takes
+    * a call; it is asked for again when the listing says it was modified since.
+    */
+  private var recurringRead: Map[String, Recurring] = Map.empty
+
+  /** The day of the next invoice that Zoho makes by itself of each project's hours, by the project's id. */
+  private def invoicedByItself(): Future[Map[String, String]] =
+    pages("/recurringinvoices", Nil, "recurring_invoices").flatMap { all =>
+      val active = all.filter(r => str(r.status) == "active" && str(r.next_invoice_date).nonEmpty)
+      Future.traverse(active) { r =>
+        val id       = str(r.recurring_invoice_id)
+        val modified = str(r.last_modified_time)
+        recurringRead.get(id).filter(_.modified == modified).fold(
+          request("GET", s"/recurringinvoices/$id", Nil, None).map { json =>
+            val projects = json.recurring_invoice.project_details.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
+            val read     = Recurring(modified, projects.fold(Vector.empty)(_.toVector.map(p => str(p.project_id))))
+            recurringRead = recurringRead.updated(id, read)
+            read
+          }
+        )(Future.successful).map(_.projectIds.map(_ -> str(r.next_invoice_date)))
+      }
+    }.map(_.flatten.groupMapReduce(_._1)(_._2)((a, b) => if a < b then a else b))
+
+  private def cents(amount: js.Dynamic): Option[Long] = number(amount).map(a => math.round(a * 100))
+
+  /** Cents an hour, by project and task, for the projects among `wanted`: a project has one rate, or one for each task. A
+    * project billed at its workers' rates has none here.
+    */
+  private def rates(projects: Vector[js.Dynamic], wanted: Set[String]): Future[(String, String) => Option[Long]] =
+    val byProject = projects.flatMap(p => cents(p.rate).filter(_ => str(p.billing_type) == "based_on_project_hours").map(str(p.project_id) -> _)).toMap
+    val byTask    = projects.filter(p => str(p.billing_type) == "based_on_task_hours").map(p => str(p.project_id)).filter(wanted)
+    Future.traverse(byTask) { id =>
+      request("GET", s"/projects/$id", Nil, None).map { json =>
+        val tasks = json.project.tasks.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold(Vector.empty[js.Dynamic])(_.toVector)
+        tasks.flatMap(t => cents(t.rate).map((id, str(t.task_id)) -> _))
+      }
+    }.map(_.flatten.toMap).map(ofTask => (project, task) => byProject.get(project).orElse(ofTask.get((project, task))))
 
   private def invoices(status: String): Future[Vector[OpenInvoice]] =
     pages("/invoices", Seq("status" -> status), "invoices").map(_.map { i =>
+      val invoice                    = str(i.invoice_number)
       // An invoice in another currency says what one unit of it is worth in the organization's.
-      val balance = number(i.balance).getOrElse(throw ZohoException(s"Zoho listed invoice ${str(i.invoice_number)} without a balance"))
+      def own(amount: js.Dynamic, what: String) =
+        number(amount).map(a => math.round(a * number(i.exchange_rate).getOrElse(1.0) * 100))
+          .getOrElse(throw ZohoException(s"Zoho listed invoice $invoice without a $what"))
       OpenInvoice(
-        placeOf(i),
-        number = str(i.invoice_number),
+        clientOf(i),
+        project = str(i.project_name),
+        number = invoice,
+        url = s"https://books.zoho.com/app/${credentials.organizationId}#/invoices/${str(i.invoice_id)}",
         day = str(i.date),
         dueDay = str(i.due_date),
-        balanceCents = math.round(balance * number(i.exchange_rate).getOrElse(1.0) * 100),
+        totalCents = own(i.total, "total"),
+        balanceCents = own(i.balance, "balance"),
         draft = str(i.status) == "draft"
       )
     })
 
-  /** Every billable time entry on no invoice and every invoice not paid in full, of every customer and any age. */
-  def open(): Future[ZohoOpen] =
-    val entries = pages("/projects/timeentries", Seq("filter_by" -> "Status.Unbilled"), "time_entries")
-      .map(_.map(e => UninvoicedEntry(placeOf(e), str(e.log_date), ZohoEntries.minutesOf(str(e.log_time)))))
-    val unpaid  = invoices("unpaid")
-    val drafts  = invoices("draft")
-    for e <- entries; u <- unpaid; d <- drafts yield ZohoOpen(e, u ++ d)
+  private def clientOf(item: js.Dynamic): Client = Client(str(item.customer_id), str(item.customer_name))
+
+  /** The day of each client's latest invoice for a project, by the client's id, among the organization's last 200. */
+  private def lastInvoiced(): Future[Map[String, String]] =
+    request("GET", "/invoices", Seq("sort_column" -> "date", "sort_order" -> "D", "page" -> "1", "per_page" -> "200"), None).map(
+      _.invoices.asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold(Vector.empty[js.Dynamic])(_.toVector)
+        .filter(i => str(i.project_name).nonEmpty && !Set("draft", "void")(str(i.status)))
+        .groupMapReduce(i => str(i.customer_id))(i => str(i.date))((a, b) => if a > b then a else b)
+    )
+
+  /** What of Zoho is not money yet, of every client and any age: the billable time entries on no invoice and the invoices
+    * not paid in full.
+    */
+  def open(): Future[ZohoOpenRead] =
+    val unbilled  = pages("/projects/timeentries", Seq("filter_by" -> "Status.Unbilled"), "time_entries")
+    val listed    = pages("/projects", Seq("filter_by" -> "Status.All"), "projects")
+    val automatic = invoicedByItself()
+    val unpaid    = invoices("unpaid")
+    val drafts    = invoices("draft")
+    val last      = lastInvoiced()
+    for
+      entries  <- unbilled
+      projects <- listed
+      active    = projects.filter(p => str(p.status) == "active").map(p => str(p.project_id))
+      rate     <- rates(projects, active.toSet ++ entries.map(e => str(e.project_id)))
+      byItself <- automatic
+      u        <- unpaid
+      d        <- drafts
+      l        <- last
+    yield
+      val terms = (project: String, task: String) => ZohoTerms(rate(project, task), byItself.get(project))
+      ZohoOpenRead(
+        ZohoOpen(
+          entries.map(e =>
+            UninvoicedEntry(
+              ZohoPlace(clientOf(e), str(e.project_name), Some(terms(str(e.project_id), str(e.task_id)))),
+              str(e.log_date),
+              ZohoEntries.minutesOf(str(e.log_time)),
+              str(e.notes)
+            )
+          ),
+          u ++ d,
+          l
+        ),
+        terms
+      )
 
   private def entryId(what: String)(json: js.Dynamic): Future[String] =
     val id = str(json.time_entry.time_entry_id)

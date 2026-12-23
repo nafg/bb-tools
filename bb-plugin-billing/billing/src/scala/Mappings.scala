@@ -45,8 +45,9 @@ final class Mappings(bb: BbApi, changes: ChangeFeed)(using ExecutionContext):
       acc.flatMap(done => fetch(chunk).map(done ++ _))
     }
 
-  /** Each thread's ancestors, parent first, archived and deleted ancestors included (bb's ancestors route has no
-    * archived filter, unlike its descendants route). Threads bb does not know are absent from the result.
+  /** The ancestors of each thread and of each of those ancestors, parent first, archived and deleted ones included (bb's
+    * ancestors route has no archived filter, unlike its descendants route). Threads bb does not know are absent from the
+    * result.
     */
   def ancestors(threadIds: Seq[String]): Future[Map[String, Vector[String]]] =
     if threadIds.isEmpty then Future.successful(Map.empty)
@@ -58,7 +59,7 @@ final class Mappings(bb: BbApi, changes: ChangeFeed)(using ExecutionContext):
           .map(_.threads.asInstanceOf[js.Array[js.Dynamic]].toSeq.map { t =>
             str(t.threadId) -> t.ancestorIds.asInstanceOf[js.Array[String]].toVector
           })
-      }.map(_.toMap)
+      }.map(_.flatMap((thread, above) => (thread +: above).tails.collect { case t +: rest => t -> rest }).toMap)
 
   /** Each thread's `billing` namespace; threads without one are absent. */
   def namespaces(threadIds: Seq[String]): Future[Map[String, js.Dynamic]] =
@@ -119,7 +120,7 @@ final class Mappings(bb: BbApi, changes: ChangeFeed)(using ExecutionContext):
       .toFuture
       .map(_ => changes(Change.BillsTo))
 
-/** `ancestry` holds each requested thread's ancestors, parent first. */
+/** `ancestry` holds the ancestors, parent first, of each requested thread and of each of its ancestors. */
 final case class Resolution(
   resolved: Map[String, Resolved],
   ancestry: Map[String, Vector[String]],

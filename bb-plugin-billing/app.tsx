@@ -1,5 +1,5 @@
 // Frontend entry: a thin React shell over the Scala.js core (app-core.cjs).
-// The week review, the report, and the per-thread mapping panel are rendered
+// The Billing page, the per-thread panel and the confirmation form are rendered
 // by the billing-app Bleep project; this file binds bb's hooks (rpc,
 // navigation) and registers the surfaces.
 import {

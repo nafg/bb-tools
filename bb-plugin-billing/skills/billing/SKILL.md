@@ -83,13 +83,19 @@ every thread of it there); else not client work.
 
 ## What clients have not paid for
 
-`bb billing clients`, or the `billing_clients` tool, prints per client and Zoho
-project the shared time to decide, the time ready to send, the time in Zoho on
-no invoice, and each unpaid invoice with its due date; and the time of threads
-nobody has said are client work or not. It reads Zoho each time and changes
+`bb billing clients`, or the `billing_clients` tool, prints per client, in hours
+and dollars, what is the user's to do (shared time to decide, time to send,
+time in Zoho to invoice, draft invoices to send) apart from what is on its way
+(time Zoho invoices by itself and the day it will, unpaid invoices with their
+due dates). Threads nobody has said are client work or not come first, and what
+is over a year old comes last, in no total. It reads Zoho each time and changes
 nothing. A shared stretch is listed under every client in it, so the clients'
 times to decide do not add up. If it says Zoho could not be read, say so rather
-than reporting that nothing is owed.
+than reporting that nothing is owed. Making the invoices is done in Zoho.
+
+The **Clients** tab of the Billing page shows the same, and is where the user
+sends a client's time, undoes a past send, and copies what was sent as text for
+an email.
 
 ## Reports
 

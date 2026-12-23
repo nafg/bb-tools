@@ -126,7 +126,7 @@ object Cli:
     ),
     (
       "clients",
-      "What is worked and not paid for, per client and Zoho project: shared time to decide, time ready to send, time in Zoho on no invoice, unpaid invoices; and time nobody has said is client work or not",
+      "What is worked and not paid for, per client: what is yours to do (shared time to decide, time to send, time in Zoho to invoice) apart from what is on its way (time Zoho invoices by itself, unpaid invoices); and time nobody has said is client work or not",
       "bb billing clients"
     ),
     (
@@ -404,7 +404,7 @@ object Cli:
             val customerId = catalog.flatMap(_.customers.find((id, name) =>
               id == customerText || name.equalsIgnoreCase(customerText)
             ).map(_._1)).getOrElse(customerText)
-            commands.run(BillingRpc.Report(customerId, from, to)).map(r => ok(r.markdown))
+            commands.run(BillingRpc.History(Some(customerId), Some(from), Some(to))).map(h => ok(h.report))
           }
         }
       case other                             => Future.successful(

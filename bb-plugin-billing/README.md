@@ -3,7 +3,7 @@
 A [bb](https://github.com/get-bb/bb) plugin that bills thread time to
 [Zoho Books](https://www.zoho.com/books/). The activity-recorder plugin
 records when a thread had your attention; this plugin turns that into Zoho
-time entries after your review, and reports what was billed per client.
+time entries after your review, and shows what each client has not paid for.
 
 Written in Scala.js: bb loads the linked ES module (`server.js`) as the
 backend, and `app.tsx` is a thin React shell over the linked frontend
@@ -21,7 +21,7 @@ backend, and `app.tsx` is a thin React shell over the linked frontend
   store of decisions and pushed entries, the activity-recorder bridge, thread
   metadata access, the RPC, and the `bb billing` CLI.
 - `billing-app/` — frontend (scalajs-react): the Billing page (to bill,
-  projects, submissions, client report), the per-thread Billing panel, and the
+  sessions, clients, projects), the per-thread Billing panel, and the
   confirmation form an agent's send opens.
 - `app.tsx` — registers the page (`navPanel`) and the thread panel.
 
@@ -171,18 +171,39 @@ session is in the page's address, so a reload keeps it.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
   days of a send, for checking against double billing.
 
-The **Clients** tab shows what is worked and not paid for, per client and Zoho
-project, in the order it becomes money: shared time to decide, time ready to
-send, time in Zoho on no invoice (entered by hand or sent from bb), and unpaid
-invoices, overdue ones and unsent drafts marked. Time in bb is what a send of
-all of it would bill. A stretch two clients share is under both and counts once
-in the total. Below the table is the time of threads nobody has said are client
-work or not. Zoho is read each time the tab opens; when it cannot be, the tab
-says so instead of showing none. `bb billing clients` and the
-`billing_clients` tool print the same with every unpaid invoice.
+The **Clients** tab shows what is worked and not paid for, a row per client
+(`Outstanding` in `billing-core`), those with the most time waiting on you
+first. Each row keeps two things apart:
 
-The **Submissions** tab lists every send and settle, newest first; any of
-them can be undone, in any order.
+- **Yours to do**: shared time to decide, time to send, time in Zoho that you
+  invoice by hand, and draft invoices to send. "Decide" opens the first such
+  stretch in the Sessions tab. "Send" opens the same confirmation the Sessions
+  tab does. The page makes no invoices: "Invoice" shows the time to put on one.
+- **On its way**: time in Zoho that a recurring invoice will bill, with the day
+  it will, and invoices sent and not paid, overdue ones marked.
+
+Hours are also in dollars, at the rate of their Zoho project or task. The money
+is worked out from exact time and rounded only to be shown. Time to send is
+exact, so its entries can come to a little more once each day is rounded up.
+Time with no one rate (a project billed at its workers' rates, or any while Zoho
+cannot be read) is shown without dollars. A stretch two clients share is under
+both.
+
+A row opens to the days, entries and invoices behind it, and to the client's
+**history**: every send and settle, newest first, for all time or a range of
+days. Any can be undone, in any order. What was sent in the range can be copied
+as text for an email.
+
+Time in threads nobody has said are client work or not is a row of its own,
+which opens to those threads, each with its "Bill to" choice. A bb project that
+bills to no Zoho project yet can be given one there, or marked as not client
+work. Folded below the rows are what is over a year old, with its totals (it is
+in none of the others), and the other clients that something was sent for.
+
+Zoho is read each time the tab opens; when it cannot be, the tab says so
+instead of showing none. `bb billing clients` and the `billing_clients` tool
+print the same, without the history; `bb billing submissions` and `bb billing
+report` print that.
 
 Without the activity-recorder plugin, the page says so and nothing can be
 sent. The recorder's intervals are read through its own `activity-core`
@@ -196,8 +217,8 @@ Everything on the page is also a `bb billing` command, documented for agents
 in the plugin's skill: `status`, `pending`, `threads`, `plan`, `exclude`,
 `include`, `settle`, `settle-all`, `unsettle`, `notes`, `send`, `skip`,
 `undo`, `audit`, `submissions`, `assign`, `unbillable`, `clear`, `mapping`,
-`projects`, `project-zoho`, `project-unbillable`, `clients`, and `report`. Sending from an agent goes through
-the `billing_send_thread` tool: it shows the plan in the thread's composer
+`projects`, `project-zoho`, `project-unbillable`, `clients`, and `report`.
+Sending from an agent goes through the `billing_send_thread` tool: it shows the plan in the thread's composer
 and writes to Zoho only when the user confirms there.
 
 Every send, from the page, the CLI or an agent, carries what was confirmed:
@@ -205,12 +226,5 @@ where the time goes, and for each entry the exact time, the billed minutes and
 the notes. That is all it can send. It is refused when some of that time can
 no longer be billed, or would come to other minutes.
 The page's confirmation states the minutes Zoho will receive.
-
-## Reports
-
-**Client report** lists, per thread, the time sent to Zoho for a customer in
-a date range (the current month so far by default; click the customer), with
-Markdown to copy. `bb billing report --customer <name|id> --from yyyy-MM-dd
---to yyyy-MM-dd` prints the same Markdown. Only sent time counts.
 
 Why it is this way, and what was turned down: [docs/decisions.md](docs/decisions.md).

@@ -19,7 +19,6 @@ object EntriesDialog:
     call: RpcCall,
     parts: Vector[Part],
     timeZone: String,
-    title: String => String,
     /** Told of what was sent each time some is: the submissions made since the dialog opened, and all their stretches. */
     sent: (Vector[SubmissionRecord], Set[StretchId]) => Callback,
     close: Callback)
@@ -52,6 +51,13 @@ object EntriesDialog:
       stages.get(root) match
         case Some(Stage.Ready(entries)) => entries
         case _                          => Vector.empty
+
+  /** What sending did, in a line: the submissions it made, of these stretches. */
+  def outcome(made: Vector[SubmissionRecord], stretches: Set[StretchId]): String =
+    val entries = made.flatMap(_.entries).filter(_.timeEntryId.isDefined)
+    if entries.isEmpty then s"Marked ${counted(stretches.size, "stretch")} as done; there was nothing new to bill."
+    else
+      s"Sent ${counted(entries.length, "Zoho entry")}, ${hoursMinutes(entries.map(_.minutes).sum * 60_000.0)}. The client's row in the Clients tab can undo ${if made.length == 1 then "it" else "each"}."
 
   final class Backend($ : BackendScope[Props, State]):
     private val onKey: js.Function1[dom.KeyboardEvent, Unit] = e => if e.key == "Escape" then close.runNow()
@@ -202,7 +208,7 @@ object EntriesDialog:
           <.span(^.className := "text-sm font-semibold tabular-nums", if nothing then "Nothing new to bill" else hoursMinutes(minutes * 60_000)),
           <.span(
             ^.className := "text-muted-foreground",
-            whereItWent(windows.flatMap(_.others).map((t, ms) => t -> ms.toLong), windows.map(_.nobodyMs.toLong).sum, p.title)
+            whereItWent(windows.flatMap(_.others).map((t, ms) => t -> ms.toLong), windows.map(_.nobodyMs.toLong).sum, t => e.plan.titles.getOrElse(t, t))
               .fold(s"$recorded recorded")(went => s"$recorded of this thread's own time; the rest: $went")
           ),
           <.span(

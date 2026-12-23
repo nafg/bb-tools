@@ -270,13 +270,6 @@ object SessionsView:
     else if keptMs < 1000 then s"under 1s of $whole"
     else s"$kept of $whole"
 
-  /** `n` of a noun given in the singular: `1 thread`, `3 stretches`. */
-  private def counted(n: Int, noun: String): String =
-    if n == 1 then s"$n $noun"
-    else if noun.endsWith("ch") then s"$n ${noun}es"
-    else if noun.endsWith("ry") then s"$n ${noun.init}ies"
-    else s"$n ${noun}s"
-
   final class Backend($ : BackendScope[Props, State]):
     /** Reads `read` now, or, while another read runs, once it ends and in place of its reply. */
     def read(read: Read): Callback =
@@ -512,12 +505,7 @@ object SessionsView:
       )
 
     private def sent(made: Vector[SubmissionRecord], stretches: Set[StretchId]): Callback =
-      val entries = made.flatMap(_.entries).filter(_.timeEntryId.isDefined)
-      submitted(
-        stretches,
-        if entries.isEmpty then s"Marked ${counted(stretches.size, "stretch")} as done; there was nothing new to bill."
-        else s"Sent ${counted(entries.length, "Zoho entry")}, ${hoursMinutes(entries.map(_.minutes).sum * 60_000.0)}. The Submissions tab can undo ${if made.length == 1 then "it" else "each"}."
-      )
+      submitted(stretches, EntriesDialog.outcome(made, stretches))
 
     /** Marks the ticked stretches settled without billing, one billing root after another. */
     private def settle(parts: Vector[(String, Vector[Stretch])]): Callback =
@@ -1366,7 +1354,6 @@ object SessionsView:
                   p.call,
                   parts,
                   tz,
-                  th.title,
                   sent,
                   $.modState(_.copy(preparing = None))
                 ))

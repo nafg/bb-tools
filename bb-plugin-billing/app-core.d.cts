@@ -13,7 +13,7 @@ export interface RealtimeEvent {
 
 export interface ReviewPageCoreProps {
   call: RpcCall;
-  /** Route remainder inside the plugin panel: "" for the review, "report" for reports. */
+  /** The rest of the address inside the plugin's page: its tab, and what is open in it. "" is the first tab. */
   subPath: string;
   navigate: (subPath: string) => void;
   openThread: (threadId: string) => void;

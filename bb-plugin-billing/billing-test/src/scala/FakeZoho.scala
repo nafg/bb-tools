@@ -22,12 +22,20 @@ enum ZohoAnswer:
 
 final case class EntryInZoho(id: String, day: String, logTime: String, notes: String)
 
-/** Zoho Books as far as time entries go, answering in place of the global `fetch`. It takes the next requests to change
-  * an entry as `answers` says in turn, and accepts those after them.
+/** Zoho Books, answering in place of the global `fetch`. It takes the next requests to change an entry as `answers` says
+  * in turn, and accepts those after them. The rest it only lists, as they are given in Zoho's own form.
   */
 final class FakeZoho:
   var entries: Vector[EntryInZoho] = Vector.empty
   var answers: Vector[ZohoAnswer]  = Vector.empty
+
+  /** The entries listed as on no invoice. */
+  var unbilled: Vector[js.Dynamic] = Vector.empty
+  var invoices: Vector[js.Dynamic] = Vector.empty
+
+  /** Each whole, as Zoho gives it when asked for it alone. Listed, they lack `tasks` and `project_details`. */
+  var projects: Vector[js.Dynamic]  = Vector.empty
+  var recurring: Vector[js.Dynamic] = Vector.empty
 
   /** How many times it was asked to create an entry. */
   var creates: Int = 0
@@ -68,8 +76,21 @@ final class FakeZoho:
         response(200, js.Dynamic.literal())
       }
 
+  private def listed(key: String, items: Vector[js.Dynamic], without: String*): Future[js.Any] =
+    Future.successful(response(200, js.Dynamic.literal(key -> items.map { item =>
+      val copy = js.Dynamic.global.Object.assign(js.Dynamic.literal(), item).asInstanceOf[js.Dictionary[js.Any]]
+      without.foreach(copy.remove)
+      copy
+    }.toJSArray)))
+
+  private def one(key: String, items: Vector[js.Dynamic], idField: String, id: String): Future[js.Any] =
+    Future.successful(items.find(i => str(i.selectDynamic(idField)) == id).fold(
+      response(404, js.Dynamic.literal("message" -> s"no such $key"))
+    )(item => response(200, js.Dynamic.literal(key -> item))))
+
   private def fetch(url: String, init: js.Dynamic): Future[js.Any] =
-    val path = url.takeWhile(_ != '?')
+    val path         = url.takeWhile(_ != '?')
+    val invoiceState = """[?&]status=(\w+)""".r.findFirstMatchIn(url).map(_.group(1))
     (str(init.method), path) match
       case ("POST", p) if p.endsWith("/oauth/v2/token")           =>
         Future.successful(response(200, js.Dynamic.literal("access_token" -> "token", "expires_in" -> 3600)))
@@ -77,12 +98,23 @@ final class FakeZoho:
         Future.successful(response(200, js.Dynamic.literal("user" -> js.Dynamic.literal("user_id" -> "1"))))
       case ("GET", p) if p.contains("/organizations/")            =>
         Future.successful(response(200, js.Dynamic.literal("organization" -> js.Dynamic.literal("time_zone" -> "UTC"))))
+      case ("GET", p) if p.endsWith("/invoices")                  =>
+        listed("invoices", invoices.filter(i => invoiceState.forall {
+          case "unpaid" => Set("sent", "overdue", "partially_paid")(str(i.status))
+          case other    => str(i.status) == other
+        }))
+      case ("GET", p) if p.endsWith("/recurringinvoices")         => listed("recurring_invoices", recurring, "project_details")
+      case ("GET", p) if p.contains("/recurringinvoices/")        =>
+        one("recurring_invoice", recurring, "recurring_invoice_id", p.split('/').last)
+      case ("GET", p) if p.endsWith("/projects")                  => listed("projects", projects, "tasks")
+      case ("GET", p) if url.contains("Status.Unbilled")          => listed("time_entries", unbilled)
       case ("GET", p) if p.endsWith("/projects/timeentries")      =>
         Future.successful(response(200, js.Dynamic.literal("time_entries" -> entries.map(e =>
           js.Dynamic.literal("time_entry_id" -> e.id, "log_date" -> e.day, "log_time" -> e.logTime, "notes" -> e.notes)
         ).toJSArray)))
       case ("POST", p) if p.endsWith("/projects/timeentries")     => create(js.JSON.parse(str(init.body)))
       case ("DELETE", p) if p.contains("/projects/timeentries/") => delete(p.split('/').last)
+      case ("GET", p) if p.contains("/projects/")                 => one("project", projects, "project_id", p.split('/').last)
       case (method, p)                                            =>
         Future.failed(new RuntimeException(s"the fake Zoho does not know $method $p"))
 
