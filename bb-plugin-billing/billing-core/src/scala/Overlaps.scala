@@ -8,8 +8,7 @@ final case class OverlapBlock(day: String, start: Long, end: Long, threadIds: Se
   def durationMs: Long = end - start
   def key: BlockKey    = BlockKey(day, start, end, threadIds)
 
-/** Identifies a block across recomputations: a stored decision applies only while a block with this exact key exists.
-  */
+/** Names a block by its time and its threads, also once the recording has been cut otherwise since. */
 final case class BlockKey(day: String, start: Long, end: Long, threadIds: Set[String]):
   /** The stable text form used as a storage key: `day|start|end|threadA,threadB`. */
   def text: String = s"$day|$start|$end|${threadIds.toSeq.sorted.mkString(",")}"

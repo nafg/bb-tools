@@ -25,3 +25,9 @@ class WireFormsTest extends munit.FunSuite:
     assertEquals(SharedBlock.decode(open.encode), Some(open))
     assertEquals(SharedBlock.decode(Wire.Obj(open.encode.fields.filterNot(_._1 == "shares"))), None)
     assertEquals(SharedBlock.decode(decided.copy(nobodyMs = 601L).encode), None)
+
+  test("a decision is kept to the moment, and one that cannot be read whole is not taken for a stretch left open"):
+    val key  = BlockKey("2026-10-19", 1000L, 2000L, Set("a", "b"))
+    val made = Division(key, Vector(Division.Part(1000L, 1400L, Some("a")), Division.Part(1400L, 2000L, None)))
+    for d <- Vector(made, Division(key, Vector.empty)) do assertEquals(Division.decode(key, d.encode), Some(d))
+    assertEquals(Division.decode(key, Wire.Arr(made.encode.items :+ Wire.obj("start" -> Wire.Num(1)))), None)

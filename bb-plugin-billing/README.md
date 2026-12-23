@@ -83,7 +83,7 @@ recording, the submissions, the decisions and what was left out, and every
 screen, price and send reads the books it returns. So time given to a thread
 stays that thread's when the other thread's time is sent, and no instant can
 be billed twice.
- Any submission can be
+Any submission can be
 undone, in any order: its Zoho entries are deleted and its stretches are
 unbilled again; nothing else changes. An undo that fails part way keeps the
 submission with the entries still in Zoho; undoing it again deletes those.
@@ -165,7 +165,8 @@ session is in the page's address, so a reload keeps it.
   shows how many of the session's stretches are decided, and once an area has
   none left, a button goes on to the next that has.
   A split always says who gets what its minutes leave, so no time goes to
-  nobody unnoticed. Decisions are kept with the time they were made for. "Give each to its only client thread" decides every
+  nobody unnoticed. A decision is kept as the exact moments each thread got,
+  chosen when it is made, so a later send or recording never moves them. "Give each to its only client thread" decides every
   stretch that has exactly one.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
   days of a send, for checking against double billing.

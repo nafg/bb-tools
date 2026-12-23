@@ -32,24 +32,37 @@ final class Store(db: SqliteDb):
         val _ = db.prepare("ROLLBACK").run()
         throw e
 
-  /** Every decision ever made of a shared stretch, the latest first, with when it was made. One that cannot be read is
-    * an error: passed over, time given to one thread could be billed for another.
+  /** Every decision ever made of a shared stretch, the latest first. One that cannot be read is an error: passed over,
+    * time given to one thread could be billed for another.
     */
-  def decisions(): Vector[(Decision, Long)] =
-    db.prepare("SELECT block_key, allocation, decided_at FROM decisions ORDER BY decided_at DESC, rowid DESC").all().iterator.map { row =>
-      val decision =
-        for key <- BlockKey.parse(str(row.block_key)); made <- DecisionJson.parse(key, str(row.allocation)) yield made
-      decision.getOrElse(throw IllegalStateException(s"the decision on \"${str(row.block_key)}\" cannot be read")) ->
-        number(row.decided_at).fold(0L)(_.toLong)
+  def divisions(): Vector[Division] =
+    db.prepare("SELECT block_key, parts FROM decisions ORDER BY decided_at DESC, rowid DESC").all().iterator.map { row =>
+      BlockKey.parse(str(row.block_key)).flatMap(Division.decode(_, stored(row.parts)))
+        .getOrElse(throw IllegalStateException(s"the decision on \"${str(row.block_key)}\" cannot be read"))
     }.toVector
 
-  def saveDecisions(decisions: Vector[Decision]): Unit =
-    atomically(decisions.foreach { d =>
+  def saveDivisions(divisions: Vector[Division]): Unit =
+    atomically(divisions.foreach { d =>
       // Written anew, so of those made in one millisecond the later row is the later one.
       val _ = db.prepare("DELETE FROM decisions WHERE block_key = ?").run(d.key.text)
-      val _ = db.prepare("INSERT INTO decisions (block_key, day, allocation, decided_at) VALUES (?, ?, ?, ?)")
-        .run(d.key.text, d.key.day, DecisionJson.write(d), js.Date.now())
+      val _ = db.prepare("INSERT INTO decisions (block_key, day, parts, decided_at) VALUES (?, ?, ?, ?)")
+        .run(d.key.text, d.key.day, js.JSON.stringify(WireJs.toJs(d.encode)), js.Date.now())
     })
+
+  /** The decisions still kept as how much each thread was to have (see [[PastDecisions]]). */
+  def pastDecisions(): Vector[Decision] =
+    db.prepare("SELECT block_key, parts FROM decisions WHERE parts LIKE '{%'").all().iterator.map { row =>
+      BlockKey.parse(str(row.block_key)).flatMap(key => PastDecisions.decode(key, stored(row.parts)))
+        .getOrElse(throw IllegalStateException(s"the decision on \"${str(row.block_key)}\" cannot be read"))
+    }.toVector
+
+  /** Puts these in place of the same decisions as they were kept, each still made when it was. */
+  def replacePastDecisions(divided: Vector[Division]): Unit =
+    atomically(divided.foreach { d =>
+      val _ = db.prepare("UPDATE decisions SET parts = ? WHERE block_key = ?").run(js.JSON.stringify(WireJs.toJs(d.encode)), d.key.text)
+    })
+
+  private def stored(json: js.Dynamic): Wire = scala.util.Try(js.JSON.parse(str(json))).fold(_ => Wire.Null, WireJs.fromJs(_))
 
   /** The stretches the user left out. A row that names none is an error: passed over, time the user left out would be
     * offered for billing again.
@@ -153,8 +166,8 @@ final class Store(db: SqliteDb):
     val _ = db
       .prepare(
         """INSERT INTO submissions
-          |  (id, root_thread_id, threads, billed, project_id, project_name, task_id, task_name, customer_id, customer_name, created_at, spans_are_billed)
-          |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""".stripMargin
+          |  (id, root_thread_id, threads, billed, project_id, project_name, task_id, task_name, customer_id, customer_name, created_at)
+          |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin
       )
       .run(
         s.id,
@@ -170,23 +183,6 @@ final class Store(db: SqliteDb):
         s.createdAt
       )
   }
-
-  /** The submissions to Zoho whose spans are still whole stretches (see [[PastSends]]), by id. */
-  def pastSends(): Vector[(String, PastSends.Past)] =
-    db.prepare("SELECT * FROM submissions WHERE billed = 1 AND spans_are_billed = 0").all().toVector.map(submissionRow).map { s =>
-      val billed = db.prepare("SELECT day, minutes, exact_ms FROM submission_entries WHERE submission_id = ?").all(s.id).iterator.map(row =>
-        str(row.day) -> PastSends.Billed(number(row.minutes).fold(0L)(_.toLong), number(row.exact_ms).map(_.toLong))
-      ).toMap
-      s.id -> PastSends.Past(s.createdAt.toLong, s.spans, billed)
-    }
-
-  /** Records what each of these submissions really billed, in place of the whole stretches. */
-  def correctSpans(corrected: Vector[(String, Vector[Span])]): Unit =
-    atomically(corrected.foreach { (id, spans) =>
-      val _ = db.prepare("DELETE FROM submission_spans WHERE submission_id = ?").run(id)
-      addSpans(id, spans)
-      val _ = db.prepare("UPDATE submissions SET spans_are_billed = 1 WHERE id = ?").run(id)
-    })
 
   /** Records what the submission billed for a day; `exactMs` is the recorded time those minutes were rounded from. */
   def recordEntry(submissionId: String, e: SubmissionEntry, exactMs: Long): Unit =
@@ -395,27 +391,9 @@ object Store:
     // (null) for entries from before. An entry that billed no minutes has no Zoho entry: its time_entry_id is ''.
     "ALTER TABLE submission_entries ADD COLUMN exact_ms REAL",
     // Whether a submission's spans are exactly the time it billed. Those from before covered whole stretches, with time
-    // in them that was decided for other threads; they are corrected once, from the decisions (see PastSends).
-    "ALTER TABLE submissions ADD COLUMN spans_are_billed INTEGER NOT NULL DEFAULT 0"
+    // in them that was decided for other threads; they were corrected once, from the decisions.
+    "ALTER TABLE submissions ADD COLUMN spans_are_billed INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE submissions DROP COLUMN spans_are_billed",
+    // A decision names the moments each thread got, not how much each was to have; PastDecisions turns those from before.
+    "ALTER TABLE decisions RENAME COLUMN allocation TO parts"
   )
-
-/** What was decided of a stretch, as stored: the allocation's wire form as a JSON string, or `{"kind":"undecided"}` for
-  * one opened again.
-  */
-object DecisionJson:
-  private val Undecided = Wire.obj("kind" -> Wire.Str("undecided"))
-
-  def write(decision: Decision): String =
-    js.JSON.stringify(WireJs.toJs(decision.allocation.fold(Undecided)(_.encode)))
-
-  def parse(key: BlockKey, text: String): Option[Decision] =
-    scala.util.Try(js.JSON.parse(text)).toOption.map(WireJs.fromJs).flatMap {
-      case Undecided => Some(Decision(key, None))
-      // A split from before it had to say what nobody gets.
-      case old if old.field("ms").nonEmpty && old.field("nobodyMs").isEmpty =>
-        old.field("ms").flatMap(_.asObj).map(_.map((t, ms) => t -> ms.asNum.map(_.toLong))).filter(_.forall(_._2.nonEmpty)).map { ms =>
-          val gets = ms.map((t, v) => t -> v.get).toMap
-          Decision(key, Some(Allocation.of(gets, math.max(0L, key.end - key.start - gets.values.sum))))
-        }
-      case v         => Allocation.decode(v).map(a => Decision(key, Some(a)))
-    }

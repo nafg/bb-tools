@@ -7,7 +7,7 @@ private final case class Ledgers(
   recording: Vector[DayInterval],
   covering: Vector[CoveredBy] = Vector.empty,
   struck: Vector[Span] = Vector.empty,
-  decisions: Vector[Decision] = Vector.empty):
+  divisions: Vector[Division] = Vector.empty):
 
   val books: Books = Books.of(Books.Sources(
     recording,
@@ -15,15 +15,18 @@ private final case class Ledgers(
     messageTimes = Map.empty,
     covering,
     Coverage.of(struck),
-    decisions,
+    divisions,
     traces = Map.empty,
     bills = Ledgers.Threads.toSet
   ))
 
   def unbilled(thread: String): Vector[LedgerStretch] = books.stretchesOf(thread).filter(_.state == StretchState.Unbilled)
 
-  def decide(key: BlockKey, allocation: Allocation): Ledgers =
-    copy(decisions = Decision(key, Some(allocation)) +: decisions.filterNot(_.key == key))
+  /** The books with it decided, or as they are when it may not be. */
+  def decide(key: BlockKey, allocation: Option[Allocation]): Ledgers =
+    books.divide(Decision(key, allocation)).fold(_ => this, d => copy(divisions = d +: divisions.filterNot(_.key == key)))
+
+  def decide(key: BlockKey, allocation: Allocation): Ledgers = decide(key, Some(allocation))
 
   /** The thread's unbilled time, sent when nothing in it waits for a decision. */
   def send(thread: String): Ledgers =
@@ -80,7 +83,7 @@ class BooksTest extends munit.ScalaCheckSuite:
           l.decide(b.key, allocation(b, how))
       case Act.Undecide(which)         => 
         if l.books.shared.isEmpty then l
-        else l.copy(decisions = Decision(l.books.shared(which % l.books.shared.size).key, None) +: l.decisions)
+        else l.decide(l.books.shared(which % l.books.shared.size).key, None)
       case Act.Send(t)                 => l.send(t)
       case Act.Settle(t)               =>
         l.copy(covering = l.covering ++ l.unbilled(t).map(s => CoveredBy(s"s${l.covering.size}", billed = false, Span(t, s.window.start, s.window.end))))
@@ -167,6 +170,19 @@ class BooksTest extends munit.ScalaCheckSuite:
       }
     }
 
+  /** Who has each instant. */
+  private def holders(l: Ledgers): Map[Long, Holder] =
+    l.books.ownership.stretches.flatMap(_.parts).flatMap(p => (p.start until p.end).map(_ -> p.holder)).toMap
+
+  property("a send, and the undoing of any send, changes who has no time but the time that was sent"):
+    everywhere { l =>
+      l.covering.filter(_.billed).map(_.submissionId).distinct.forall { id =>
+        val (undone, rest) = l.covering.partition(_.submissionId == id)
+        val without        = holders(l.copy(covering = rest))
+        holders(l).forall((i, holder) => undone.exists(c => c.span.start <= i && i < c.span.end) || without(i) == holder)
+      }
+    }
+
   property("undoing a send brings back exactly what was there before it"):
     everywhere(l => Threads.forall { t =>
       val sent = l.send(t)
@@ -178,8 +194,8 @@ class BooksTest extends munit.ScalaCheckSuite:
       ls.forall(l =>
         l.books.shared.forall { b =>
           val a     = allocation(b, how)
-          val saved = l.decide(b.key, a).books.shared.find(_.key == b.key)
-          saved.contains(b.decided(Some(a)))
+          def saved = l.decide(b.key, a).books.shared.find(_.key == b.key)
+          l.books.divide(Decision(b.key, Some(a))).isLeft || saved.contains(b.decided(Some(a)))
         }
       )
     }
@@ -190,6 +206,14 @@ class BooksTest extends munit.ScalaCheckSuite:
     assertEquals(l.covering.map(_.span), Vector(Span("a", at(0), at(10)), Span("a", at(20), at(30))))
     assertEquals(l.unbilled("b").map(s => (s.key, minutes(s.ownMs))), Vector(s"b|${at(10)}|${at(20)}" -> 10L))
     assertEquals(l.books.plan(l.unbilled("b")).totalsByDay, Map(Day -> 600_000L))
+
+  test("sending one side of a split leaves the other its side, also where only the one was there for some of it"):
+    val shared = BlockKey(Day, at(0), at(20), Set("a", "b"))
+    val split  = Allocation.Portions(Map("a" -> 6 * 60_000L, "b" -> 14 * 60_000L), nobodyMs = 0)
+    val l      = Ledgers(Vector(span("a", 0, 20), span("b", 0, 20))).decide(shared, split).copy(recording = Vector(span("a", 0, 5), span("a", 10, 20), span("b", 0, 20)))
+    val before = l.unbilled("a").map(_.own)
+    assertEquals(l.send("b").unbilled("a").map(_.own), before)
+    assertEquals(l.send("b").books.shared.map(_.undecidedMs).sum, 0L)
 
   test("time recorded for a thread after another was sent for it is not asked about, and not billed again"):
     val sent = Ledgers(Vector(span("a", 0, 30))).send("a")
@@ -216,7 +240,7 @@ class BooksTest extends munit.ScalaCheckSuite:
       .decide(BlockKey(Day, at(8), at(20), Set("a", "b")), Allocation.WholeTo("b"))
     val whole  = pieces.books.shared.head
     assertEquals(whole.undecidedMs, 0L)
-    assertEquals(pieces.copy(decisions = Decision(whole.key, None) +: pieces.decisions).books.shared.map(b => minutes(b.undecidedMs)), Vector(20L))
+    assertEquals(pieces.decide(whole.key, None).books.shared.map(b => minutes(b.undecidedMs)), Vector(20L))
 
   test("one thread's window with time given away in it is one stretch, before and after it is sent"):
     val l = Ledgers(Vector(span("a", 0, 30), span("b", 10, 20))).decide(BlockKey(Day, at(10), at(20), Set("a", "b")), Allocation.WholeTo("b"))
@@ -262,14 +286,13 @@ class BooksTest extends munit.ScalaCheckSuite:
     val before = Ledgers(Vector(span("a", 0, 10), span("b", 0, 10)))
     val after  = before.copy(recording = Vector(span("a", 0, 15), span("b", 0, 15)))
     val asked  = Decision(before.books.shared.head.key, Some(Allocation.WholeTo("a")))
-    assertEquals(after.books.accepts(asked), Right(asked))
-    val books  = after.decide(asked.key, Allocation.WholeTo("a")).books
+    val books  = after.decide(asked.key, asked.allocation).books
     assertEquals(books.shared.map(b => (b.shares, minutes(b.undecidedMs))), Vector((Map("a" -> 10 * 60_000L), 5L)))
 
   test("a split that does not account for all of a stretch, or gives away what was sent of it, is refused"):
     val sent = Ledgers(Vector(span("a", 0, 10), span("b", 0, 10)), covering = Vector(CoveredBy("s1", billed = true, Span("a", at(0), at(6)))))
     val key  = BlockKey(Day, at(0), at(10), Set("a", "b"))
-    def asked(a: Allocation) = sent.books.accepts(Decision(key, Some(a)))
+    def asked(a: Allocation) = sent.books.divide(Decision(key, Some(a)))
     assert(asked(Allocation.Portions(Map("b" -> 60_000L), nobodyMs = 0)).isLeft)
     assert(asked(Allocation.Portions(Map("b" -> 8 * 60_000L), nobodyMs = 2 * 60_000L)).isLeft)
     assert(asked(Allocation.WholeTo("b")).isRight)

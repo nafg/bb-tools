@@ -9,7 +9,7 @@ import activitycore.Window
 final class Books private (val sources: Books.Sources):
   import sources.*
 
-  val ownership: Ownership = Ownership.of(recording, covering.filter(_.billed).map(_.span), decisions)
+  val ownership: Ownership = Ownership.of(recording, covering.filter(_.billed).map(_.span), divisions)
 
   /** Every stretch of the threads that still exist. */
   val stretches: Vector[LedgerStretch] =
@@ -47,33 +47,37 @@ final class Books private (val sources: Books.Sources):
       sentFor = of { case Holder.Sent(t) => t }
     )
 
-  /** The time `key` names, where the threads it names, and no others, were attended all through it. A stretch still
-    * growing is found by how it was, too.
+  /** Who has the time `key` names, where the threads it names, and no others, were attended all through it. A stretch
+    * still growing is found by how it was, too.
     */
-  private def sharedAt(key: BlockKey): Option[SharedBlock] =
+  private def heldAt(key: BlockKey): Option[Vector[Held]] =
     ownership.stretches.find(s =>
       s.block.day == key.day && s.block.threadIds == key.threadIds && s.block.start <= key.start && key.end <= s.block.end
-    ).map(s =>
-      sharedBlock(
-        OverlapBlock(key.day, key.start, key.end, key.threadIds),
-        s.parts.filter(p => p.start < key.end && p.end > key.start)
-          .map(p => p.copy(start = math.max(p.start, key.start), end = math.min(p.end, key.end)))
-      )
-    ).filter(_.unsentMs > 0)
+    ).map(
+      _.parts.filter(p => p.start < key.end && p.end > key.start)
+        .map(p => p.copy(start = math.max(p.start, key.start), end = math.min(p.end, key.end)))
+    )
 
-  /** The decision as it may be stored, or why it may not be made. What was sent stands, so it can only be about what
+  /** The decision as it is to be kept, or why it may not be made. What was sent stands, so it can only be about what
     * that leaves.
     */
-  def accepts(decision: Decision): Either[String, Decision] =
+  def divide(decision: Decision): Either[String, Division] =
+    val key  = decision.key
+    val span = OverlapBlock(key.day, key.start, key.end, key.threadIds)
     for
-      block <- sharedAt(decision.key).toRight("that time is not shared as it was, or all of it was sent; look at it again")
-      valid <- decision.allocation.fold(Right(None): Either[String, Option[Allocation]])(Allocation.validate(_, block.block).map(Some(_)))
-      _     <- Either.cond(
-                 valid.forall(_.ofUnsent(block.durationMs, block.sentFor).nonEmpty),
-                 (),
-                 "that gives away more than what was already sent of the stretch leaves"
-               )
-    yield decision.copy(allocation = valid)
+      parts <- heldAt(key).filter(ps => sharedBlock(span, ps).unsentMs > 0)
+                 .toRight("that time is not shared as it was, or all of it was sent; look at it again")
+      made  <- decision.allocation.fold(Right(Division(key, Vector.empty)): Either[String, Division]) { asked =>
+                 val sent = parts.collect { case Held(s, e, Holder.Sent(t)) => Division.Part(s, e, Some(t)) }
+                 for
+                   valid   <- Allocation.validate(asked, span)
+                   amounts <- valid.ofUnsent(span.durationMs, sharedBlock(span, parts).sentFor)
+                                .toRight("that gives away more than what was already sent of the stretch leaves")
+                 yield
+                   val free = Ranges.minus((key.start, key.end), sent.map(p => (p.start, p.end)))
+                   Division(key, (sent ++ Division.handOut(free, amounts)).sortBy(_.start))
+               }
+    yield made
 
   private val sharedByDay = shared.groupBy(_.block.day)
 
@@ -109,7 +113,7 @@ object Books:
     covering: Vector[CoveredBy],
     struck: Coverage,
     /** The latest first. */
-    decisions: Vector[Decision],
+    divisions: Vector[Division],
     traces: Map[String, Vector[ZohoTrace]],
     /** The threads that are client work. */
     bills: Set[String])

@@ -19,6 +19,9 @@ parent design thread; dates are 2026.
   out beside the recording, in several places, and a send claimed whole stretches. So time given to one thread vanished
   once the other thread's stretch was sent. Now `Books.of` divides the recording, a send records exactly the time it
   billed, and everything else is a view of that. A new number about time belongs there, not in a screen.
+- **A decision keeps which moments each thread got, not how many minutes** (Dec 2026). Minutes had to be laid out over the
+  stretch again after every send, and when a thread turned out to have been there alone for part of it, they no longer
+  fit, and time already decided was open again. Moments are chosen once, when the decision is made (`Books.divide`).
 - **A send names the exact time confirmed** (Dec 2026), not a moment or a set of stretches to work out again, so nothing
   recorded or decided meanwhile can get into it.
 - **Time shared by two or more threads always needs a decision**, with one explicit action for "all to the one client

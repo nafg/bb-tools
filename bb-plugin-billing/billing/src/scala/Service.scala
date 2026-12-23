@@ -445,7 +445,7 @@ final class Service(
     calendar().zip(recording(0L, now, fresh)).flatMap {
       case (_, Left(error))                     => Future.successful(Left(error))
       case ((cal, zoneSource), Right(recorded)) =>
-        if zoneSource == ZoneSource.Zoho then correctPastSends(cal)
+        dividePastDecisions(recorded)
         val everyones = Intervals.splitByDay(recorded, cal)
         val threads   = everyones.map(_.threadId).distinct
         val long      = everyones.filter(i => Windows.mayBeCut(Window(i.threadId, i.day, i.start, i.end))).map(_.threadId).toSet
@@ -480,25 +480,19 @@ final class Service(
               msgs.map((t, said) => t -> said.filter(_.speaker == Speaker.User).map(_.at)),
               submissions.flatMap(s => s.spans.map(CoveredBy(s.id, billed = s.sentTo.isDefined, _))),
               Coverage.of(store.leftOut()),
-              store.decisions().map(_._1),
+              store.divisions(),
               traces = raw.map((t, own) => t -> timerTraces(own, inZoho(targets(t))._1, live.filter(_.threadId == t), cal)),
               bills = targets.keySet
             ))
           ))
     }
 
-  /** Puts right, once, what submissions from before they recorded exactly what they billed say they billed. */
-  private def correctPastSends(cal: IntlCalendar): Unit =
-    val past = store.pastSends()
+  /** Fixes, once, which moments the decisions gave that were kept as how much each thread was to have. */
+  private def dividePastDecisions(recorded: Vector[Interval]): Unit =
+    val past = store.pastDecisions()
     if past.nonEmpty then
-      val decisions = store.decisions()
-      val corrected = past.map((id, p) => id -> PastSends.corrected(p, decisions, cal))
-      corrected.foreach((id, days) =>
-        days.filterNot(_.certain).foreach(d =>
-          bb.log.info(s"submission $id billed time on ${d.day} that was decided for another thread; that time stays with it")
-        )
-      )
-      store.correctSpans(corrected.map((id, days) => id -> days.flatMap(_.spans)))
+      val sent = store.submissionsOf(None).filter(_.sentTo.isDefined).flatMap(_.spans)
+      store.replacePastDecisions(past.map(PastDecisions.divided(_, recorded, sent)))
 
   /** A thread's Zoho timer runs, one it left running measured by the time Zoho logged for its entry: logged time, not
     * clock time, since it may have paused. That entry is dated the day the timer started.
@@ -948,10 +942,10 @@ final class Service(
   /** Stores the decisions, all of them or, when one may not be made, none. */
   def decide(decisions: Vector[Decision]): Future[Either[String, Unit]] =
     reading().map(_.flatMap { r =>
-      decisions.map(r.books.accepts).foldLeft(Right(Vector.empty): Either[String, Vector[Decision]])((done, d) =>
+      decisions.map(r.books.divide).foldLeft(Right(Vector.empty): Either[String, Vector[Division]])((done, d) =>
         for before <- done; one <- d yield before :+ one
       ).map { valid =>
-        store.saveDecisions(valid)
+        store.saveDivisions(valid)
         changes(valid.map(d => Change.Decided(d.key))*)
       }
     })

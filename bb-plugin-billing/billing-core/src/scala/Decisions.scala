@@ -104,17 +104,8 @@ object Allocation:
         else Right(of(ms, nobodyMs))
       case other                                           => Right(other)
 
-/** What the user said of a shared stretch: how its time is divided, or (none) that this is open again. */
-final case class Decision(key: BlockKey, allocation: Option[Allocation]):
-  /** Whether it settles whose a moment is in which `threads` were attended: it knew of all of them, and everyone it
-    * gives time to is among them.
-    */
-  def appliesTo(threads: Set[String]): Boolean =
-    threads.subsetOf(key.threadIds) && allocation.forall {
-      case Allocation.WholeTo(t)      => threads(t)
-      case Allocation.Portions(ms, _) => ms.keySet.subsetOf(threads)
-      case Allocation.Nobody          => true
-    }
+/** What the user says of a shared stretch: how its time is to be divided, or (none) that this is open again. */
+final case class Decision(key: BlockKey, allocation: Option[Allocation])
 
 /** A shared stretch as the user decides it: which of its threads bill, and who has its time. `shares` is what each
   * thread has of it, of which `sentFor` was sent to Zoho and so is no longer decided; `nobodyMs` is decided to be
