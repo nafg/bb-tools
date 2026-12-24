@@ -203,6 +203,15 @@ trait ReviewPageProps extends js.Object:
   /** The last ones, oldest first. */
   val events: js.Array[RealtimeEventJs]
 
+/** The `billing-shared` message directive: the thread whose shared stretches it shows. */
+trait SharedToDecideProps extends js.Object:
+  val threadId: String
+  val call: RpcCall
+  val openThread: js.Function1[String, Unit]
+
+  /** The last ones, oldest first. */
+  val events: js.Array[RealtimeEventJs]
+
 trait AssignPanelProps extends js.Object:
   val threadId: String
   val call: RpcCall
@@ -304,6 +313,10 @@ trait SessionRefJs extends js.Object:
 
   /** Unbilled time on threads that bill, in this session. */
   val unbilledMs: Double
+
+/** The shared stretches a thread's time waits on: `billingcore.SharedBlock`s in their wire form. */
+trait SharedToDecideJs extends js.Object:
+  val shared: js.Array[js.Any]
 
 trait SessionScreenJs extends js.Object:
   val timeZone: String

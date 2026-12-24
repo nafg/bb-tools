@@ -64,6 +64,12 @@ every thread of it there); else not client work.
   getting what the others leave (`nobody=rest` when nobody should); `--nobody`
   bills none. `bb billing settle-all <thread>` gives every stretch that has
   exactly one client thread to it. `bb billing unsettle <key>` takes one back.
+- To let the user decide a thread's shared stretches without leaving the
+  thread, put `::billing-shared{thread="<thread id>"}` on a line of its own
+  in your reply. It shows the stretches that thread's unbilled time (with its
+  subthreads that bill with it) waits on, and the timeline to decide them on,
+  kept up to date while it is on screen. It does not wait for the user: run
+  `bb billing plan` again later to see whether any are left.
 - `bb billing notes <thread> <yyyy-MM-dd> <text>` replaces one entry's notes.
 - Before sending, run `bb billing plan <thread> --summaries`, with the same
   `--keys` if only some stretches will go. Otherwise the client's notes are

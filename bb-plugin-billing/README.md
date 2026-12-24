@@ -21,9 +21,12 @@ backend, and `app.tsx` is a thin React shell over the linked frontend
   store of decisions and pushed entries, the activity-recorder bridge, thread
   metadata access, the RPC, and the `bb billing` CLI.
 - `billing-app/` — frontend (scalajs-react): the Billing page (to bill,
-  sessions, clients, projects), the per-thread Billing panel, and the
-  confirmation form an agent's send opens.
-- `app.tsx` — registers the page (`navPanel`) and the thread panel.
+  sessions, clients, projects), the per-thread Billing panel, the
+  confirmation form an agent's send opens, and the shared stretches an
+  agent's message shows.
+- `app.tsx` — registers the page (`navPanel`), the thread panel, the
+  confirmation form (`pendingInteraction`) and the `billing-shared` message
+  directive.
 
 ## Build and install
 
@@ -168,6 +171,19 @@ session is in the page's address, so a reload keeps it.
   nobody unnoticed. A decision is kept as the exact moments each thread got,
   chosen when it is made, so a later send or recording never moves them. "Give each to its only client thread" decides every
   stretch that has exactly one.
+  A decision says how the stretch was divided on the screen it was made on.
+  If it has been divided otherwise since, say on another screen, the decision
+  is refused and the screen reads it again, so a screen that is out of date
+  never undoes a later decision.
+- **Shared time in a message**: an agent that writes
+  `::billing-shared{thread="<thread id>"}` on a line of its reply (without
+  `thread`, the thread the message is in) shows there the shared stretches
+  that thread's unbilled time, and that of the threads under it that bill with
+  it, waits on: how many and how long, and "Decide them here", which opens
+  each area of them in turn on the same timeline as above. It reads them again
+  whenever billing changes while it is on screen, and when it comes back on
+  screen; once none is left it says the thread's time can be billed. Wrap-up
+  shows it when a thread cannot be billed until its shared time is decided.
 - **Already in Zoho on these dates, not from bb**: Zoho's own entries on the
   days of a send, for checking against double billing.
 
@@ -219,7 +235,8 @@ in the plugin's skill: `status`, `pending`, `threads`, `plan`, `exclude`,
 `undo`, `audit`, `submissions`, `assign`, `unbillable`, `clear`, `mapping`,
 `projects`, `project-zoho`, `project-unbillable`, `clients`, and `report`.
 Sending from an agent goes through the `billing_send_thread` tool: it shows the plan in the thread's composer
-and writes to Zoho only when the user confirms there.
+and writes to Zoho only when the user confirms there. An agent shows the user the shared time a thread waits on,
+to decide in the thread, with the `billing-shared` directive (above).
 
 Every send, from the page, the CLI or an agent, carries what was confirmed:
 where the time goes, and for each entry the exact time, the billed minutes and

@@ -21,6 +21,7 @@ object Reply:
   sealed trait Outstanding
   sealed trait Audit
   sealed trait SessionScreen
+  sealed trait SharedToDecide
 
 /** Everything the page can ask the plugin: one case per method, carrying exactly the input that method needs. The wire
   * form is `(method, input)`; `encode` and `decode` are the only two places that know its field names.
@@ -33,6 +34,11 @@ enum BillingRpc[Reply]:
     * session holding `at`, else the oldest with time to bill.
     */
   case SessionScreen(at: Option[Long]) extends BillingRpc[Reply.SessionScreen]
+
+  /** The shared stretches that stop the thread's unbilled time, and that of the threads under it that bill with it, from
+    * being sent until they are decided.
+    */
+  case SharedToDecide(threadId: String) extends BillingRpc[Reply.SharedToDecide]
 
   /** Prices the draft: the entries with their notes, and what stops a send. */
   case Draft(threadId: String, subthreads: Boolean, pick: DraftPick) extends BillingRpc[Reply.Plan]
@@ -102,7 +108,7 @@ enum BillingRpc[Reply]:
       case SetExcluded(_, _) | Decide(_) | Settle(_, _) |
           SubmitEntries(_, _) | Undo(_) | Assign(_, _, _) | MarkUnbillable(_) | ClearMapping(_) |
           SetProjectMapping(_, _) | SetProjectNotClientWork(_, _) => true
-      case Overview(_) | SessionScreen(_) | Draft(_, _, _) | Summarize(_, _, _) |
+      case Overview(_) | SessionScreen(_) | SharedToDecide(_) | Draft(_, _, _) | Summarize(_, _, _) |
           SetNotes(_, _, _) | PrepareEntries(_, _, _) | Audit(_) | Submissions | Catalog(_) | Mapping(_) |
           ProjectMappings | History(_, _, _) | Outstanding => false
 
@@ -117,6 +123,7 @@ enum BillingRpc[Reply]:
     this match
       case Overview(since)                   => Wire.obj("since" -> Num(since.toDouble))
       case SessionScreen(at)                 => Wire.obj("at" -> Wire.opt(at.map(a => Num(a.toDouble))))
+      case SharedToDecide(threadId)          => Wire.obj("threadId" -> Str(threadId))
       case Draft(threadId, subthreads, pick) =>
         Wire.obj("threadId" -> Str(threadId), "subthreads" -> Bool(subthreads), "pick" -> pick.encode)
       case Summarize(threadId, subthreads, pick) =>
@@ -127,7 +134,11 @@ enum BillingRpc[Reply]:
         Wire.obj("threadId" -> Str(threadId), "day" -> Str(day.iso), "notes" -> Wire.opt(notes.map(Str.apply)))
       case Decide(decisions)                             =>
         Wire.obj("decisions" -> Wire.Arr(decisions.map(d =>
-          Wire.obj("key" -> Str(d.key.text), "allocation" -> Wire.opt(d.allocation.map(_.encode)))
+          Wire.obj(
+            "key"        -> Str(d.key.text),
+            "allocation" -> Wire.opt(d.allocation.map(_.encode)),
+            "seen"       -> Wire.opt(d.seen.map(_.encode))
+          )
         )))
       case Settle(threadId, time)                        =>
         Wire.obj("threadId" -> Str(threadId), "windowKeys" -> Wire.strings(time.map(_.key)))
@@ -195,6 +206,7 @@ object BillingRpc:
   val methods: Vector[String] = Vector(
     "overview",
     "sessionScreen",
+    "sharedToDecide",
     "draft",
     "summarize",
     "setExcluded",
@@ -239,6 +251,7 @@ object BillingRpc:
       case "overview"          =>
         input.field("since").flatMap(_.asNum).map(_.toLong).toRight("since is required").map(Overview.apply)
       case "sessionScreen"     => Right(SessionScreen(input.field("at").flatMap(_.asNum).map(_.toLong)))
+      case "sharedToDecide"    => required("threadId").map(SharedToDecide.apply)
       case "draft"             => for threadId <- required("threadId"); p <- pick yield Draft(threadId, subthreads, p)
       case "summarize"         =>
         for threadId <- required("threadId"); p <- pick yield Summarize(threadId, subthreads, p)
@@ -254,7 +267,10 @@ object BillingRpc:
             allocation <- d.field("allocation").fold(Right(None))(a =>
                             Allocation.decode(a).map(Some(_)).toRight("allocation must be wholeTo, portions, or nobody")
                           )
-          yield Decision(key, allocation)
+            seen       <- d.field("seen").fold(Right(None))(s =>
+                            SeenDivision.decode(s).map(Some(_)).toRight("seen must say how the stretch was divided")
+                          )
+          yield Decision(key, allocation, seen)
         ).map(Decide(_))
       case "settle"            =>
         for threadId <- required("threadId"); time <- spans yield Settle(threadId, time)

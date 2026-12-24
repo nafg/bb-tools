@@ -132,7 +132,7 @@ object SessionsView:
   private val savedDrafts = scala.collection.mutable.Map.empty[Double, Set[StretchId]]
 
   /** What the screen knows of the session's threads: who each is, and which thread's submission each bills through. */
-  private final class Threads(val accts: Vector[ThreadAccount]):
+  private[billingapp] final class Threads(val accts: Vector[ThreadAccount]):
     private val byId                       = accts.map(t => t.threadId -> t).toMap
     def account(id: String): Option[ThreadAccount] = byId.get(id)
     def billing(id: String): Billing       = byId.get(id).fold(Billing.Unmarked)(billingOf)
@@ -175,9 +175,26 @@ object SessionsView:
     shared: Vector[SharedBlock],
     signals: Vector[Signal],
     submissions: Map[String, Double],
-    summarizing: Set[String])
+    summarizing: Set[String]):
+    def title(threadId: String): String = threads.title(threadId)
 
-  private object Screen:
+    /** What it shows comes from: its threads, and the Zoho projects they bill to. */
+    def inputs: Inputs =
+      Inputs(threads.accts.map(_.threadId).toSet ++ stretches.map(_.threadId), threads.accts.flatMap(_.billsTo).map(_.projectId).toSet)
+
+    /** What the decision panel shows of these threads beside their shared time: what was said in them, the user's
+      * messages and the agent's replies, once each; and when each counted as present, as its recorded stretches.
+      */
+    def evidence(of: Set[String]): (Vector[OverlapAreaView.Said], Vector[(String, Long, Long)]) =
+      val theirs = stretches.filter(l => of(l.threadId))
+      val said   = theirs.flatMap(l =>
+        l.messages.filter(m => m.speaker == "User" || m.speaker == "Agent").map(m =>
+          OverlapAreaView.Said(l.threadId, m.at.toLong, m.speaker == "User", m.text.trim)
+        )
+      ).filter(_.text.nonEmpty).distinctBy(m => (m.threadId, m.at, m.byUser))
+      (said, theirs.map(l => (l.threadId, l.start, l.end)))
+
+  private[billingapp] object Screen:
     /** Fails when some of the reply cannot be read. */
     def read(r: SessionScreenJs): Screen =
       Screen(
@@ -304,12 +321,6 @@ object SessionsView:
       $.props.flatMap(p => if p.at == at then read(Read.At(at)) else p.goTo(at.fold("sessions")(a => s"sessions/$a")))
 
     /** What the open session shows comes from: its threads, and the Zoho projects they bill to. */
-    private def screenInputs(screen: Screen): Inputs =
-      val accts = screen.threads.accts
-      Inputs(
-        accts.map(_.threadId).toSet ++ screen.stretches.map(_.threadId),
-        accts.flatMap(_.billsTo).map(_.projectId).toSet
-      )
 
     /** A new screen: the ticks come back from where this session left them, else nothing is ticked. A session just
       * opened starts the lines of its stretches that have none being written.
@@ -386,7 +397,7 @@ object SessionsView:
         case BillingEvent.SummariesFailed(id, why)  =>
           $.modState(st => ended(st, id).copy(error = Some(s"Summaries not written: $why")))
         case BillingEvent.Changed(cs)               =>
-          $.state.flatMap(s => if s.screen.forall(screenInputs(_).affectedByAny(cs)) then reloadCurrent else Callback.empty)
+          $.state.flatMap(s => if s.screen.forall(_.inputs.affectedByAny(cs)) then reloadCurrent else Callback.empty)
 
     /** Opens or closes a thread's bill-to picker, reading the bb projects the first time. */
     private def togglePicker(id: String): Callback =
@@ -1227,13 +1238,8 @@ object SessionsView:
         val nextArea       = (below ++ above).headOption.map(a =>
           $.modState(_.copy(deciding = a.find(_.toDecide).map(_.start)))
         )
-        val threads = area.flatMap(_.threadIds).distinct.toSet
-        // What was said in the area's threads, the user's messages and the agent's replies, once each.
-        val said    = screen.stretches.filter(l => threads(l.threadId)).flatMap(l =>
-          l.messages.filter(m => m.speaker == "User" || m.speaker == "Agent").map(m =>
-            OverlapAreaView.Said(l.threadId, m.at.toLong, m.speaker == "User", m.text.trim)
-          )
-        ).filter(_.text.nonEmpty).distinctBy(m => (m.threadId, m.at, m.byUser))
+        val threads         = area.flatMap(_.threadIds).distinct.toSet
+        val (said, present) = screen.evidence(threads)
         <.div(
           // Clicking outside the panel closes it.
           <.div(^.className := "fixed inset-0 z-[79] bg-black/20", ^.onClick --> close),
@@ -1253,14 +1259,15 @@ object SessionsView:
               title = th.title,
               signals = screen.signals,
               said = said,
-              present = screen.stretches.filter(l => threads(l.threadId)).map(l => (l.threadId, l.start, l.end)),
+              present = present,
               timeZone = tz,
               busy = s.busy,
               // A refused decision says why in the panel, where it was made.
               error = s.error,
               decide = (run, next) => decide(run.decide(next)),
               openThread = p.openThread,
-              close = close
+              close = close,
+              modal = true
             ))
           )
         )

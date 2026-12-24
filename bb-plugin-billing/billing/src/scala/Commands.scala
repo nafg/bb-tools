@@ -55,6 +55,7 @@ type Served[R] = R match
   case Reply.History         => History
   case Reply.Outstanding     => Outstanding
   case Reply.Audit           => Service#Audit
+  case Reply.SharedToDecide  => Vector[SharedBlock]
 
 /** The one door: every request of the contract, from the page, the CLI or the agent, runs here. A failure is a failed
   * future whose message is for the user.
@@ -103,6 +104,7 @@ final class Commands(
           result      <- service.overview(since)
         yield OverviewReply(result, since, status, missing, projectZoho, unbillable, catalog, available)
       case BillingRpc.SessionScreen(at)                     => service.sessionScreen(at).flatMap(orFail)
+      case BillingRpc.SharedToDecide(threadId)              => service.sharedToDecide(threadId).flatMap(orFail)
       case BillingRpc.Draft(threadId, subthreads, pick)     =>
         service.planOf(threadId, subthreads, pick).flatMap(orFail)
       case BillingRpc.Summarize(threadId, subthreads, pick) =>

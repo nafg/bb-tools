@@ -95,13 +95,16 @@ object Json:
     rpc match
       case _: BillingRpc.Overview                       => overview(out)
       case _: BillingRpc.SessionScreen                  => sessionScreen(out)
+      case _: BillingRpc.SharedToDecide                 =>
+        js.Dynamic.literal("shared" -> out.map(b => WireJs.toJs(b.encode)).toJSArray)
       case _: (BillingRpc.Draft | BillingRpc.Summarize) =>
         out match
           case p: PlanResult => planResult(p)
           case _             => ok
       case _: BillingRpc.Settle                         => submission(out)
       case _: BillingRpc.PrepareEntries                 =>
-        js.Dynamic.literal("plans" -> out.map(planResult).toJSArray)
+        val plans: Vector[PlanResult] = out
+        js.Dynamic.literal("plans" -> plans.map(planResult).toJSArray)
       case _: BillingRpc.SubmitEntries                  =>
         val (sent, failure) = out
         js.Dynamic.literal("submissions" -> sent.map(submission).toJSArray, "failure" -> failure.orNull)

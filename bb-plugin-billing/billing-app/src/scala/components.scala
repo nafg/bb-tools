@@ -49,6 +49,7 @@ object ReplyView:
   given Aux[Reply.Ok, js.Any]                             = as
   given Aux[Reply.Overview, OverviewResult]               = as
   given Aux[Reply.SessionScreen, SessionScreenJs]         = as
+  given Aux[Reply.SharedToDecide, SharedToDecideJs]       = as
   given Aux[Reply.Plan, PlanJs]                           = as
   given Aux[Reply.Submission, js.Any]                     = as
   given Aux[Reply.Entries, EntriesJs]                     = as
@@ -902,6 +903,10 @@ object Exports:
   @scala.scalajs.js.annotation.JSExportTopLevel("ReviewPage")
   val reviewPage: js.Function1[ReviewPageProps, js.Any] =
     props => ReviewPage.Component(props).vdomElement.rawElement
+
+  @scala.scalajs.js.annotation.JSExportTopLevel("SharedToDecide")
+  val sharedToDecide: js.Function1[SharedToDecideProps, js.Any] =
+    props => SharedToDecideView.Component(props).vdomElement.rawElement
 
   @scala.scalajs.js.annotation.JSExportTopLevel("AssignPanel")
   val assignPanel: js.Function1[AssignPanelProps, js.Any] =

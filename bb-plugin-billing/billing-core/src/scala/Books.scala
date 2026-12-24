@@ -67,6 +67,11 @@ final class Books private (val sources: Books.Sources):
     for
       parts <- heldAt(key).filter(ps => sharedBlock(span, ps).unsentMs > 0)
                  .toRight("that time is not shared as it was, or all of it was sent; look at it again")
+      _     <- Either.cond(
+                 decision.seen.forall(_ == sharedBlock(span, parts).seen),
+                 (),
+                 "that stretch was decided differently since you looked at it; look at it again"
+               )
       made  <- decision.allocation.fold(Right(Division(key, Vector.empty)): Either[String, Division]) { asked =>
                  val sent = parts.collect { case Held(s, e, Holder.Sent(t)) => Division.Part(s, e, Some(t)) }
                  for

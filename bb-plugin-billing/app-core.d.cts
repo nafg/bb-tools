@@ -33,6 +33,16 @@ export interface SendThreadFormCoreProps {
   cancel: () => void;
 }
 
+export interface SharedToDecideCoreProps {
+  /** The thread whose time, with that of the threads under it that bill with it, waits on the stretches. */
+  threadId: string;
+  call: RpcCall;
+  openThread: (threadId: string) => void;
+  /** The last messages on the billing channel, oldest first. */
+  events: RealtimeEvent[];
+}
+
 export const ReviewPage: React.FC<ReviewPageCoreProps>;
+export const SharedToDecide: React.FC<SharedToDecideCoreProps>;
 export const SendThreadForm: React.FC<SendThreadFormCoreProps>;
 export const AssignPanel: React.FC<AssignPanelCoreProps>;

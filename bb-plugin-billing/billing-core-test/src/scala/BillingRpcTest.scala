@@ -10,6 +10,7 @@ class BillingRpcTest extends FunSuite:
     BillingRpc.Overview(1_700_000_000_000L),
     BillingRpc.SessionScreen(None),
     BillingRpc.SessionScreen(Some(1_700_000_000_000L)),
+    BillingRpc.SharedToDecide("thr_1"),
     BillingRpc.Draft("thr_1", subthreads = true, DraftPick.These(Set(StretchId("thr_1", 5L), StretchId("thr_2", 9L)))),
     BillingRpc.Draft("thr_1", subthreads = true, DraftPick.These(Set.empty)),
     BillingRpc.Summarize("thr_1", subthreads = true, DraftPick.AllUnbilled),
@@ -20,7 +21,9 @@ class BillingRpcTest extends FunSuite:
       Decision(key, Some(Allocation.Portions(Map("a" -> 600_000L), nobodyMs = 1_000L))),
       Decision(key, Some(Allocation.WholeTo("a"))),
       Decision(key, Some(Allocation.Nobody)),
-      Decision(key, None)
+      Decision(key, None),
+      Decision(key, Some(Allocation.WholeTo("b")), Some(SeenDivision(Map("a" -> 400L), nobodyMs = 100L))),
+      Decision(key, None, Some(SeenDivision(Map.empty, nobodyMs = 0L)))
     )),
     BillingRpc.Settle("thr_1", Vector(Span("thr_1", 5L, 9L), Span("thr_2", 9L, 12L))),
     BillingRpc.PrepareEntries("thr_1", subthreads = true, DraftPick.These(Set(StretchId("thr_1", 5L)))),

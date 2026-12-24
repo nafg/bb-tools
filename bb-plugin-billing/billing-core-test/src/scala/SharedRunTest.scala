@@ -45,6 +45,12 @@ class SharedRunTest extends ScalaCheckSuite:
       decided(run, next).foreach(b => assert(b.shares.getOrElse("a", 0L) >= b.sentFor("a")))
     }
 
+  property("each decision of a run is made on its stretch as the run has it"):
+    val next = Gen.oneOf(None, Some(Allocation.Nobody), Some(Allocation.Portions(Map("b" -> 1L), nobodyMs = 0)))
+    Prop.forAll(runs(sent = true), next) { (run, next) =>
+      run.decide(next).foreach(d => assertEquals(d.seen, run.blocks.find(_.key == d.key).map(_.seen)))
+    }
+
   test("stretches are run together only where they touch, with the same threads divided the same way"):
     def block(start: Long, end: Long, of: Set[String] = threads) =
       SharedBlock(OverlapBlock("2026-12-01", start, end, of), Set("a"), Map.empty, 0, Map.empty)

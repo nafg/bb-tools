@@ -54,7 +54,11 @@ object OverlapAreaView:
     /** Says who gets a stretch (none: open again). */
     decide: (SharedRun, Option[Allocation]) => Callback,
     openThread: String => Callback,
-    close: Callback)
+    close: Callback,
+    /** Shown over the page, where Escape closes it; else it sits among other content, such as in a message, where
+      * Escape is left to the page.
+      */
+    modal: Boolean)
 
   /** `splitting` is the start of the stretch whose split form is open. */
   final case class State(splitting: Option[Long])
@@ -176,32 +180,36 @@ object OverlapAreaView:
     private val onKey: js.Function1[dom.KeyboardEvent, Unit] = e =>
       if e.key == "Escape" then $.props.flatMap(_.close).runNow()
 
-    def listen: Callback = Callback(dom.window.addEventListener("keydown", onKey))
+    def listen: Callback   = $.props.flatMap(p => Callback(dom.window.addEventListener("keydown", onKey)).when_(p.modal))
     def unlisten: Callback = Callback(dom.window.removeEventListener("keydown", onKey))
 
-    /** Scrolls the timeline to the next stretch still to decide below what is in view, else the first. */
-    private def nextToDecide(e: ReactMouseEvent): Callback =
-      Callback {
-        val dialog = e.currentTarget.asInstanceOf[dom.Element].closest("[data-overlap-area]")
-        val body   = dialog.querySelector("[data-overlap-body]")
-        val bands  = dialog.querySelectorAll("[data-to-decide=true]")
-        val top    = body.getBoundingClientRect().top
-        val all    = (0 until bands.length).map(bands(_))
-        all.find(_.getBoundingClientRect().top > top + 80).orElse(all.headOption)
-          .foreach(center)
-      }
+    /** This view's own element; another may be on the page too. */
+    private val root = Ref[dom.html.Element]
 
-    private def center(band: dom.Element): Unit =
-      band.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal("block" -> "center"))
+    private def body: Option[dom.Element] = root.get.runNow().map(_.querySelector("[data-overlap-body]"))
+
+    /** Scrolls the timeline to the next stretch still to decide below what is in view, else the first. */
+    private def nextToDecide: Callback =
+      Callback(body.foreach { body =>
+        val bands = body.querySelectorAll("[data-to-decide=true]")
+        val top   = body.getBoundingClientRect().top
+        val all   = (0 until bands.length).map(bands(_))
+        all.find(_.getBoundingClientRect().top > top + 80).orElse(all.headOption).foreach(center(body, _))
+      })
+
+    /** Scrolls the timeline, and nothing around it, so that `band` is in the middle of it. */
+    private def center(body: dom.Element, band: dom.Element): Unit =
+      val (b, of) = (band.getBoundingClientRect(), body.getBoundingClientRect())
+      body.scrollTop += (b.top + b.height / 2) - (of.top + of.height / 2)
 
     /** Scrolls the timeline to the stretch it was opened at. */
     def showOpened: Callback =
-      $.props.map { p =>
-        val bands = dom.document.querySelectorAll("[data-overlap-area] [data-stretch]")
+      $.props.map(p => body.foreach { body =>
+        val bands = body.querySelectorAll("[data-stretch]")
         (0 until bands.length).map(bands(_))
           .find(band => p.openAt.flatMap(at => p.shared.find(_.covers(at))).exists(_.start.toString == band.getAttribute("data-stretch")))
-          .foreach(center)
-      }
+          .foreach(center(body, _))
+      })
 
     /** The band's right edge: how long the stretch is, what was decided, and the choices no column makes. */
     private def bandEnd(p: Props, s: State, run: SharedRun): VdomNode =
@@ -372,7 +380,7 @@ object OverlapAreaView:
           ).when(clickable)
         )
 
-      <.div(
+      <.div.withRef(root)(
         VdomAttr("data-overlap-area") := "",
         ^.className := "flex min-h-0 flex-1 flex-col",
         // Always in view, however far the timeline is scrolled.
@@ -388,7 +396,7 @@ object OverlapAreaView:
             <.button(
               ^.`type`    := "button",
               ^.className := buttonClass,
-              ^.onClick ==> nextToDecide,
+              ^.onClick --> nextToDecide,
               "Next to decide ↓"
             ).when(toDecide > 0),
             p.nextArea.filter(_ => toDecide == 0).map(next =>
@@ -398,7 +406,7 @@ object OverlapAreaView:
               ^.`type`    := "button",
               ^.className := buttonClass + " ml-auto",
               ^.onClick --> p.close,
-              "Close (Esc)"
+              if p.modal then "Close (Esc)" else "Hide"
             )
           ),
           key,

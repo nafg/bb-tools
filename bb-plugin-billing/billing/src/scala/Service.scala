@@ -723,6 +723,12 @@ final class Service(
   private def picked(r: Reading, root: String, subthreads: Boolean, pick: DraftPick): Vector[LedgerStretch] =
     pick.of(coveredBy(r, root, subthreads).flatMap(r.books.stretchesOf).sortBy(l => (l.window.start, l.window.threadId)))
 
+  /** The shared stretches that stop the unbilled time of `root`, and of the threads under it that bill with it, from
+    * being sent until they are decided.
+    */
+  def sharedToDecide(root: String): Future[Either[String, Vector[SharedBlock]]] =
+    reading(Vector(root)).map(_.map(r => r.books.plan(picked(r, root, subthreads = true, DraftPick.AllUnbilled)).undecided))
+
   /** Writes the missing lines of the draft `pick` names on the ledger, and the notes of its days. */
   def summarize(root: String, subthreads: Boolean, pick: DraftPick): Future[Either[String, Unit]] =
     reading(Vector(root)).flatMap {

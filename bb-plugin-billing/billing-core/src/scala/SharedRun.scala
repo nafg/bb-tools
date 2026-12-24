@@ -34,12 +34,16 @@ final case class SharedRun private (blocks: Vector[SharedBlock]):
 
   def covers(at: Long): Boolean = start <= at && at < end
 
-  /** The decisions, one for each stretch, that divide it as `next` says (none: open again). */
+  /** The decisions, one for each stretch, that divide it as `next` says (none: open again), each made on the stretch as
+    * this run has it.
+    */
   def decide(next: Option[Allocation]): Vector[Decision] =
-    next match
+    val seen = blocks.map(b => b.key -> b.seen).toMap
+    val made = next match
       case Some(split: Allocation.Portions) =>
         Allocation.spread(split, blocks.map(b => b.key -> b.durationMs)).map((key, a) => Decision(key, Some(a)))
       case _                                => blocks.map(b => Decision(b.key, next))
+    made.map(d => d.copy(seen = seen.get(d.key)))
 
 object SharedRun:
   /** `blocks`, run together where they follow one another. */

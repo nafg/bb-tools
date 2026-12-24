@@ -289,6 +289,14 @@ class BooksTest extends munit.ScalaCheckSuite:
     val books  = after.decide(asked.key, asked.allocation).books
     assertEquals(books.shared.map(b => (b.shares, minutes(b.undecidedMs))), Vector((Map("a" -> 10 * 60_000L), 5L)))
 
+  test("a decision made on a stretch as it was before it was decided otherwise is refused, and one made on it as it is now is not"):
+    val ledgers = Ledgers(Vector(span("a", 0, 10), span("b", 0, 10)))
+    val looked  = ledgers.books.shared.head
+    val decided = ledgers.decide(looked.key, Allocation.WholeTo("a"))
+    def asked(on: SharedBlock) = decided.books.divide(Decision(on.key, Some(Allocation.WholeTo("b")), Some(on.seen)))
+    assert(asked(looked).isLeft)
+    assert(asked(decided.books.shared.head).isRight)
+
   test("a split that does not account for all of a stretch, or gives away what was sent of it, is refused"):
     val sent = Ledgers(Vector(span("a", 0, 10), span("b", 0, 10)), covering = Vector(CoveredBy("s1", billed = true, Span("a", at(0), at(6)))))
     val key  = BlockKey(Day, at(0), at(10), Set("a", "b"))

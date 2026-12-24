@@ -104,8 +104,32 @@ object Allocation:
         else Right(of(ms, nobodyMs))
       case other                                           => Right(other)
 
-/** What the user says of a shared stretch: how its time is to be divided, or (none) that this is open again. */
-final case class Decision(key: BlockKey, allocation: Option[Allocation])
+/** What the user says of a shared stretch: how its time is to be divided, or (none) that this is open again. `seen` is
+  * how the stretch was divided on the screen the user decided it on: when it is divided otherwise by now, the decision
+  * is refused, so that one made on a screen that is out of date never undoes a later one. None: decide it whatever it
+  * is now.
+  */
+final case class Decision(key: BlockKey, allocation: Option[Allocation], seen: Option[SeenDivision] = None)
+
+/** How a shared stretch was divided at some moment: what each thread had of it, and what was nobody's. */
+final case class SeenDivision private (shares: Map[String, Long], nobodyMs: Long):
+  def encode: Wire.Obj =
+    Wire.obj(
+      "shares"   -> Wire.Obj(shares.toVector.sorted.map((t, v) => t -> Wire.Num(v.toDouble))),
+      "nobodyMs" -> Wire.Num(nobodyMs.toDouble)
+    )
+
+object SeenDivision:
+  /** A thread with none of it is the same as one not named. */
+  def apply(shares: Map[String, Long], nobodyMs: Long): SeenDivision = new SeenDivision(shares.filter(_._2 != 0), nobodyMs)
+
+  def decode(value: Wire): Option[SeenDivision] =
+    for
+      shares   <- value.field("shares").flatMap(_.asObj)
+      amounts   = shares.flatMap((t, v) => v.asNum.map(t -> _.toLong))
+      if amounts.size == shares.size
+      nobodyMs <- value.field("nobodyMs").flatMap(_.asNum)
+    yield SeenDivision(amounts.toMap, nobodyMs.toLong)
 
 /** A shared stretch as the user decides it: which of its threads bill, and who has its time. `shares` is what each
   * thread has of it, of which `sentFor` was sent to Zoho and so is no longer decided; `nobodyMs` is decided to be
@@ -120,6 +144,9 @@ final case class SharedBlock(
   export block.{durationMs, end, key, start, threadIds}
 
   def undecidedMs: Long = durationMs - shares.values.sum - nobodyMs
+
+  /** How it is divided now, for a decision to say it was made on. */
+  def seen: SeenDivision = SeenDivision(shares, nobodyMs)
 
   /** How much of it is still anyone's to give. */
   def unsentMs: Long = durationMs - sentFor.values.sum
