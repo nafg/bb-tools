@@ -298,7 +298,8 @@ function highlightSpokenSentence(ctl: ConverseController): () => void {
 
 const voiceRingCss = `
 ::highlight(converse-speaking) {
-  background-color: rgb(250 204 21 / 0.35);
+  /* Translucent yellow turns a muddy brown on a dark background. */
+  background-color: light-dark(rgb(250 204 21 / 0.35), rgb(56 189 248 / 0.22));
 }
 form[data-promptbox][data-converse-voice] {
   outline: 2px solid var(--primary);
