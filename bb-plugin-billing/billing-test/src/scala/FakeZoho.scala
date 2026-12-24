@@ -37,6 +37,9 @@ final class FakeZoho:
   var projects: Vector[js.Dynamic]  = Vector.empty
   var recurring: Vector[js.Dynamic] = Vector.empty
 
+  /** Whether its replies lack the lists they are asked for. */
+  var withoutLists: Boolean = false
+
   /** How many times it was asked to create an entry. */
   var creates: Int = 0
 
@@ -77,7 +80,7 @@ final class FakeZoho:
       }
 
   private def listed(key: String, items: Vector[js.Dynamic], without: String*): Future[js.Any] =
-    Future.successful(response(200, js.Dynamic.literal(key -> items.map { item =>
+    Future.successful(response(200, if withoutLists then js.Dynamic.literal() else js.Dynamic.literal(key -> items.map { item =>
       val copy = js.Dynamic.global.Object.assign(js.Dynamic.literal(), item).asInstanceOf[js.Dictionary[js.Any]]
       without.foreach(copy.remove)
       copy

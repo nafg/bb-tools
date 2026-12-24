@@ -17,15 +17,16 @@ final class SqliteDatabase(@annotation.unused path: String) extends js.Object:
   def prepare(sql: String): SqliteStmt = js.native
 
 /** The plugin's whole server, on a database of its own, in a bb where `recorded` is the time recorded. Its threads bill to
-  * `target`, except the `unchosen`, which nobody has said anything of; `parents` says which are under which. Requests go
-  * in as the page's do.
+  * `target`, except the `unchosen`, which nobody has said anything of; `parents` says which are under which. The other
+  * plugins fail when asked for any of `failing`. Requests go in as the page's do.
   */
 final class TestServer(
   recorded: Vector[Span],
   target: ZohoTarget,
   db: SqliteDatabase = SqliteDatabase(":memory:"),
   unchosen: Set[String] = Set.empty,
-  parents: Map[String, String] = Map.empty):
+  parents: Map[String, String] = Map.empty,
+  failing: Set[String] = Set.empty):
   private val kv       = js.Map.empty[String, js.Any]
   private val metadata =
     (recorded.map(_.threadId) ++ parents.values).distinct
@@ -42,6 +43,7 @@ final class TestServer(
   /** The other plugins it asks: the recorder, and a thread-summaries that has written nothing. */
   private def otherPlugin(method: String): js.Promise[js.Any] =
     method match
+      case m if failing(m) => js.Promise.reject(js.Error(s"$m timed out"))
       case "intervals"    =>
         answer(js.Dynamic.literal("intervals" -> recorded.map(s =>
           ActivityJson.interval(activitycore.Interval(s.threadId, s.start, s.end, Set.empty[SignalKind]))

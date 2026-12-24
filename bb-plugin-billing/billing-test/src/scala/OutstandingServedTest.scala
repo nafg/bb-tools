@@ -90,6 +90,12 @@ class OutstandingServedTest extends FunSuite:
     }
   }
 
+  test("a reply from Zoho without the list asked for is not taken for an empty list") {
+    val zoho = FakeZoho()
+    zoho.withoutLists = true
+    outstanding(TestServer(Vector.empty, target)).map(o => assert(o.zoho.isLeft))
+  }
+
   test("a subthread's time goes out from the thread above it, even through one nothing was recorded in") {
     val _      = FakeZoho()
     val server = TestServer(Vector(worked("thr_a", 0), worked("thr_c", 1)), target, parents = Map("thr_c" -> "thr_b", "thr_b" -> "thr_a"))

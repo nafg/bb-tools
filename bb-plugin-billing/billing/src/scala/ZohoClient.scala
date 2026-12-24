@@ -125,11 +125,15 @@ class ZohoClient(credentials: ZohoCredentials, log: String => Unit)(using Execut
       if id.isEmpty then throw ZohoException("Zoho GET /users/me returned no user_id") else id
     }
 
+  /** Every item of a list, of all its pages. Zoho gives an empty list when there are none, so a reply without the list
+    * is an error: taken for none, an entry already in Zoho could be billed again.
+    */
   private def pages(path: String, query: Seq[(String, String)], key: String): Future[Vector[js.Dynamic]] =
     def page(n: Int, acc: Vector[js.Dynamic]): Future[Vector[js.Dynamic]] =
       request("GET", path, query ++ Seq("page" -> n.toString, "per_page" -> "200"), None).flatMap { json =>
         val items =
-          json.selectDynamic(key).asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].fold(Vector.empty)(_.toVector)
+          json.selectDynamic(key).asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]].toOption
+            .fold(throw ZohoException(s"Zoho GET $path answered without $key"))(_.toVector)
         val more  = json.page_context.asInstanceOf[js.UndefOr[js.Dynamic]].toOption
           .exists(_.has_more_page.asInstanceOf[js.UndefOr[Boolean]].getOrElse(false))
         if more && items.nonEmpty then page(n + 1, acc ++ items) else Future.successful(acc ++ items)

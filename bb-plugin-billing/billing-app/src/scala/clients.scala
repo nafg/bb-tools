@@ -15,7 +15,7 @@ object ClientsView:
   final case class Props(call: RpcCall, openThread: String => Callback, goTo: String => Callback, events: js.Array[RealtimeEventJs])
 
   /** What the tab shows, read together. */
-  final case class Shown(outstanding: Outstanding, projects: Map[String, ProjectInfo], catalog: Option[CatalogResult])
+  final case class Shown(outstanding: Outstanding, projects: Map[String, ProjectInfo], catalog: Either[String, CatalogResult])
 
   /** A row that can be opened. */
   enum Row:
@@ -65,7 +65,7 @@ object ClientsView:
               (for
                 o <- rpc(p.call, BillingRpc.Outstanding).map(required(_, Outstanding.decode))
                 m <- rpc(p.call, BillingRpc.ProjectMappings)
-                c <- rpc(p.call, BillingRpc.Catalog(refresh = false)).map(Some(_)).recover { case _ => None }
+                c <- rpc(p.call, BillingRpc.Catalog(refresh = false)).map(Right(_)).recover { case e => Left(errorMessage(e)) }
               yield $.modState(_.copy(shown = Some(Shown(o, m.projects.toVector.map(pr => pr.projectId -> pr).toMap, c)))))
                 .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
                 .map(_ >> $.modState(_.copy(loading = false), loadIfStale))
@@ -263,7 +263,7 @@ object ClientsView:
           s": ${Durations.short(Outstanding.msOf(threads))}"
         ),
         project.filter(_.zoho.isEmpty).map(pr =>
-          ProjectBillTo.Component(ProjectBillTo.Props(p.call, pr, shown.catalog.fold(Vector.empty)(_.projects.toVector), load))
+          ProjectBillTo.Component(ProjectBillTo.Props(p.call, pr, shown.catalog.map(_.projects.toVector), load))
         ),
         threads.map(t =>
           <.div(
@@ -417,7 +417,7 @@ object ClientsView:
 
 /** Where all the threads of a bb project that bills to no Zoho project yet belong: one of them, or not client work. */
 object ProjectBillTo:
-  final case class Props(call: RpcCall, project: ProjectInfo, zohoProjects: Vector[CatalogProject], reload: Callback)
+  final case class Props(call: RpcCall, project: ProjectInfo, zohoProjects: Either[String, Vector[CatalogProject]], reload: Callback)
   final case class State(busy: Boolean, error: Option[String])
 
   final class Backend($ : BackendScope[Props, State]):
@@ -448,7 +448,7 @@ object ProjectBillTo:
             ^.onChange ==> choose,
             <.option(^.value := "", "choose…"),
             <.option(^.value := BillTo.Unbillable, "Not client work"),
-            p.zohoProjects.groupBy(_.customerName).toVector.sortBy(_._1).map((customer, projects) =>
+            p.zohoProjects.getOrElse(Vector.empty).groupBy(_.customerName).toVector.sortBy(_._1).map((customer, projects) =>
               <.optgroup(
                 ^.key             := customer,
                 VdomAttr("label") := customer,
@@ -458,6 +458,7 @@ object ProjectBillTo:
             ).toVdomArray
           )
         ),
+        p.zohoProjects.left.toOption.map(m => <.div(^.className := "text-destructive", s"Zoho's projects could not be read, so there are none to choose: $m")),
         s.error.map(m => <.div(^.className := "text-destructive", m))
       )
 

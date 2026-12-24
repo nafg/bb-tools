@@ -313,15 +313,15 @@ final class Service(
         deletedAmong(all.map(_.threadId)).map(deleted => Right(all.filterNot(i => deleted(i.threadId))))
     }
 
-  /** The agent turns the user set going from `from` to `to`, without those of deleted threads. They only decide how
-    * sessions group stretches, so a recorder that cannot list them leaves them out rather than failing the screen.
+  /** The agent turns the user set going from `from` to `to`, without those of deleted threads. Sessions are cut by them
+    * too, so without them there are no sessions to show, only others.
     */
-  private def agentSpansOfLiveThreads(from: Long, to: Long): Future[Vector[AgentSpan]] =
+  private def agentSpansOfLiveThreads(from: Long, to: Long): Future[Either[String, Vector[AgentSpan]]] =
     agentSpans(from, to).flatMap {
-      case Left(_)      => Future.successful(Vector.empty)
+      case Left(error)  => Future.successful(Left(s"When agents were running could not be read: $error"))
       case Right(spans) =>
         spans.foreach(s => noteActivity(s.threadId, s.end))
-        deletedAmong(spans.map(_.threadId)).map(deleted => spans.filterNot(s => deleted(s.threadId)))
+        deletedAmong(spans.map(_.threadId)).map(deleted => Right(spans.filterNot(s => deleted(s.threadId))))
     }
 
   /** How far before the last read agent turns are read again: a turn that ended before then no longer changes. */
@@ -645,8 +645,9 @@ final class Service(
 
   private def screenOf(at: Option[Long]): Future[Either[String, SessionScreenResult]] =
     reading().zip(agentSpansOfLiveThreads(0L, js.Date.now().toLong)).flatMap {
-      case (Left(error), _)       => Future.successful(Left(error))
-      case (Right(r), agentSpans) =>
+      case (Left(error), _)              => Future.successful(Left(error))
+      case (_, Left(error))              => Future.successful(Left(error))
+      case (Right(r), Right(agentSpans)) =>
         val sessions   = Sessions.of(r.windows, agentSpans)
         val unbilledMs = r.books.stretches
           .filter(l => l.state == StretchState.Unbilled && r.billsTo(l.window.threadId).isDefined)
@@ -664,14 +665,14 @@ final class Service(
           case Some(s) =>
             val stretches = r.books.stretches.filter(l => Sessions.containing(sessions, l.window).contains(s))
             val ids       = stretches.map(_.window.threadId).distinct
-            // The dots are an aid: a recorder that cannot list signals leaves them out rather than failing the screen.
-            val signals   = recorder.signals(s.start, s.end).map(_.getOrElse(Vector.empty))
+            // The user decides who gets shared time by them.
+            val signals   = recorder.signals(s.start, s.end)
             for
               // Those of threads that do not bill are read for this session only.
               others <- Future.traverse(ids.filterNot(r.messages.contains))(t => conversationOf(t, s.end).map(t -> _))
               lines  <- linesOf(r, r.messages ++ others, stretches)
               sigs   <- signals
-            yield Right(SessionScreenResult(
+            yield sigs.left.map(e => s"What shows where you were could not be read: $e").map(all => SessionScreenResult(
               r.at,
               r.calendar,
               sessions,
@@ -683,7 +684,7 @@ final class Service(
               r.titles,
               r.submissions.map(sub => sub.id -> sub.createdAt.toLong).toMap,
               summarizing,
-              sigs.filter(g => ids.contains(g.threadId) && g.start >= s.start && g.start <= s.end)
+              all.filter(g => ids.contains(g.threadId) && g.start >= s.start && g.start <= s.end)
             ))
     }
 
@@ -746,12 +747,13 @@ final class Service(
     val now  = js.Date.now().toLong
     val from = doneThrough - SessionLookbackMs
     intervalsOfLiveThreads(from, now).zip(agentSpansOfLiveThreads(from, now)).flatMap { (recorded, spans) =>
-      val windows = recorded.fold(m => throw new RuntimeException(m), identity).map(i => Window(i.threadId, "", i.start, i.end))
-      val closed  = Sessions.of(windows, spans).filter(s => s.start > doneThrough && now - s.end >= Sessions.DefaultGapMs)
+      def orFail[A](read: Either[String, A]) = read.fold(m => throw new RuntimeException(m), identity)
+      val windows = orFail(recorded).map(i => Window(i.threadId, "", i.start, i.end))
+      val closed  = Sessions.of(windows, orFail(spans)).filter(s => s.start > doneThrough && now - s.end >= Sessions.DefaultGapMs)
       closed.foldLeft(Future.unit) { (prior, session) =>
         for
           _      <- prior
-          screen <- sessionScreen(Some(session.start)).map(_.fold(m => throw new RuntimeException(m), identity))
+          screen <- sessionScreen(Some(session.start)).map(orFail)
           bills   = screen.threads.filter(_.billsTo.isDefined).map(_.threadId).toSet
           lacking = screen.stretches.filter(l => l.stretch.state == StretchState.Unbilled && !l.fromModel)
                       .map(_.window).filter(w => bills(w.threadId))
