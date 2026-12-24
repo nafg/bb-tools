@@ -90,6 +90,11 @@ found any. `bb agentmail read` shows each message the same way, and whole with
 `--full`. Delivery is idempotent
 (delivered message ids are recorded in the plugin's SQLite database).
 
+A bb thread whose environment is gone (destroyed, or never attached) can't
+take messages. When bb refuses a message for that reason, the message starts a
+new thread in that thread's project instead, saying why, and the new thread
+owns all the old one's email threads from then on.
+
 AgentMail labels a message `unauthenticated` when nothing proves it came from
 its sender's domain (no SPF, DKIM or DMARC passed), as with mail from a domain
 that sets none of them up. Such a message is delivered too, starting with a

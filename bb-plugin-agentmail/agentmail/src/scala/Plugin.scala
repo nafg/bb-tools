@@ -196,6 +196,10 @@ private object Mapping:
       .prepare("UPDATE email_threads SET bb_thread_id = ? WHERE agentmail_thread_id = ?")
       .run(bbThreadId, agentmailThreadId)
 
+  /** Points every email thread recorded for bb thread `from` at bb thread `to`. */
+  def reassignAll(db: SqliteDb, from: String, to: String): Unit =
+    val _ = db.prepare("UPDATE email_threads SET bb_thread_id = ? WHERE bb_thread_id = ?").run(to, from)
+
   def recordLastMessage(db: SqliteDb, agentmailThreadId: String, lastMessageId: String): Unit =
     val _ = db
       .prepare("UPDATE email_threads SET last_message_id = ? WHERE agentmail_thread_id = ?")
@@ -1436,7 +1440,7 @@ object Poller:
     val matchNote = continued.fold("") { original =>
       s"""
          |
-         |AgentMail filed this email as a new email thread, not in email thread ${original.agentmailThreadId} ("${original.subject}"). It was delivered here because its subject contains that subject and its sender's domain is one that thread corresponded with.""".stripMargin
+         |AgentMail filed this email as a new email thread, not in email thread ${original.agentmailThreadId} ("${original.subject}"). It was taken as part of that one because its subject contains that subject and its sender's domain is one that thread corresponded with.""".stripMargin
     }
     val authenticationWarning = SenderAuthentication.warning(strArray(full.labels), verdicts(full)).fold("")(w => s"$w\n")
     s"""Email received via AgentMail.
@@ -1482,6 +1486,32 @@ object Poller:
           .toFuture
           .map(_ => ())
       }
+    }
+
+  /** Whether bb refused a message because the thread's environment is gone: destroyed, or never attached. */
+  private def isEnvironmentGone(error: Throwable): Boolean = error match
+    case js.JavaScriptException(e) => str(e.asInstanceOf[js.Dynamic].code) == "thread_environment_unavailable"
+    case _                         => false
+
+  /** Delivers `text` to the bb thread that owns its email thread. When bb refuses because that thread's environment is
+    * gone, starts a new thread titled `title` in its project with `text` instead, and gives it every email thread the
+    * old one owned. Returns the bb thread that got `text`.
+    */
+  private def deliverToOwner(bb: BbApi, db: SqliteDb, owner: String, title: String, text: String)(using
+      ExecutionContext
+  ): Future[String] =
+    deliverToThread(bb, owner, text).map(_ => owner).recoverWith {
+      case e if isEnvironmentGone(e) =>
+        val note =
+          s"""This email belongs to bb thread $owner, but that thread can't take messages: its environment is gone. So it started this thread, which owns $owner's email threads from now on. Their earlier messages are in the Email panel and in `bb agentmail read`."""
+        for
+          old       <- bb.sdk.threads.get(js.Dynamic.literal("threadId" -> owner)).toFuture
+          spawnedId <- spawnThread(bb, str(old.projectId), title, s"$text\n\n$note")
+        yield
+          Mapping.reassignAll(db, from = owner, to = spawnedId)
+          publishChanged(bb, owner)
+          bb.log.info(s"bb thread $owner can't take messages (its environment is gone); its email threads now belong to $spawnedId")
+          spawnedId
     }
 
   /** Spawns a bb thread in `projectId` that starts with `prompt` and owns the email thread. Returns its id. */
@@ -1611,12 +1641,13 @@ object Poller:
     val correspondents    = correspondentsOf(full, inbox)
     UnthreadedReply.findOriginal(subject, from, Mapping.known(db)) match
       case Some(original) =>
-        deliverToThread(bb, original.bbThreadId, formatInbound(full, agentmailThreadId, Some(original))).map { _ =>
-          Mapping.record(db, agentmailThreadId, original.bbThreadId, messageId, subject, from, correspondents)
+        val text = formatInbound(full, agentmailThreadId, Some(original))
+        deliverToOwner(bb, db, original.bbThreadId, emailThreadTitle(subject, from), text).map { owner =>
+          Mapping.record(db, agentmailThreadId, owner, messageId, subject, from, correspondents)
           bb.log.info(
             s"email thread $agentmailThreadId matched by subject and sender to email thread ${original.agentmailThreadId}"
           )
-          original.bbThreadId
+          owner
         }
       case None =>
         spawnForUnmatched(bb, db, full, agentmailThreadId, correspondents)
@@ -1636,10 +1667,11 @@ object Poller:
         val agentmailThreadId = str(full.thread_id)
         val deliver = Mapping.lookup(db, agentmailThreadId) match
           case Some(mapping) =>
-            val bbThreadId = str(mapping.bb_thread_id)
-            deliverToThread(bb, bbThreadId, formatInbound(full, agentmailThreadId, None)).map { _ =>
-              Mapping.recordLastMessage(db, agentmailThreadId, messageId)
-              bbThreadId
+            val title = emailThreadTitle(str(full.subject), str(full.selectDynamic("from")))
+            deliverToOwner(bb, db, str(mapping.bb_thread_id), title, formatInbound(full, agentmailThreadId, None)).map {
+              owner =>
+                Mapping.recordLastMessage(db, agentmailThreadId, messageId)
+                owner
             }
           case None => deliverUnmapped(bb, db, inbox, full)
         deliver.map { bbThreadId =>
