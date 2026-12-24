@@ -24,6 +24,17 @@ private def wholeText(m: js.Dynamic): String =
 private def newText(m: js.Dynamic): (String, Boolean) =
   EmailText.newPart(wholeText(m), str(m.extracted_text))
 
+/** See [[SenderAuthentication.warning]], with AgentMail's SPF, DKIM and DMARC results for `m`, those it recorded. */
+private def authenticationWarning(m: js.Dynamic): Option[String] =
+  val results = m.authentication_results
+  val verdicts =
+    if !Dyn.isDefined(results) then Nil
+    else
+      List("SPF" -> results.spf, "DKIM" -> results.dkim, "DMARC" -> results.dmarc).collect {
+        case (mechanism, verdict) if str(verdict).nonEmpty => mechanism -> str(verdict)
+      }
+  SenderAuthentication.warning(strArray(m.labels), verdicts)
+
 private def toBase64(content: String, encoding: String): String =
   if encoding == "base64" then content
   else js.Dynamic.global.Buffer.from(content, "utf8").applyDynamic("toString")("base64").asInstanceOf[String]
@@ -710,8 +721,9 @@ object Cli:
                   }
                   .getOrElse("")
                 val text = if full then wholeText(m) else newText(m)._1
-                val body = if text.nonEmpty then text else "(no text)"
-                s"--- ${str(m.timestamp)}  from ${str(m.selectDynamic("from"))}  (message ${str(m.message_id)})\n$body$attachments"
+                val body        = if text.nonEmpty then text else "(no text)"
+                val warningLine = authenticationWarning(m).fold("")(w => s"$w\n")
+                s"--- ${str(m.timestamp)}  from ${str(m.selectDynamic("from"))}  (message ${str(m.message_id)})\n$warningLine$body$attachments"
               }
               val note =
                 if full || !shortened then ""
@@ -1260,7 +1272,8 @@ object Rpc:
             }
 
   /** What the Email panel shows of a message: `text` and `html` whole, `newText` and `newHtml` without the quoted
-    * history AgentMail found (the whole body when it found none), its addresses, and whether this inbox sent it.
+    * history AgentMail found (the whole body when it found none), its addresses, whether this inbox sent it, and
+    * `authenticationWarning`, the warning for a message labeled unauthenticated, else null.
     */
   private def messageView(m: js.Dynamic, inbox: String): js.Dynamic =
     val from = str(m.selectDynamic("from"))
@@ -1285,7 +1298,8 @@ object Rpc:
       "newText"     -> newText(m)._1,
       "newHtml"     -> Seq(str(m.extracted_html), html).find(_.nonEmpty).getOrElse(""),
       "direction"   -> (if inbox.nonEmpty && from.contains(inbox) then "sent" else "received"),
-      "attachments" -> attachments
+      "attachments" -> attachments,
+      "authenticationWarning" -> authenticationWarning(m).orNull
     )
 
   /** An email thread's messages for the panel, oldest first; `participants`, every address on them, other than this
@@ -1442,23 +1456,14 @@ object Poller:
          |
          |AgentMail filed this email as a new email thread, not in email thread ${original.agentmailThreadId} ("${original.subject}"). It was taken as part of that one because its subject contains that subject and its sender's domain is one that thread corresponded with.""".stripMargin
     }
-    val authenticationWarning = SenderAuthentication.warning(strArray(full.labels), verdicts(full)).fold("")(w => s"$w\n")
+    val warningLine = authenticationWarning(full).fold("")(w => s"$w\n")
     s"""Email received via AgentMail.
-       |${authenticationWarning}From: $from
+       |${warningLine}From: $from
        |Subject: $subject
        |
        |$body$shortenedNote$attachments$matchNote
        |
        |To reply by email: call the agentmail_reply tool with thread $agentmailThreadId (it files a draft the user reviews and sends from the Email panel).""".stripMargin
-
-  /** AgentMail's SPF, DKIM and DMARC results for a received message, those it recorded. */
-  private def verdicts(full: js.Dynamic): List[(String, String)] =
-    val results = full.authentication_results
-    if !Dyn.isDefined(results) then Nil
-    else
-      List("SPF" -> results.spf, "DKIM" -> results.dkim, "DMARC" -> results.dmarc).collect {
-        case (mechanism, verdict) if str(verdict).nonEmpty => mechanism -> str(verdict)
-      }
 
   /** Bare addresses of everyone on an inbound message other than the inbox. */
   private def correspondentsOf(full: js.Dynamic, inbox: String): List[String] =

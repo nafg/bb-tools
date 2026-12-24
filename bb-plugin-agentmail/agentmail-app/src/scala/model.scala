@@ -51,6 +51,8 @@ trait EmailMessage extends js.Object:
   val newHtml: String
   val direction: String // "sent" | "received"
   val attachments: js.Array[EmailAttachment]
+  /** For a message AgentMail labeled unauthenticated, a warning that its sender could be faked; else null. */
+  val authenticationWarning: String | Null
 
 /** The backend's `threadMessages` and `replyContext` result: an email thread's messages, oldest first, every address
   * on them but this inbox's, and this inbox's address.

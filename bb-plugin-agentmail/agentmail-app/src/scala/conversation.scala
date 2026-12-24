@@ -252,6 +252,9 @@ object MessageView:
           ),
           <.span(^.className := "ml-auto shrink-0 text-muted-foreground", fullTime(m.timestamp))
         ),
+        Option(m.authenticationWarning).map(warning =>
+          <.div(^.className := "rounded-md border border-destructive/50 px-2 py-1 text-xs text-destructive", warning)
+        ),
         renderContent(parts.body, s"Email from ${names.sender(m)}"),
         <.div(
           ^.className := "text-xs text-muted-foreground",
@@ -332,6 +335,9 @@ object ConversationView:
                 ^.`type`    := "button",
                 ^.className := ("flex w-full items-baseline gap-2 py-1.5 text-left text-xs hover:bg-accent/50" + highlight),
                 ^.onClick --> flip(m.messageId),
+                Option(m.authenticationWarning).map(warning =>
+                  <.span(^.className := "shrink-0 text-destructive", ^.title := warning, "⚠")
+                ),
                 <.span(
                   ^.className := ("shrink-0 font-medium " + (if m.direction == "sent" then "text-primary" else "")),
                   correspondents.sender(m)

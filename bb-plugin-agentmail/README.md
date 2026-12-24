@@ -99,7 +99,8 @@ AgentMail labels a message `unauthenticated` when nothing proves it came from
 its sender's domain (no SPF, DKIM or DMARC passed), as with mail from a domain
 that sets none of them up. Such a message is delivered too, starting with a
 warning that its sender could be faked and AgentMail's SPF, DKIM and DMARC
-results. AgentMail lists these messages only to an API key with the
+results. `bb agentmail read` and the Email panel show the warning on it too;
+folded in the panel, it is marked ⚠. AgentMail lists these messages only to an API key with the
 `label_unauthenticated_read` permission; with a key that lacks it, they are
 left out without an error and never delivered.
 
