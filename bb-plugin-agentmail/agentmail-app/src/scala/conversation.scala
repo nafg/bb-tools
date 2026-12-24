@@ -80,15 +80,29 @@ object MessageParts:
 object EmailHtmlFrame:
   final case class Props(html: String, accessibleName: String)
 
+  private val ColorAttributeSelector =
+    "[bgcolor], [background], [text], font[color], [style*='color' i], [style*='background' i]"
+
+  /** Whether `html` sets any color itself, and so may not be readable on a background it doesn't expect. */
+  private def setsColors(html: String): Boolean =
+    val doc = new dom.DOMParser().parseFromString(html, dom.MIMEType.`text/html`)
+    doc.querySelector(ColorAttributeSelector) != null ||
+    doc.querySelectorAll("style").exists(style => "(?i)color|background".r.findFirstIn(style.textContent).isDefined)
+
+  /** Email that sets colors is written for a white page with black text, so it gets one; other email gets bb's colors. */
   private def themed(html: String): String =
     val hostStyle = dom.window.getComputedStyle(dom.document.body)
+    val colors =
+      if setsColors(html) then "color-scheme: light; background-color: white; color: black;"
+      else
+        // A frame whose color scheme differs from the page's gets an opaque background from the browser.
+        s"color-scheme: ${hostStyle.getPropertyValue("color-scheme")}; background-color: transparent; color: ${hostStyle.color};"
     s"""<style>
        |html, body {
        |  margin: 0;
        |  font-family: ${hostStyle.fontFamily};
        |  font-size: 14px;
-       |  background-color: transparent;
-       |  color: ${hostStyle.color};
+       |  $colors
        |}
        |img { max-width: 100%; height: auto; }
        |</style>
