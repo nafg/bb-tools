@@ -90,6 +90,14 @@ found any. `bb agentmail read` shows each message the same way, and whole with
 `--full`. Delivery is idempotent
 (delivered message ids are recorded in the plugin's SQLite database).
 
+AgentMail labels a message `unauthenticated` when nothing proves it came from
+its sender's domain (no SPF, DKIM or DMARC passed), as with mail from a domain
+that sets none of them up. Such a message is delivered too, starting with a
+warning that its sender could be faked and AgentMail's SPF, DKIM and DMARC
+results. AgentMail lists these messages only to an API key with the
+`label_unauthenticated_read` permission; with a key that lacks it, they are
+left out without an error and never delivered.
+
 AgentMail threads a reply by its `In-Reply-To`/`References` headers. Some
 replies have neither: ticket systems (Telvendor's answers from
 `tech@tickets.telvendor.example` with `Ticket #N:` before the original subject), and

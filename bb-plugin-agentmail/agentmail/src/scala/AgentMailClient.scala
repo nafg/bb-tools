@@ -75,11 +75,12 @@ class AgentMailClient(apiKey: String, inboxId: String)(using ExecutionContext):
   def replyToMessage(messageId: String, payload: js.Any): Future[js.Dynamic] =
     request("POST", s"$inboxPath/messages/${URLEncoder.encode(messageId, "UTF-8")}/reply", Some(payload))
 
-  /** Returns { count, messages, next_page_token }. Message items carry ids, labels,
-    * timestamp, from, subject, preview — not full bodies.
+  /** Returns { count, messages, next_page_token }, oldest first. Message items carry ids, labels,
+    * timestamp, from, subject, preview — not full bodies. Includes messages labeled unauthenticated, which the API
+    * leaves out unless asked, but only when the API key has the label_unauthenticated_read permission.
     */
   def listMessages(limit: Int, after: Option[String]): Future[js.Dynamic] =
-    val params = new scala.collection.mutable.StringBuilder(s"limit=$limit&ascending=true")
+    val params = new scala.collection.mutable.StringBuilder(s"limit=$limit&ascending=true&include_unauthenticated=true")
     after.foreach(a => params.append("&after=").append(URLEncoder.encode(a, "UTF-8")))
     request("GET", s"$inboxPath/messages?$params", None)
 

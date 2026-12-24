@@ -1,6 +1,6 @@
 package agentmail
 
-import agentmailcore.{ClientProjects, EmailAddress, EmailText, KnownEmailThread, UnthreadedReply}
+import agentmailcore.{ClientProjects, EmailAddress, EmailText, KnownEmailThread, SenderAuthentication, UnthreadedReply}
 import bbplugin.*
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -1438,13 +1438,23 @@ object Poller:
          |
          |AgentMail filed this email as a new email thread, not in email thread ${original.agentmailThreadId} ("${original.subject}"). It was delivered here because its subject contains that subject and its sender's domain is one that thread corresponded with.""".stripMargin
     }
+    val authenticationWarning = SenderAuthentication.warning(strArray(full.labels), verdicts(full)).fold("")(w => s"$w\n")
     s"""Email received via AgentMail.
-       |From: $from
+       |${authenticationWarning}From: $from
        |Subject: $subject
        |
        |$body$shortenedNote$attachments$matchNote
        |
        |To reply by email: call the agentmail_reply tool with thread $agentmailThreadId (it files a draft the user reviews and sends from the Email panel).""".stripMargin
+
+  /** AgentMail's SPF, DKIM and DMARC results for a received message, those it recorded. */
+  private def verdicts(full: js.Dynamic): List[(String, String)] =
+    val results = full.authentication_results
+    if !Dyn.isDefined(results) then Nil
+    else
+      List("SPF" -> results.spf, "DKIM" -> results.dkim, "DMARC" -> results.dmarc).collect {
+        case (mechanism, verdict) if str(verdict).nonEmpty => mechanism -> str(verdict)
+      }
 
   /** Bare addresses of everyone on an inbound message other than the inbox. */
   private def correspondentsOf(full: js.Dynamic, inbox: String): List[String] =
