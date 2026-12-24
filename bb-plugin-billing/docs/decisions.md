@@ -53,6 +53,9 @@ parent design thread; dates are 2026.
 
 - **A setting for which attention kinds count** ("is view time too generous?"). The recorder's defaults were designed
   deliberately; the user does not want them re-argued.
+- **A rule for divided attention**, for now (Dec 2026): one thread read aloud while another is read, say. An even split,
+  the thread turned to next, and the whole of it for the thread prompted were all considered, and none is clearly right,
+  so such time is decided by hand. The same hour is never billed to two clients.
 - **A minimum per thread-day** to avoid tiny entries. The problem seen was an invoice made of one 3-minute entry, not
   the existence of a small entry.
 - **Day-at-a-time review as the workflow.** Doing it daily "defeats the purpose"; the unit is the thread.
