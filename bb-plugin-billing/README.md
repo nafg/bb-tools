@@ -182,8 +182,9 @@ session is in the page's address, so a reload keeps it.
   it, waits on: how many and how long, and "Decide them here", which opens
   each area of them in turn on the same timeline as above. The timeline there
   shows only those stretches, with a column for each thread they share, not
-  the session's other stretches; and it widens to the left of the
-  conversation's column, so the columns fit side by side. It reads them again
+  the session's other stretches; and it widens past the conversation's
+  column, up to where bb's side panel would be, so the columns fit side by
+  side. It reads them again
   whenever billing changes while it is on screen, and when it comes back on
   screen; once none is left it says the thread's time can be billed. Wrap-up
   shows it when a thread cannot be billed until its shared time is decided.

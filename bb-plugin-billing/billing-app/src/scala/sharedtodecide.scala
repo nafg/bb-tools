@@ -33,10 +33,15 @@ object SharedToDecideView:
   /** The room the widened card leaves at the edge of what the conversation's column sits in. */
   private val GutterPx = 16
 
+  /** How much of the right of the thread's pane bb's side panel (Changes, Child threads…) takes when it is shown over
+    * the conversation: 18rem wide, with 0.75rem around it.
+    */
+  private val SidePanelPx = 300
+
   final class Backend($ : BackendScope[SharedToDecideProps, State]):
-    /** The card. While the timeline is open it reaches left past the conversation's column, as far as what the column
-      * sits in leaves room for, and right only to the column's edge: bb may lay panels over the conversation to the
-      * right of the column, and the card never goes under them. So more of the timeline's columns are in view at once.
+    /** The card. While the timeline is open it reaches past the conversation's column: left as far as what the column
+      * sits in leaves room for, and right up to where bb's side panel would be, so it never goes under the panel. So
+      * more of the timeline's columns are in view at once.
       */
     private val card = Ref[dom.html.Element]
 
@@ -74,7 +79,11 @@ object SharedToDecideView:
         val r                   = el.getBoundingClientRect()
         val (left, right)       = (r.left + nowLeft, r.right - nowRight)
         val (byLeft, byRight)   = column(el).filter(_ => s.open && s.toDecide.exists(_.nonEmpty)).fold((0.0, 0.0)) { (col, frame) =>
-          (math.max(0.0, math.floor(left - contentBox(frame)._1) - GutterPx), math.max(0.0, math.floor(contentBox(col)._2 - right)))
+          val panel = pane(el).fold(contentBox(col)._2)(pn => pn.getBoundingClientRect().left + pn.clientWidth - SidePanelPx - GutterPx)
+          (
+            math.max(0.0, math.floor(left - contentBox(frame)._1) - GutterPx),
+            math.max(0.0, math.floor(math.max(contentBox(col)._2, panel) - right))
+          )
         }
         def set(by: Double) = if by == 0 then "" else s"${-by}px"
         if byLeft != nowLeft then el.style.marginLeft = set(byLeft)
