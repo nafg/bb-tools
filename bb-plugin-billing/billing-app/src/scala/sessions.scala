@@ -1254,7 +1254,7 @@ object SessionsView:
             OverlapAreaView.Component.withKey(area.head.start.toString)(OverlapAreaView.Props(
               shared = area,
               openAt = s.deciding,
-              progress = OverlapAreaView.Progress(due.length - left.length, due.length, left.map(_.durationMs).sum),
+              progress = OverlapAreaView.Progress(due.length - left.length, due.length, left.map(_.durationMs).sum, "of this session"),
               nextArea = nextArea,
               title = th.title,
               signals = screen.signals,

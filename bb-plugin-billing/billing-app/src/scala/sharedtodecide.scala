@@ -3,6 +3,7 @@ package billingapp
 import billingcore.*
 import japgolly.scalajs.react.*
 import japgolly.scalajs.react.vdom.html_<^.*
+import org.scalajs.dom
 
 import scala.scalajs.js
 
@@ -29,7 +30,67 @@ object SharedToDecideView:
     saving: Boolean,
     error: Option[String])
 
+  /** The room the widened card leaves at the edge of what the conversation's column sits in. */
+  private val GutterPx = 16
+
   final class Backend($ : BackendScope[SharedToDecideProps, State]):
+    /** The card. While the timeline is open it reaches left past the conversation's column, as far as what the column
+      * sits in leaves room for, and right only to the column's edge: bb may lay panels over the conversation to the
+      * right of the column, and the card never goes under them. So more of the timeline's columns are in view at once.
+      */
+    private val card = Ref[dom.html.Element]
+
+    /** Watches the pane and the card for a change of size, to widen it again. */
+    private var watching: Option[js.Dynamic] = None
+
+    /** The elements around `el`, nearest first. */
+    private def around(el: dom.Element): Vector[dom.Element] =
+      Iterator.iterate(el.parentNode)(_.parentNode).takeWhile(_ != null).collect { case e: dom.Element => e }.toVector
+
+    /** The thread's pane: the nearest element around `el` that scrolls up and down. */
+    private def pane(el: dom.Element): Option[dom.Element] =
+      around(el).find(e => Set("auto", "scroll")(dom.window.getComputedStyle(e).overflowY))
+
+    /** The conversation's column, the outermost element inside the pane that limits its own width, and what it sits in.
+      */
+    private def column(el: dom.Element): Option[(dom.Element, dom.Element)] =
+      pane(el).flatMap { pn =>
+        val inside = around(el).takeWhile(_ != pn)
+        inside.reverse.find(e => dom.window.getComputedStyle(e).maxWidth != "none").map(c => (c, c.parentNode.asInstanceOf[dom.Element]))
+      }
+
+    /** The inside of `e`, within its border and padding: left and right. */
+    private def contentBox(e: dom.Element): (Double, Double) =
+      val (r, cs) = (e.getBoundingClientRect(), dom.window.getComputedStyle(e))
+      def px(v: String) = v.stripSuffix("px").toDoubleOption.getOrElse(0.0)
+      val left        = r.left + e.clientLeft
+      (left + px(cs.paddingLeft), left + e.clientWidth - px(cs.paddingRight))
+
+    /** Widens the card while the timeline is open, else puts it back in the column. */
+    def widen: Callback =
+      $.state.flatMap(s => card.foreach { el =>
+        def margin(v: String) = -v.stripSuffix("px").toDoubleOption.getOrElse(0.0)
+        val (nowLeft, nowRight) = (margin(el.style.marginLeft), margin(el.style.marginRight))
+        val r                   = el.getBoundingClientRect()
+        val (left, right)       = (r.left + nowLeft, r.right - nowRight)
+        val (byLeft, byRight)   = column(el).filter(_ => s.open && s.toDecide.exists(_.nonEmpty)).fold((0.0, 0.0)) { (col, frame) =>
+          (math.max(0.0, math.floor(left - contentBox(frame)._1) - GutterPx), math.max(0.0, math.floor(contentBox(col)._2 - right)))
+        }
+        def set(by: Double) = if by == 0 then "" else s"${-by}px"
+        if byLeft != nowLeft then el.style.marginLeft = set(byLeft)
+        if byRight != nowRight then el.style.marginRight = set(byRight)
+      })
+
+    def watch: Callback =
+      card.foreach { el =>
+        val observer = js.Dynamic.newInstance(js.Dynamic.global.ResizeObserver)((_: js.Any) => widen.runNow())
+        pane(el).foreach(observer.observe(_))
+        observer.observe(el)
+        watching = Some(observer)
+      }
+
+    def unwatch: Callback = Callback(watching.foreach(_.disconnect())) >> Callback { watching = None }
+
     /** Reads what is left to decide, then the session of the area to show: the one open while it still has some, else
       * the first.
       */
@@ -89,7 +150,7 @@ object SharedToDecideView:
 
     def render(p: SharedToDecideProps, s: State): VdomElement =
       val left = s.toDecide.getOrElse(Vector.empty)
-      <.div(
+      <.div.withRef(card)(
         ^.className := "my-2 space-y-2 rounded-lg border border-border bg-card p-3 text-xs",
         <.div(
           ^.className := "flex flex-wrap items-center gap-2",
@@ -110,9 +171,11 @@ object SharedToDecideView:
         yield view).whenDefined
       )
 
-    /** The area of shared time holding `at`, on its timeline. */
+    /** The area of shared time holding `at`, on its timeline: only the stretches this thread waits on, or did since it
+      * was first shown, so neither the other stretches of the session nor the threads only they share take room.
+      */
     private def area(p: SharedToDecideProps, s: State, screen: SessionsView.Screen, at: Long, left: Vector[SharedBlock]): Option[VdomNode] =
-      val runs = SharedRun.of(screen.shared)
+      val runs = SharedRun.of(screen.shared.filter(b => s.everSeen(b.key)))
       OverlapArea.group(runs)(_.start, _.end).find(_.exists(_.covers(at))).map { area =>
         val (said, present) = screen.evidence(area.flatMap(_.threadIds).toSet)
         val elsewhere       = left.filterNot(b => area.exists(_.covers(b.start)))
@@ -122,7 +185,12 @@ object SharedToDecideView:
           OverlapAreaView.Component.withKey(area.head.start.toString)(OverlapAreaView.Props(
             shared = area,
             openAt = Some(at),
-            progress = OverlapAreaView.Progress(s.everSeen.size - left.length, s.everSeen.size, left.map(_.undecidedMs).sum),
+            progress = OverlapAreaView.Progress(
+              s.everSeen.size - left.length,
+              s.everSeen.size,
+              left.map(_.undecidedMs).sum,
+              "this thread waits on"
+            ),
             nextArea = next.map(b => $.modState(_.copy(at = Some(b.start)), readScreen)),
             title = screen.title,
             signals = screen.signals,
@@ -144,6 +212,7 @@ object SharedToDecideView:
     .initialState(State(None, Set.empty, None, None, open = false, saving = false, error = None))
     .backend(new Backend(_))
     .render($ => $.backend.render($.props, $.state))
-    .componentDidMount(_.backend.load)
-    .componentDidUpdate(x => x.backend.onEvents(arrived(x.prevProps.events, x.currentProps.events)))
+    .componentDidMount(x => x.backend.load >> x.backend.watch)
+    .componentDidUpdate(x => x.backend.widen >> x.backend.onEvents(arrived(x.prevProps.events, x.currentProps.events)))
+    .componentWillUnmount(_.backend.unwatch)
     .build

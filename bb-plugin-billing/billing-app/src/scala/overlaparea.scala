@@ -26,17 +26,17 @@ object OverlapAreaView:
   /** A message in one of the area's threads: the user's, or the agent's reply. */
   final case class Said(threadId: String, at: Long, byUser: Boolean, text: String)
 
-  /** How far the deciding of a session's shared stretches is: how many are decided, of how many, and how long those
-    * left last together.
+  /** How far the deciding of some shared stretches is: how many are decided, of how many, and how long those left last
+    * together. `scope` says which stretches they are, after "shared stretches", such as "of this session".
     */
-  final case class Progress(decided: Int, of: Int, leftMs: Long):
+  final case class Progress(decided: Int, of: Int, leftMs: Long, scope: String):
     def left: Int = of - decided
 
   final case class Props(
     shared: Vector[SharedRun],
     /** A moment of the stretch in view when the timeline opens. */
     openAt: Option[Long],
-    /** Of the whole session, this area included. */
+    /** Of all the stretches being decided, this area's included. */
     progress: Progress,
     /** Opens the session's next area with a stretch to decide, if another has one. */
     nextArea: Option[Callback],
@@ -121,7 +121,7 @@ object OverlapAreaView:
     if p.left == 0 then
       <.span(
         ^.className := "rounded bg-green-100 px-1.5 py-0.5 font-semibold text-green-800",
-        s"✓ All ${p.of} shared stretches of this session are decided"
+        s"✓ All ${p.of} shared stretches ${p.scope} are decided"
       )
     else
       <.span(
@@ -133,7 +133,7 @@ object OverlapAreaView:
         <.span(^.className := "font-semibold tabular-nums", s"${p.decided} of ${p.of} decided"),
         <.span(
           ^.className := "tabular-nums text-muted-foreground",
-          s"in this session; ${p.left} left, ${Durations.short(p.leftMs)}" + (if here == 0 then ", none of them here" else s", $here of them here")
+          s"${p.scope}; ${p.left} left, ${Durations.short(p.leftMs)}" + (if here == 0 then ", none of them here" else s", $here of them here")
         )
       )
 
