@@ -251,6 +251,7 @@ private val clockWords        = TimeWords("en-US", "hourCycle" -> "h12", "hour" 
 private val clockSecondsWords =
   TimeWords("en-US", "hourCycle" -> "h12", "hour" -> "numeric", "minute" -> "2-digit", "second" -> "2-digit")
 private val shortDayWords     = TimeWords("en-US", "month" -> "short", "day" -> "numeric")
+private val weekDayWords      = TimeWords("en-US", "weekday" -> "short", "month" -> "short", "day" -> "numeric")
 private val localDayWords     = TimeWords("en-CA", "year" -> "numeric", "month" -> "2-digit", "day" -> "2-digit")
 private val stampWords        = TimeWords(
   "en-US",
@@ -269,6 +270,9 @@ def clockSeconds(ms: Double, timeZone: String): String = clockSecondsWords(ms, t
 
 /** `Oct 18` of an instant in the given zone. */
 def shortDay(ms: Double, timeZone: String): String = shortDayWords(ms, timeZone)
+
+/** `Sun, Oct 18` of an instant in the given zone. */
+def weekDay(ms: Double, timeZone: String): String = weekDayWords(ms, timeZone)
 
 /** `2026-10-18`: the local calendar day of an instant in the given zone. */
 def localDay(ms: Double, timeZone: String): String = localDayWords(ms, timeZone)

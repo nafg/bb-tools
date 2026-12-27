@@ -101,6 +101,9 @@ object OverlapAreaView:
   private val BandMinPx = 58.0
   private val SaidMinPx = 46.0
 
+  /** The least height of a row where a new day begins, so the day fits above its time. */
+  private val DayRowMinPx = 28.0
+
   /** The line at the top of a thread's part of a stretch that says who has it, or under the pointer what a click does. */
   private val LabelPx = 15
 
@@ -278,6 +281,10 @@ object OverlapAreaView:
         end,
         evidence.flatMap(g => Seq(g.start, g.end)) ++ p.shared.flatMap(sh => Seq(sh.start, sh.end)) ++ said.map(_.at)
       )
+      // Whether `at` falls on a later day than the area's start, so the day is said beside it.
+      def dayStarts(at: Long): Boolean = localDay(at.toDouble, p.timeZone) != localDay(start.toDouble, p.timeZone)
+      // The rows where a new day begins: the first on a later day than the row before it.
+      val newDay    = rows.indices.filter(i => i > 0 && localDay(rows(i)._1.toDouble, p.timeZone) != localDay(rows(i - 1)._1.toDouble, p.timeZone)).toSet
       // A row's height grows with its length; one with something said gets room for it, and each band's first row
       // grows so the band is tall enough for its decision and choices.
       val heights   =
@@ -291,6 +298,8 @@ object OverlapAreaView:
           val h  = in.map(base).sum
           in.headOption.foreach(first => if h < BandMinPx then base(first) += BandMinPx - h)
         }
+        // A row where a new day begins has room for the day above its time.
+        newDay.foreach(i => base(i) = math.max(base(i), DayRowMinPx))
         base.toVector
       val toDecide  = p.shared.count(_.toDecide)
       def sharedAt(from: Long, to: Long): Option[SharedRun] = p.shared.find(sh => sh.start <= from && to <= sh.end)
@@ -390,7 +399,9 @@ object OverlapAreaView:
             ^.className := "flex flex-wrap items-center gap-2",
             <.span(
               ^.className := "text-sm font-medium",
-              s"Shared time ${clockSeconds(start.toDouble, p.timeZone)}–${clockSeconds(end.toDouble, p.timeZone)}"
+              s"Shared time ${weekDay(start.toDouble, p.timeZone)}, ${clockSeconds(start.toDouble, p.timeZone)}–" +
+                (if dayStarts(end) then s"${weekDay(end.toDouble, p.timeZone)}, " else "") +
+                clockSeconds(end.toDouble, p.timeZone)
             ),
             progressLine(p.progress, toDecide),
             <.button(
@@ -448,6 +459,7 @@ object OverlapAreaView:
                   "gridColumn" -> 2,
                   "borderTop" -> (if edgeAt(from) then s"1px solid $Edge" else "")
                 ),
+                <.div(^.className := "font-semibold text-foreground", weekDay(from.toDouble, p.timeZone)).when(newDay(i)),
                 clockSeconds(from.toDouble, p.timeZone)
               )
             }.toVdomArray,
