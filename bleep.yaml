@@ -335,6 +335,15 @@ projects:
     - template-common
     - template-js
     folder: ./bb-plugin-subscriptions/subscriptions
+  # Runs the plugin's server code, so under Scala.js only.
+  subscriptions-test:
+    dependsOn: subscriptions
+    extends:
+    - template-common
+    - template-js
+    isTestProject: true
+    dependencies: org.scalameta::munit:1.1.1
+    folder: ./bb-plugin-subscriptions/subscriptions-test
   goals-core:
     cross:
       jvm3:

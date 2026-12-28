@@ -109,11 +109,14 @@ final class Store(db: SqliteDb):
   def setPrompt(id: Int, prompt: String): Unit =
     val _ = db.prepare("UPDATE subscriptions SET prompt = ? WHERE id = ?").run(prompt, id)
 
+  /** Records what a check found, ending the subscription if its subject is finished. One that has already ended is left
+    * as it is.
+    */
   def recordCheck(id: Int, result: CheckResult): Unit =
     val _ = db
       .prepare(
         """UPDATE subscriptions SET state = ?, label = ?, summary = ?, check_error = NULL,
-          |  ended_at = CASE WHEN ? THEN unixepoch() ELSE NULL END WHERE id = ?""".stripMargin
+          |  ended_at = CASE WHEN ? THEN unixepoch() ELSE NULL END WHERE id = ? AND ended_at IS NULL""".stripMargin
       )
       .run(result.state, result.label, result.summary, if result.finished then 1 else 0, id)
 

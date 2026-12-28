@@ -246,8 +246,10 @@ final class Poller(bb: BbApi, store: Store, sources: Sources):
         if archived then Future.successful(store.endAllFor(s.threadId))
         else
           checkWithRetry(s, force).transformWith {
-            case scala.util.Success(result) => report(s, result)
-            case scala.util.Failure(e)      => reportCheckError(s, e.getMessage)
+            // It ended, such as by being canceled, after this run read the active subscriptions.
+            case _ if store.get(s.id).isEmpty => Future.unit
+            case scala.util.Success(result)   => report(s, result)
+            case scala.util.Failure(e)        => reportCheckError(s, e.getMessage)
           }
       }
       .recover { case e => bb.log.warn(s"subscription #${s.id}: ${e.getMessage}") }

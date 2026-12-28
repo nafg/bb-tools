@@ -49,13 +49,13 @@ Any plugin can become a source by registering them. This plugin is the source of
 
 Written in Scala.js, like the other plugins in this repo. `source` holds the contract (event types, events, filters,
 selections) and text helpers, `subscriptions-core` the thread source's logic and how messages are put together; both
-are tested on the JVM and under Scala.js.
+are tested on the JVM and under Scala.js. `subscriptions-test` runs the plugin's polling and storage in a fake bb.
 
 ## Build and install
 
 ```sh
 npm run build          # bleep link + copy the linked JS to ./server.js
-npm test               # core tests
+npm test
 bb plugin install .    # register this directory as a path plugin
 ```
 
@@ -70,7 +70,8 @@ After changing sources: `npm run reload`.
   thread caused an event when it can, such as a forge comment carrying a thread's marker). Events that share a heading,
   such as new comments on one pull request, come as one list under it.
 - A subscription ends when its subject finishes (a pull or merge request merged or closed, a Maven version
-  resolvable, a thread archived or deleted), whichever of its events it selected.
+  resolvable, a thread archived or deleted), whichever of its events it selected. It also ends when it is canceled or
+  its own thread is archived or deleted; a check under way then is dropped without a message.
 - A failed check is retried once, five seconds later, before the thread hears about it.
 - Messages are delivered with `bb.sdk.threads.send`. The new state is recorded only after delivery succeeds, so a
   failed delivery is retried on the next run.
