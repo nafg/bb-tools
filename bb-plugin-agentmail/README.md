@@ -65,7 +65,9 @@ draft each return its hash, and revising one requires the hash of the version
 the agent revised. When the draft no longer has that hash, because the user
 edited it since, nothing is changed, and the refusal gives the draft as it is
 now with its hash, so the agent redoes its change on top of the user's
-version instead of overwriting it.
+version instead of overwriting it. The plugin checks the hash and then saves,
+and AgentMail has no conditional update, so an edit the user saves in the
+moment between the two can still be overwritten.
 
 An agent links a draft in chat with `::agentmail{draft="DRAFT_ID"}`. The card
 shows the draft's recipients, subject and opening text, or that it was sent or
