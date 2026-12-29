@@ -98,6 +98,42 @@ trait DirectiveProps extends js.Object:
   /** Opens the Email panel of the given bb thread, titled with the thread's title, beside this thread. */
   val openEmailPanel: js.Function2[String, String | Null, Unit]
 
+/** An email thread whose newest message is someone else's. */
+trait UnansweredEmail extends js.Object:
+  val emailThreadId: String
+  val messageId: String // the newest message
+  val sender: String
+  val subject: String
+  val snippet: String
+  val waitingSince: Double // unix seconds
+  /** Has waited so long that it needs attention first. */
+  val urgent: Boolean
+  /** A reply to it is drafted, but not sent. */
+  val hasDraft: Boolean
+  val dismissedBy: String | Null // "user" | "agent"; null while it waits for a reply
+  val dismissedReason: String | Null
+
+/** The backend's `unanswered` result. */
+trait UnansweredResult extends js.Object:
+  val waiting: js.Array[UnansweredEmail]   // the longest wait first
+  val dismissed: js.Array[UnansweredEmail] // marked as needing no reply, the latest first
+  val otherDrafts: js.Array[String]        // ids of pending drafts that reply to none of `waiting`
+
+/** The backend's `emailThread` result. */
+trait EmailThreadResult extends js.Object:
+  val conversation: Conversation
+  val drafts: js.Array[DraftSummary] // pending replies in it
+  val ownerThreadId: String | Null
+
+/** signal increments when any email changes. */
+trait EmailPageProps extends js.Object:
+  val call: RpcCall
+  val signal: Int
+  /** The email thread shown; empty for none. */
+  val selected: String
+  val select: js.Function1[String, Unit]
+  val openThread: js.Function1[String, Unit]
+
 def errorMessage(e: Throwable): String =
   e match
     case js.JavaScriptException(err) => err.toString

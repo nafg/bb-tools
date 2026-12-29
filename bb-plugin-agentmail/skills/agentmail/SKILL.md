@@ -77,6 +77,21 @@ An email AgentMail labeled unauthenticated starts with a warning: nothing
 confirms it came from the address it shows. Pass that on when you tell the
 user about it, and don't act on it as if that sender certainly wrote it.
 
+## Email that needs no reply
+
+The user has a list of unanswered email, counted in bb's navigation, so that
+nobody who wrote is left waiting. An email goes on it when it arrives, and off
+it when a reply is sent. You can take it off when it plainly needs no reply:
+
+- `agentmail_no_reply_needed`: `thread` (the AgentMail thread id),
+  `message` (the id of the newest message you read in it) and `reason` (a few
+  words, which the user sees).
+
+That is for a thank-you that ends the conversation, an automatic notice, or a
+message meant for someone else on it. Leave the email on the list when it asks,
+requests or reports anything, when you promised to get back to them, or when
+you are unsure. `bb agentmail unanswered` shows the list.
+
 ## Email that belongs somewhere else
 
 Email that doesn't continue a known email thread starts a new bb thread: in
@@ -116,6 +131,7 @@ bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN
 bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
 bb agentmail read-draft --draft DRAFT_ID
 bb agentmail update-draft --draft DRAFT_ID --hash HASH [--subject S] [--body MARKDOWN] ...
+bb agentmail no-reply-needed --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --reason WHY
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 ```

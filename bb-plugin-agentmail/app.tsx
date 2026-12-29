@@ -1,20 +1,23 @@
 // Frontend entry: thin React shell over the Scala.js core (app-core.cjs).
 // Rendering and state for the draft cards (autosave/stale handling), the
-// email panel and the message directive card live in the agentmail-app
-// Bleep project; this file binds bb's hooks (rpc, realtime, the side panel)
-// and passes them in as plain functions, and declares the header action.
+// email panel, the Email page and the message directive card live in the
+// agentmail-app Bleep project; this file binds bb's hooks (rpc, realtime, the
+// side panel, navigation) and passes them in as plain functions, and declares
+// the header action and the navigation badge.
 import { useEffect, useRef, useState } from "react";
 import {
   definePluginApp,
   experimental_THREAD_ACTION_GROUPS,
   experimental_useAppPanel,
+  useBbNavigate,
   useRealtime,
   useRpc,
+  type ExperimentalBadge,
   type PluginMessageDirectiveProps,
   type PluginThreadActionDataInput,
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
-import { AgentmailDirective, EmailPanel, type RpcCall } from "./app-core.cjs";
+import { AgentmailDirective, EmailPage, EmailPanel, type RpcCall } from "./app-core.cjs";
 
 function useAgentmailRpc(): RpcCall {
   const rpc = useRpc();
@@ -138,12 +141,66 @@ const emailHeaderAction: PluginThreadActionRegistration<ReadonlyMap<string, Emai
   },
 };
 
+const PAGE_PATH = "email";
+
+function PageSlot({ subPath }: { subPath: string }) {
+  const call = useAgentmailRpc();
+  const navigate = useBbNavigate();
+  const signal = useChangeSignal(() => true);
+  return (
+    <EmailPage
+      call={call}
+      signal={signal}
+      selected={decodeURIComponent(subPath)}
+      select={(emailThreadId) => navigate.toPluginPanel(PAGE_PATH, { subPath: emailThreadId })}
+      openThread={(threadId) => navigate.toThread(threadId)}
+    />
+  );
+}
+
+const BADGE_REFRESH_MS = 5 * 60_000;
+
+/** How many email threads are waiting for the user's reply: critical once one is urgent. */
+function useUnansweredBadge(): ExperimentalBadge | null {
+  const call = useAgentmailRpc();
+  const callRef = useRef(call);
+  callRef.current = call;
+  const signal = useChangeSignal(() => true);
+  const [waiting, setWaiting] = useState<{ urgent: boolean }[]>([]);
+  useEffect(() => {
+    const load = () =>
+      callRef.current("unanswered", {}).then(
+        (result) => setWaiting((result as { waiting: { urgent: boolean }[] }).waiting),
+        // The last count stays: a failed refresh doesn't mean that nobody is waiting.
+        () => {},
+      );
+    void load();
+    // An email becomes urgent with time alone, with no change to signal it.
+    const timer = window.setInterval(load, BADGE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [signal]);
+  if (waiting.length === 0) return null;
+  return {
+    count: waiting.length,
+    tone: waiting.some((email) => email.urgent) ? "critical" : "warning",
+    label: `${waiting.length} ${waiting.length === 1 ? "email" : "emails"} waiting for your reply`,
+  };
+}
+
 export default definePluginApp((app) => {
   app.slots.experimental_tab({
     ...emailTab,
     title: "Email",
     icon: "Mail",
     component: PanelSlot,
+  });
+  app.slots.navPanel({
+    id: "email",
+    title: "Email",
+    icon: "Mail",
+    path: PAGE_PATH,
+    component: PageSlot,
+    experimental_useBadge: useUnansweredBadge,
   });
   app.slots.experimental_threadAction(emailHeaderAction);
   app.slots.messageDirective({

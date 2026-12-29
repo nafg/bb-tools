@@ -22,5 +22,16 @@ export interface DirectiveCoreProps {
   openEmailPanel: (threadId: string, threadTitle: string | null) => void;
 }
 
+export interface EmailPageCoreProps {
+  call: RpcCall;
+  /** Increment to make the page refetch (realtime change to any email). */
+  signal: number;
+  /** The email thread shown; empty for none. */
+  selected: string;
+  select: (emailThreadId: string) => void;
+  openThread: (threadId: string) => void;
+}
+
+export const EmailPage: React.FC<EmailPageCoreProps>;
 export const EmailPanel: React.FC<PanelCoreProps>;
 export const AgentmailDirective: React.FC<DirectiveCoreProps>;

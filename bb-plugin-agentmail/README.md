@@ -24,7 +24,7 @@ bb plugin install .    # register this directory as a path plugin
 ```
 
 Then set the **AgentMail API key** and **inbox address** in bb Settings →
-Plugins → AgentMail and reload the plugin. Mail arriving from configuration
+Plugins → AgentMail, and your own email addresses, and reload the plugin. Mail arriving from configuration
 time onward is processed; older mail is ignored.
 
 After changing Scala sources: `npm run build && bb plugin reload agentmail`.
@@ -75,6 +75,29 @@ discarded, and opens the Email panel of the thread that filed it beside the
 current thread, so a parent thread relaying a subthread's draft can review and
 send it in place.
 
+## Unanswered email
+
+An email from someone else puts its email thread on the list of unanswered
+email. The **Email** entry in bb's navigation shows how many are on it: in the
+warning color, and in the critical color once one has waited a day. An email
+thread leaves the list when:
+
+- a reply is sent from this inbox, or from one of the addresses set in
+  **Your own email addresses**, when this inbox gets a copy of it;
+- the user marks it "No reply needed" on the Email page;
+- an agent marks it so with `agentmail_no_reply_needed` (or `bb agentmail
+  no-reply-needed`), giving the reason. Every email delivered to a thread asks
+  the agent to do this only when the email plainly needs no reply. It is
+  refused if a newer message came in than the one the agent read.
+
+A new message from someone else puts it back. An email that can't be delivered
+to a bb thread is on the list all the same.
+
+The Email page lists what is waiting, longest first; the other drafts that were
+never sent; and what was last marked as needing no reply, by whom and why, to
+put back if that was wrong. Picking an email thread shows its conversation and
+the replies drafted in it, to edit and send there.
+
 ## Commands
 
 ```
@@ -86,6 +109,8 @@ bb agentmail drafts [--all]
 bb agentmail threads [--all]
 bb agentmail read --thread AGENTMAIL_THREAD_ID [--full]
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
+bb agentmail unanswered
+bb agentmail no-reply-needed --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --reason WHY
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 bb agentmail poll
