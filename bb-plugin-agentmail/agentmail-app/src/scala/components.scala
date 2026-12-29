@@ -110,7 +110,7 @@ object DraftCard:
     def supersededBy(draft: DraftSummary): Boolean =
       js.Date.parse(draft.updatedAt) > js.Date.parse(baseline.updatedAt)
 
-  private val initialView = View(conversation = None, showConversation = false, showPreview = false)
+  private val initialView = View(conversation = None, showConversation = false, showPreview = true)
 
   private def stateFrom(draft: DraftSummary, view: View = initialView): State =
     State(
