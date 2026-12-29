@@ -24,16 +24,20 @@ saying the user sent it.
 - `agentmail_send` — file a new-email draft: `to` (required list) and `body`
   (required), plus optional `cc`, `subject`, and `attachments` (absolute paths
   on the machine this thread's environment runs on). Returns immediately with
-  the draft id.
+  the draft id and its hash.
 - `agentmail_reply` — file a reply-all draft within an existing email thread:
   `thread` (the AgentMail thread id) and `body`, plus optional
   `attachments`. It replies to the thread's latest message and is addressed
   to that message's sender and all its To and Cc recipients, except this
   inbox; subject and threading follow that message too. To leave someone
   out, replace the draft's `to`/`cc` with `agentmail_update_draft`.
+  Returns the draft id and its hash.
+- `agentmail_read_draft` — read a pending draft as it is now: `draft` (the
+  id). Gives its recipients, subject, attachments, whole body and hash.
 - `agentmail_update_draft` — revise a pending draft when the user asks for
-  changes: `draft` (the id) plus any of `to`, `cc`, `subject`, `body`,
-  `attachments` (attachments are added, not replaced).
+  changes: `draft` (the id) and `hash` (of the version you are revising)
+  plus any of `to`, `cc`, `subject`, `body`, `attachments` (attachments
+  are added, not replaced). Returns the new hash.
 
 `body` is Markdown. Recipients see it formatted (headings, bold, lists, links,
 tables), or as written if their email client shows plain text, so use only
@@ -41,7 +45,11 @@ formatting that also reads well unformatted. Every line break is kept, so write
 each paragraph as one line. HTML is not supported; it shows up as typed.
 
 The user can also edit the draft directly in the panel (autosaved), so a
-draft's current content may differ from what you filed.
+draft's current content may differ from what you filed. Read it with
+`agentmail_read_draft` before revising it, and revise that version. If the
+draft changed since the hash you pass, `agentmail_update_draft` changes
+nothing and gives you the draft as it is now with its hash: redo your change
+on top of it, keeping the user's edits, and pass that hash.
 
 After filing or updating a draft, tell the user it is ready to review and
 include this directive on its own line so they can open the review in one
@@ -88,6 +96,7 @@ project, with instructions to sort it.
 
 ```
 bb agentmail drafts             # pending drafts filed by this bb thread
+bb agentmail read-draft --draft DRAFT_ID   # a pending draft as it is now, with its hash
 bb agentmail threads            # email threads owned by this bb thread
 bb agentmail read --thread ID [--full]   # one email thread's messages, new text only; --full: whole
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
@@ -105,7 +114,8 @@ under your shell tool:
 ```
 bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN [--attach /abs/path]...
 bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
-bb agentmail update-draft --draft DRAFT_ID [--subject S] [--body MARKDOWN] ...
+bb agentmail read-draft --draft DRAFT_ID
+bb agentmail update-draft --draft DRAFT_ID --hash HASH [--subject S] [--body MARKDOWN] ...
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 ```

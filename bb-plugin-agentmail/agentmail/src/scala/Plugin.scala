@@ -1,6 +1,15 @@
 package agentmail
 
-import agentmailcore.{ClientProjects, EmailAddress, EmailText, KnownEmailThread, SenderAuthentication, UnthreadedReply}
+import agentmailcore.{
+  ClientProjects,
+  DraftAttachment,
+  DraftView,
+  EmailAddress,
+  EmailText,
+  KnownEmailThread,
+  SenderAuthentication,
+  UnthreadedReply
+}
 import bbplugin.*
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -40,6 +49,22 @@ private def toBase64(content: String, encoding: String): String =
   else js.Dynamic.global.Buffer.from(content, "utf8").applyDynamic("toString")("base64").asInstanceOf[String]
 
 private def basename(path: String): String = path.split('/').last
+
+/** An AgentMail draft object as an agent reads it. */
+private def draftView(d: js.Dynamic): DraftView =
+  DraftView(
+    draftId = str(d.draft_id),
+    to = strArray(d.to),
+    cc = strArray(d.cc),
+    bcc = strArray(d.bcc),
+    subject = str(d.subject),
+    text = str(d.text),
+    html = str(d.html),
+    attachments = d.attachments
+      .asInstanceOf[js.UndefOr[js.Array[js.Dynamic]]]
+      .fold(List.empty[DraftAttachment])(_.toList.map(a => DraftAttachment(str(a.filename), str(a.attachment_id)))),
+    inReplyTo = str(d.in_reply_to)
+  )
 
 private def clientFromSettings(settings: BbSettingsHandle)(using ExecutionContext): Future[AgentMailClient] =
   settings.get().toFuture.flatMap { s =>
@@ -377,14 +402,16 @@ private object Outbound:
     if attachments.nonEmpty then payload.updateDynamic("attachments")(attachments)
     payload
 
-  private def filedReport(draftId: String, inThread: Boolean): String =
+  private def filedReport(draftId: String, hash: String, inThread: Boolean): String =
     if inThread then
       s"""Filed email draft $draftId for the user's review. NOT SENT — only the user can send it, from the Email panel; never tell the user it was sent.
-         |To revise it, call agentmail_update_draft with draft $draftId.
+         |Hash: $hash
+         |The user may edit it in the Email panel. To see it as it is now, call agentmail_read_draft with draft $draftId. To revise it, call agentmail_update_draft with draft $draftId and the hash of the version you are revising; it is refused if the draft changed since.
          |To give the user a one-click way to open the review, include this directive on its own line in your reply: ::agentmail{draft="$draftId"}
          |You will receive a message in this thread if the user sends the draft.""".stripMargin
     else
-      s"Filed email draft $draftId. NOT SENT — not invoked from a bb thread, so the draft can only be reviewed and sent from the AgentMail console."
+      s"""Filed email draft $draftId. NOT SENT — not invoked from a bb thread, so the draft can only be reviewed and sent from the AgentMail console.
+         |Hash: $hash""".stripMargin
 
   def fileSend(
       bb: BbApi,
@@ -415,7 +442,7 @@ private object Outbound:
           Drafts.record(db, draftId, tid)
           publishChanged(bb, tid)
         }
-        Right(filedReport(draftId, bbThread.isDefined))
+        Right(filedReport(draftId, draftView(draft).hash, bbThread.isDefined))
 
   def fileReply(
       bb: BbApi,
@@ -448,14 +475,29 @@ private object Outbound:
               Drafts.record(db, draftId, tid)
               publishChanged(bb, tid)
             }
-            Right(filedReport(draftId, bbThread.isDefined))
+            Right(filedReport(draftId, draftView(draft).hash, bbThread.isDefined))
 
-  /** Revises a pending draft in place; `attach` adds files. */
+  /** A pending draft as it is now, with its hash. */
+  def read(settings: BbSettingsHandle, db: SqliteDb, draftId: String)(using
+      ExecutionContext
+  ): Future[Either[String, String]] =
+    Drafts.pending(db, draftId) match
+      case Left(reason) => Future.successful(Left(s"$reason (see `bb agentmail drafts`)"))
+      case Right(_) =>
+        for
+          client <- clientFromSettings(settings)
+          draft  <- client.getDraft(draftId)
+        yield Right(draftView(draft).describe)
+
+  /** Revises a pending draft in place; `attach` adds files. Refused, with the draft as it is now, unless the draft
+    * still has `expectedHash`: the user may have edited it in the Email panel since the agent last saw it.
+    */
   def update(
       bb: BbApi,
       settings: BbSettingsHandle,
       db: SqliteDb,
       draftId: String,
+      expectedHash: String,
       to: List[String],
       cc: List[String],
       subject: Option[String],
@@ -467,19 +509,28 @@ private object Outbound:
       case Left(reason) => Future.successful(Left(s"$reason (see `bb agentmail drafts`)"))
       case Right(row) =>
         for
-          client      <- clientFromSettings(settings)
-          hostId      <- invokingHostId(bb, ctx)
-          attachments <- readAttachments(bb, hostId, attach)
-          payload = js.Dynamic.literal()
-          _       = if to.nonEmpty then payload.updateDynamic("to")(to.toJSArray)
-          _       = if cc.nonEmpty then payload.updateDynamic("cc")(cc.toJSArray)
-          _       = subject.foreach(s => payload.updateDynamic("subject")(s))
-          _       = body.foreach(EmailBody.set(payload, _))
-          _       = if attachments.nonEmpty then payload.updateDynamic("add_attachments")(attachments)
-          _ <- client.updateDraft(draftId, payload)
-        yield
-          publishDraftChanged(bb, str(row.bb_thread_id), draftId)
-          Right(s"Draft $draftId updated. Still pending the user's review — NOT SENT.")
+          client  <- clientFromSettings(settings)
+          current <- client.getDraft(draftId).map(draftView)
+          result <-
+            if current.hash != expectedHash then Future.successful(Left(DraftView.changedReport(expectedHash, current)))
+            else
+              for
+                hostId      <- invokingHostId(bb, ctx)
+                attachments <- readAttachments(bb, hostId, attach)
+                payload = js.Dynamic.literal()
+                _       = if to.nonEmpty then payload.updateDynamic("to")(to.toJSArray)
+                _       = if cc.nonEmpty then payload.updateDynamic("cc")(cc.toJSArray)
+                _       = subject.foreach(s => payload.updateDynamic("subject")(s))
+                _       = body.foreach(EmailBody.set(payload, _))
+                _       = if attachments.nonEmpty then payload.updateDynamic("add_attachments")(attachments)
+                updated <- client.updateDraft(draftId, payload)
+              yield
+                publishDraftChanged(bb, str(row.bb_thread_id), draftId)
+                Right(
+                  s"""Draft $draftId updated. Still pending the user's review — NOT SENT.
+                     |Hash: ${draftView(updated).hash}""".stripMargin
+                )
+        yield result
 
 object Cli:
   private def ok(stdout: String): js.Dynamic =
@@ -524,9 +575,14 @@ object Cli:
             "usage"   -> "bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]..."
           ),
           js.Dynamic.literal(
+            "name"    -> "read-draft",
+            "summary" -> "Show a pending draft as it is now, with the user's edits, and its hash",
+            "usage"   -> "bb agentmail read-draft --draft DRAFT_ID"
+          ),
+          js.Dynamic.literal(
             "name"    -> "update-draft",
-            "summary" -> "Revise a pending draft in place",
-            "usage"   -> "bb agentmail update-draft --draft DRAFT_ID [--to ...] [--cc ...] [--subject S] [--body MARKDOWN] [--attach /abs/path]..."
+            "summary" -> "Revise a pending draft in place; refused if it no longer has the hash given (the user edited it)",
+            "usage"   -> "bb agentmail update-draft --draft DRAFT_ID --hash HASH [--to ...] [--cc ...] [--subject S] [--body MARKDOWN] [--attach /abs/path]..."
           ),
           js.Dynamic.literal(
             "name"    -> "drafts",
@@ -579,6 +635,7 @@ object Cli:
       case "send" :: rest         => send(bb, settings, db, rest, ctx)
       case "reply" :: rest        => reply(bb, settings, db, rest, ctx)
       case "update-draft" :: rest => updateDraft(bb, settings, db, rest, ctx)
+      case "read-draft" :: rest   => readDraft(settings, db, rest)
       case "drafts" :: rest       => Future.successful(drafts(db, rest, ctx))
       case "poll" :: _            => Poller.poll(bb, settings, db).map(_ => ok("poll completed (see bb plugin logs agentmail)"))
       case "threads" :: rest      => Future.successful(threads(db, rest, ctx))
@@ -589,7 +646,7 @@ object Cli:
       case other =>
         Future.successful(
           err(
-            s"unknown command: ${other.mkString(" ")}\nCommands: send, reply, update-draft, drafts, threads, read, attachment, move, clients, poll"
+            s"unknown command: ${other.mkString(" ")}\nCommands: send, reply, read-draft, update-draft, drafts, threads, read, attachment, move, clients, poll"
           )
         )
     result.recover { case e => err(e.getMessage) }
@@ -652,15 +709,18 @@ object Cli:
       ctx: js.Dynamic
   ): Future[js.Dynamic] =
     val (flags, _) = parseArgs(argv)
-    flags.get("draft").flatMap(_.headOption) match
-      case None => Future.successful(err("--draft is required (see `bb agentmail drafts`)"))
-      case Some(draftId) =>
+    (flags.get("draft").flatMap(_.headOption), flags.get("hash").flatMap(_.headOption)) match
+      case (None, _) => Future.successful(err("--draft is required (see `bb agentmail drafts`)"))
+      case (Some(draftId), None) =>
+        Future.successful(err(s"--hash is required: the hash of the draft as you last saw it (see `bb agentmail read-draft --draft $draftId`)"))
+      case (Some(draftId), Some(hash)) =>
         Outbound
           .update(
             bb,
             settings,
             db,
             draftId,
+            expectedHash = hash,
             to = flags.getOrElse("to", Nil),
             cc = flags.getOrElse("cc", Nil),
             subject = flags.get("subject").map(_.mkString(" ")),
@@ -669,6 +729,12 @@ object Cli:
             ctx = ctx
           )
           .map(_.fold(err, ok))
+
+  private def readDraft(settings: BbSettingsHandle, db: SqliteDb, argv: List[String]): Future[js.Dynamic] =
+    val (flags, _) = parseArgs(argv)
+    flags.get("draft").flatMap(_.headOption) match
+      case None          => Future.successful(err("--draft is required (see `bb agentmail drafts`)"))
+      case Some(draftId) => Outbound.read(settings, db, draftId).map(_.fold(err, ok))
 
   private def drafts(db: SqliteDb, argv: List[String], ctx: js.Dynamic): js.Dynamic =
     val (flags, _) = parseArgs(argv)
@@ -825,7 +891,8 @@ object Tools:
         "description" ->
           ("File a new-email draft via AgentMail for the user to review. This does NOT send anything: " +
             "the draft appears in this thread's Email panel, where only the user can send (or discard) it. " +
-            "Returns the draft id; revise the draft with agentmail_update_draft. If the user sends it, a " +
+            "Returns the draft id and its hash; read the draft as it is now with agentmail_read_draft, and revise " +
+            "it with agentmail_update_draft. If the user sends it, a " +
             "message is delivered into this thread, and replies to the email arrive here too."),
         "presentation" -> js.Dynamic.literal(
           "label" -> js.Dynamic.literal(
@@ -857,8 +924,8 @@ object Tools:
           ("File a reply-all draft within an existing AgentMail email thread owned by this bb thread: " +
             "it replies to the thread's latest message, addressed to that message's sender and all its " +
             "To and Cc recipients except this inbox. To narrow the recipients, replace to/cc with " +
-            "agentmail_update_draft. Like agentmail_send, this does NOT send anything — the user reviews " +
-            "and sends the draft from the Email panel."),
+            "agentmail_update_draft. Returns the draft id and its hash. Like agentmail_send, this does NOT send " +
+            "anything — the user reviews and sends the draft from the Email panel."),
         "presentation" -> js.Dynamic.literal(
           "label" -> js.Dynamic.literal(
             "pending"   -> "Filing email reply draft",
@@ -882,11 +949,43 @@ object Tools:
     )
     bb.agents.registerTool(
       js.Dynamic.literal(
+        "name" -> "agentmail_read_draft",
+        "description" ->
+          ("Read a pending email draft as it is now: its recipients, subject, attachments, body and hash. " +
+            "The user may have edited it in the Email panel since it was filed; read it before revising it " +
+            "with agentmail_update_draft, which takes the hash."),
+        "presentation" -> js.Dynamic.literal(
+          "label" -> js.Dynamic.literal(
+            "pending"   -> "Reading email draft",
+            "completed" -> "Read email draft"
+          )
+        ),
+        "parameters" -> js.Dynamic.literal(
+          "type" -> "object",
+          "properties" -> js.Dynamic.literal(
+            "draft" -> stringSchema("Draft id returned by agentmail_send / agentmail_reply")
+          ),
+          "required"             -> js.Array("draft"),
+          "additionalProperties" -> false
+        ),
+        "execute" -> ((input: js.Dynamic, _: js.Dynamic) =>
+          optionalStr(input.draft)
+            .fold(Future.successful(Left("draft is required")))(Outbound.read(settings, db, _))
+            .map(_.fold(textError, message => message: js.Any))
+            .recover { case e => textError(e.getMessage) }
+            .toJSPromise
+        )
+      )
+    )
+    bb.agents.registerTool(
+      js.Dynamic.literal(
         "name" -> "agentmail_update_draft",
         "description" ->
           ("Revise a pending email draft in place (e.g. after the user asks for changes). Only the " +
-            "supplied fields change; attachments are added, not replaced. The draft stays pending until " +
-            "the user sends it from the Email panel."),
+            "supplied fields change; attachments are added, not replaced. Give the hash of the version you " +
+            "revised: if the draft no longer has it (the user edited it in the Email panel), nothing changes " +
+            "and the result gives the draft as it is now and its hash, to redo the change on top of the user's " +
+            "edits. Returns the new hash. The draft stays pending until the user sends it from the Email panel."),
         "presentation" -> js.Dynamic.literal(
           "label" -> js.Dynamic.literal(
             "pending"   -> "Updating email draft",
@@ -896,14 +995,18 @@ object Tools:
         "parameters" -> js.Dynamic.literal(
           "type" -> "object",
           "properties" -> js.Dynamic.literal(
-            "draft"       -> stringSchema("Draft id returned by agentmail_send / agentmail_reply"),
+            "draft" -> stringSchema("Draft id returned by agentmail_send / agentmail_reply"),
+            "hash" -> stringSchema(
+              "Hash of the draft as you last saw it, from agentmail_send, agentmail_reply, agentmail_read_draft " +
+                "or a previous agentmail_update_draft"
+            ),
             "to"          -> stringArraySchema("Replacement recipient addresses"),
             "cc"          -> stringArraySchema("Replacement Cc addresses"),
             "subject"     -> stringSchema("Replacement subject line"),
             "body"        -> stringSchema("Replacement body. " + BodyDescription),
             "attachments" -> stringArraySchema(AttachmentsDescription + " (added to the draft)")
           ),
-          "required"             -> js.Array("draft"),
+          "required"             -> js.Array("draft", "hash"),
           "additionalProperties" -> false
         ),
         "execute" -> ((input: js.Dynamic, toolCtx: js.Dynamic) =>
@@ -1055,7 +1158,10 @@ object Tools:
       toolCtx: js.Dynamic
   ): Future[js.Any] =
     val draftId = str(input.draft)
+    val hash    = str(input.hash)
     if draftId.isEmpty then Future.successful(textError("draft is required"))
+    else if hash.isEmpty then
+      Future.successful(textError(s"hash is required: the hash of the draft as you last saw it (see agentmail_read_draft)"))
     else
       Outbound
         .update(
@@ -1063,6 +1169,7 @@ object Tools:
           settings,
           db,
           draftId,
+          expectedHash = hash,
           to = strArray(input.to),
           cc = strArray(input.cc),
           subject = optionalStr(input.subject),

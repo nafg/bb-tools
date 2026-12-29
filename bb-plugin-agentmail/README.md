@@ -57,6 +57,16 @@ in the AgentMail console. The panel keeps that HTML, with the text read-only,
 until the user chooses to edit the text and replace it. A draft with no HTML
 goes out as plain text unless its body is edited.
 
+The user may edit a draft in the panel after an agent filed it. An agent
+reads a pending draft as it is now with `bb agentmail read-draft` (the
+`agentmail_read_draft` tool): its recipients, subject, attachments, body, and
+a hash of all of them and the HTML version. Filing, reading and revising a
+draft each return its hash, and revising one requires the hash of the version
+the agent revised. When the draft no longer has that hash, because the user
+edited it since, nothing is changed, and the refusal gives the draft as it is
+now with its hash, so the agent redoes its change on top of the user's
+version instead of overwriting it.
+
 An agent links a draft in chat with `::agentmail{draft="DRAFT_ID"}`. The card
 shows the draft's recipients, subject and opening text, or that it was sent or
 discarded, and opens the Email panel of the thread that filed it beside the
@@ -68,6 +78,9 @@ send it in place.
 ```
 bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN [--attach /abs/path]...
 bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
+bb agentmail read-draft --draft DRAFT_ID
+bb agentmail update-draft --draft DRAFT_ID --hash HASH [--to ...] [--cc ...] [--subject S] [--body MARKDOWN] [--attach /abs/path]...
+bb agentmail drafts [--all]
 bb agentmail threads [--all]
 bb agentmail read --thread AGENTMAIL_THREAD_ID [--full]
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
@@ -146,5 +159,5 @@ another bb thread (`--to`) or to a new thread in a project (`--project`, an id
 or name). The email received so
 far is delivered there, and later messages in the email thread go there too.
 
-The matching rules are in `agentmail-core` (tested on the JVM and under
+The matching rules and the draft hash are in `agentmail-core` (tested on the JVM and under
 Scala.js with `npm test`).
