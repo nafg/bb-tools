@@ -22,9 +22,12 @@ package converse
   * free memory) it runs on the CPU instead, at low priority, as the first
   * version of this service did: slower than the GPU but faster than real
   * time, which beats a speech provider that fails to start while the desktop
-  * is busy. Once started on either device it stays there, and reports which
-  * in `/version`; the speech route starts it afresh when it refuses a request
-  * for want of memory or exits during one.
+  * is busy. It reports which device it is on in `/version`. On the GPU it
+  * stays there; the speech route starts it afresh when it refuses a request
+  * for want of memory or exits during one. On the CPU for want of GPU memory,
+  * `/version` also reports when the GPU has had room for it for 30 s, and the
+  * plugin then starts it afresh between replies (see
+  * [[conversecore.GpuReturn]]), so it moves back to the GPU on its own.
   *
   * It has no streaming API: a request is spoken whole, which is why the
   * player's one-sentence requests suit it, each generated while the one
@@ -161,6 +164,29 @@ private object ChatterboxServer:
       |        print(f"using the GPU: {free} MiB free", flush=True)
       |        threading.Thread(target=guard, daemon=True).start()
       |
+      |# On the CPU for want of GPU memory, it watches for the memory to come back:
+      |# /version reports gpu_fits once loading would have left the floor for
+      |# GPU_SETTLED_S on end, and the plugin then starts it afresh between replies.
+      |# It cannot move itself: its threads run at low priority, which a process
+      |# cannot undo. What it measures leaves out the CUDA context it holds, as a
+      |# fresh process's measure leaves out its own.
+      |GPU_SETTLED_S = 30
+      |gpu_fits_since = None
+      |
+      |
+      |def watch_gpu():
+      |    global gpu_fits_since
+      |    while True:
+      |        if gpu_free_mib() >= NEEDED_TO_LOAD_MIB:
+      |            gpu_fits_since = gpu_fits_since or time.time()
+      |        else:
+      |            gpu_fits_since = None
+      |        time.sleep(1)
+      |
+      |
+      |if device == "cpu" and torch.cuda.is_available():
+      |    threading.Thread(target=watch_gpu, daemon=True).start()
+      |
       |if device == "cpu":
       |    os.nice(15)  # the desktop and bb come first
       |torch.set_num_threads(args.gpu_threads if device == "cuda" else args.cpu_threads)
@@ -243,7 +269,8 @@ private object ChatterboxServer:
       |
       |@app.get("/version")
       |def version():
-      |    return {"version": args.version, "device": device}
+      |    fits = gpu_fits_since is not None and time.time() - gpu_fits_since >= GPU_SETTLED_S
+      |    return {"version": args.version, "device": device, "gpu_fits": device == "cpu" and fits}
       |
       |
       |uvicorn.run(app, host="127.0.0.1", port=args.port)

@@ -14,6 +14,7 @@ import conversecore.{
   GoogleCloudVoices,
   IdleOutcome,
   ContinuationWaiters,
+  GpuReturn,
   GpuTtsProvider,
   ParakeetDevice,
   ReplyInterruption,
@@ -1908,6 +1909,52 @@ def plugin(bb: BbApi): Unit =
         .map(_ => ())
         .toJSPromise
   )
+
+  /** Starts Chatterbox Nano afresh when it is on the CPU and the GPU has room
+    * for it again, between replies (see [[GpuReturn]]), keeping its idle
+    * clock. While the replacement starts, a request waits for it as for any
+    * start.
+    */
+  def returnChatterboxToGpu(): Future[Unit] =
+    val service = ChatterboxService
+    if state.servicesStarting.contains(service.key) then Future.unit
+    else
+      for
+        terminalId <- bb.storage.kv.get(s"${service.key}.terminalId").toFuture
+        lastUse    <- bb.storage.kv.get(s"${service.key}.lastUseAt").toFuture
+        report <-
+          if str(terminalId).isEmpty then Future.successful(None)
+          else
+            js.Dynamic.global
+              .fetch(
+                s"http://127.0.0.1:${ChatterboxServer.Port}/version",
+                js.Dynamic.literal("signal" -> js.Dynamic.global.AbortSignal.timeout(1500))
+              )
+              .asInstanceOf[js.Promise[js.Dynamic]]
+              .toFuture
+              .flatMap(response => response.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture)
+              .map(Some(_))
+              .recover(_ => None)
+        last = lastUse.asInstanceOf[js.UndefOr[Double]].getOrElse(0.0)
+        _ <- report match
+          case Some(body)
+              if !state.servicesStarting.contains(service.key) &&
+                GpuReturn.due(str(body.device), body.gpu_fits.asInstanceOf[js.UndefOr[Boolean]].getOrElse(false), last, js.Date.now()) =>
+            bb.log.info(s"moving ${service.label} from the CPU to the GPU, which has room for it again")
+            val moved = stopServiceAndAwaitDown(service).flatMap(_ => ensureServiceNow(service))
+            state.servicesStarting.update(service.key, moved)
+            moved.onComplete(_ => state.servicesStarting.remove(service.key))
+            moved.flatMap {
+              case Left(message) =>
+                bb.log.warn(s"could not move ${service.label} to the GPU: $message")
+                Future.unit
+              case Right(_) =>
+                bb.storage.kv.set(s"${service.key}.lastUseAt", last).toFuture.map(_ => ())
+            }
+          case _ => Future.unit
+      yield ()
+
+  bb.background.schedule("chatterbox-gpu-return", "* * * * *", () => returnChatterboxToGpu().toJSPromise)
 
   // --------------------------------------------------------- speaker check
 

@@ -88,7 +88,9 @@ bb plugin install .    # from this directory
   is the provider; a request takes more of the GPU the longer it is, so a
   sentence of over 30 words goes to it in pieces, cut where a clause ends; if
   the GPU has too little free memory when it starts, or later for a request,
-  it runs on the CPU instead, more slowly: besides its built-in voice, a voice
+  it runs on the CPU instead, more slowly, until the GPU has had room for it
+  for 30 s and it has been quiet for a minute, when the plugin starts it
+  afresh on the GPU: besides its built-in voice, a voice
   is the path of a WAV clip of a voice to clone); `google-cloud-tts` (Google's hosted WaveNet voices: a word
   between *asterisks* is stressed through SSML, the first 4 million characters
   a month are free and the plugin counts what it sends; it calls the API with
