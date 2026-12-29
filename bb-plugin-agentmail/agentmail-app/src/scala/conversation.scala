@@ -192,7 +192,7 @@ def fullTime(timestamp: String): String =
   localeString(date, options)
 
 /** A message's local time if it is from today, otherwise its date. */
-private def shortTime(timestamp: String): String =
+def shortTime(timestamp: String): String =
   val date = dateOf(timestamp)
   val now  = new js.Date()
   if sameDay(date, now) then localeString(date, js.Dynamic.literal(hour = "numeric", minute = "2-digit"))

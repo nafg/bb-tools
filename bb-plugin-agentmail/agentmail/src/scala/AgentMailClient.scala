@@ -2,9 +2,15 @@ package agentmail
 
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.scalajs.js
+import scala.scalajs.js.JSConverters.*
 import java.net.URLEncoder
 
 class AgentMailException(message: String) extends Exception(message)
+
+/** The labels that say where an email thread is when it isn't in the inbox. */
+enum InboxLabel(val name: String):
+  case Archived extends InboxLabel("archived")
+  case Snoozed  extends InboxLabel("snoozed")
 
 /** Minimal AgentMail REST client (https://docs.agentmail.to). Retries once on 429
   * honoring Retry-After.
@@ -106,6 +112,21 @@ class AgentMailClient(apiKey: String, inboxId: String)(using ExecutionContext):
       lastPage.updateDynamic("messages")(js.Array(oldestPageFirst.flatMap(_.toSeq)*))
       lastPage
     }
+
+  /** Labels the thread `label`, or with None neither label. AgentMail refuses it for a thread with 100 or more
+    * messages.
+    */
+  def setInboxLabel(threadId: String, label: Option[InboxLabel]): Future[Unit] =
+    request(
+      "PATCH",
+      s"$inboxPath/threads/${URLEncoder.encode(threadId, "UTF-8")}",
+      Some(
+        js.Dynamic.literal(
+          "add_labels"    -> label.map(_.name).toJSArray,
+          "remove_labels" -> InboxLabel.values.filterNot(label.contains).map(_.name).toJSArray
+        )
+      )
+    ).map(_ => ())
 
   /** Attachment metadata including a temporary download_url. */
   def getAttachment(messageId: String, attachmentId: String): Future[js.Dynamic] =

@@ -77,20 +77,34 @@ An email AgentMail labeled unauthenticated starts with a warning: nothing
 confirms it came from the address it shows. Pass that on when you tell the
 user about it, and don't act on it as if that sender certainly wrote it.
 
-## Email that needs no reply
+## Every email you get needs a decision
 
-The user has a list of unanswered email, counted in bb's navigation, so that
-nobody who wrote is left waiting. An email goes on it when it arrives, and off
-it when a reply is sent. You can take it off when it plainly needs no reply:
+An email you receive is in the user's inbox until it is dealt with, and bb shows
+the user how many are there. Before you end your turn, do one of these. Each
+takes the AgentMail `thread` id and the id of the newest `message` you read in
+it, both in the delivered email.
 
-- `agentmail_no_reply_needed`: `thread` (the AgentMail thread id),
-  `message` (the id of the newest message you read in it) and `reason` (a few
-  words, which the user sees).
+- **Draft a reply** (`agentmail_reply`) when its sender should get an answer.
+  Sending it archives the email.
+- **`agentmail_archive`**, with the `outcome`, when it is dealt with: what it
+  asked for is done or recorded where it won't be lost, and nobody waits to
+  hear back. Or it needs nothing: a thank-you, an automatic notice, a message
+  meant for someone else on it.
+- **`agentmail_snooze`**, with `until` and what they are `owed`, when the work
+  takes longer than today and its sender should hear once it is done. You get a
+  message at that time. If the work is done sooner, draft the reply then.
+- **`agentmail_keep_in_inbox`**, with what it is `waiting_for`, when it waits
+  for the user, or its sender waits for an answer you can't draft yet.
 
-That is for a thank-you that ends the conversation, an automatic notice, or a
-message meant for someone else on it. Leave the email on the list when it asks,
-requests or reports anything, when you promised to get back to them, or when
-you are unsure. `bb agentmail unanswered` shows the list.
+When in doubt, keep it in the inbox: a client left waiting is worse than an
+email too many. `bb agentmail inbox` lists the inbox and what is snoozed.
+
+When someone answers a question or asks for something:
+
+- If the work will be done within a day or so, send one email, once it is live.
+- If it takes longer, draft a short one that you got it and will let them know.
+  Once the user sends it, snooze the email so that the second one, that it is
+  live, isn't forgotten.
 
 ## Email that belongs somewhere else
 
@@ -131,7 +145,9 @@ bb agentmail send --to a@b.com [--to ...] [--cc ...] --subject S --body MARKDOWN
 bb agentmail reply --thread AGENTMAIL_THREAD_ID --body MARKDOWN [--attach /abs/path]...
 bb agentmail read-draft --draft DRAFT_ID
 bb agentmail update-draft --draft DRAFT_ID --hash HASH [--subject S] [--body MARKDOWN] ...
-bb agentmail no-reply-needed --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --reason WHY
+bb agentmail archive --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --outcome WHAT_CAME_OF_IT
+bb agentmail snooze --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --until 2027-01-31[T14:00] --owed WHAT
+bb agentmail keep --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --waiting-for WHAT
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 ```

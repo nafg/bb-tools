@@ -75,28 +75,41 @@ discarded, and opens the Email panel of the thread that filed it beside the
 current thread, so a parent thread relaying a subthread's draft can review and
 send it in place.
 
-## Unanswered email
+## The inbox
 
-An email from someone else puts its email thread on the list of unanswered
-email. The **Email** entry in bb's navigation shows how many are on it: in the
-warning color, and in the critical color once one has waited a day. An email
-thread leaves the list when:
+An email from someone else puts its email thread in the user's inbox. The
+**Email** entry in bb's navigation counts the inbox: in the warning color, and
+in the critical color once an email has been there a day. An email thread
+leaves the inbox in one of two ways, and a new message from someone else always
+brings it back:
 
-- a reply is sent from this inbox, or from one of the addresses set in
-  **Your own email addresses**, when this inbox gets a copy of it;
-- the user marks it "No reply needed" on the Email page;
-- an agent marks it so with `agentmail_no_reply_needed` (or `bb agentmail
-  no-reply-needed`), giving the reason. Every email delivered to a thread asks
-  the agent to do this only when the email plainly needs no reply. It is
-  refused if a newer message came in than the one the agent read.
+- **Archived**: it is dealt with. The user archives it on the Email page, an
+  agent with `agentmail_archive`, saying what came of it. Sending a reply
+  archives it too, from this inbox or from one of the addresses set in **Your
+  own email addresses**, when this inbox gets a copy.
+- **Snoozed**, by an agent with `agentmail_snooze`: the work takes longer, and
+  the sender is owed something once it is done. The agent gives a time, a week
+  off at most, and what they are owed. The poll that checks for new mail also
+  ends the snoozes that are due: the email goes back to the inbox with that
+  note, and its bb thread gets a message to act on it. A snooze ends early when
+  a reply is drafted or its bb thread is archived. An email can be snoozed twice
+  until either side writes again.
 
-A new message from someone else puts it back. An email that can't be delivered
-to a bb thread is on the list all the same.
+The agent that gets an email has to decide about it before its turn ends:
+archive it, snooze it, draft a reply, or say what it is waiting for with
+`agentmail_keep_in_inbox`. If it does none of these, the plugin asks it to, up
+to three times, unless the user stopped the turn. An email left in the inbox is
+asked about again when a turn ends more than a day later. A decision names the
+message it was made about, and is refused if a newer one came in.
 
-The Email page lists what is waiting, longest first; the other drafts that were
-never sent; and what was last marked as needing no reply, by whom and why, to
-put back if that was wrong. Picking an email thread shows its conversation and
-the replies drafted in it, to edit and send there.
+An email that can't be delivered to a bb thread is in the inbox all the same.
+
+The Email page lists the inbox, other drafts that were never sent, what is
+snoozed, and what was archived last, each with what was noted about it and the
+bb thread it belongs to. Picking an email thread shows its conversation and the
+replies drafted in it, to edit and send there. The plugin also puts the labels
+`archived` and `snoozed` on email threads in AgentMail; changing them there
+changes nothing here.
 
 ## Commands
 
@@ -109,8 +122,10 @@ bb agentmail drafts [--all]
 bb agentmail threads [--all]
 bb agentmail read --thread AGENTMAIL_THREAD_ID [--full]
 bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path
-bb agentmail unanswered
-bb agentmail no-reply-needed --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --reason WHY
+bb agentmail inbox
+bb agentmail archive --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --outcome WHAT_CAME_OF_IT
+bb agentmail snooze --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --until 2027-01-31[T14:00] --owed WHAT
+bb agentmail keep --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --waiting-for WHAT
 bb agentmail move --thread AGENTMAIL_THREAD_ID (--to BB_THREAD_ID | --project PROJECT)
 bb agentmail clients [add ADDRESS_OR_DOMAIN --project PROJECT | remove ADDRESS_OR_DOMAIN]
 bb agentmail poll

@@ -161,7 +161,7 @@ def plugin(bb: BbApi): js.Promise[Unit] =
       "ALTER TABLE drafts ADD COLUMN sent_summary TEXT",
       // The email thread a reply draft replies in; NULL for a draft that starts a conversation.
       "ALTER TABLE drafts ADD COLUMN email_thread_id TEXT",
-      // See Unanswered. Times are unix seconds. `message_id` is the newest message from someone else, which
+      // See Inbox, which these became. Times are unix seconds. `message_id` is the newest message from someone else, which
       // `received_at` and `snippet` describe; `waiting_since` is when the first one since the last reply came.
       """CREATE TABLE IF NOT EXISTS unanswered (
         |  agentmail_thread_id TEXT PRIMARY KEY,
@@ -174,7 +174,20 @@ def plugin(bb: BbApi): js.Promise[Unit] =
         |  dismissed_by TEXT,
         |  dismissed_reason TEXT,
         |  dismissed_at INTEGER
-        |)""".stripMargin
+        |)""".stripMargin,
+      "ALTER TABLE unanswered RENAME TO inbox",
+      "ALTER TABLE inbox RENAME COLUMN dismissed_by TO archived_by",
+      // Why it is where it is: what came of an archived one, what a snoozed one still owes, or what one left in the
+      // inbox is waiting for.
+      "ALTER TABLE inbox RENAME COLUMN dismissed_reason TO note",
+      "ALTER TABLE inbox RENAME COLUMN dismissed_at TO archived_at",
+      // When an agent last said why it stays in the inbox.
+      "ALTER TABLE inbox ADD COLUMN kept_at INTEGER",
+      // How often its bb thread was asked to decide about it since the last message, decision or snooze.
+      "ALTER TABLE inbox ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE inbox ADD COLUMN snoozed_until INTEGER",
+      // How often it was snoozed since the last message from either side.
+      "ALTER TABLE inbox ADD COLUMN snoozes INTEGER NOT NULL DEFAULT 0"
     )
   )
 
@@ -207,6 +220,11 @@ def plugin(bb: BbApi): js.Promise[Unit] =
   Cli.register(bb, settings, db)
   Tools.register(bb, settings, db)
   Rpc.register(bb, settings, db)
+  Reminders.register(bb, db)
+  bb.events.on(
+    "thread.archived",
+    { payload => Inbox.ownerArchived(bb, settings, db, str(payload.thread.id)) }
+  )
 
   settings.get().toFuture.map { s =>
     if str(s.apiKey).isEmpty || str(s.inbox).isEmpty then
@@ -280,24 +298,44 @@ private object Mapping:
       )
     }
 
-/** Email threads whose newest message is someone else's, so that they may be waiting for a reply. A row goes when the
-  * user's side replies. One marked as needing no reply stays, with `dismissed_by` "user" or "agent", until someone
-  * else writes again.
+/** The email threads someone else wrote in. Each is in the user's inbox, snoozed (`snoozed_until` is set) or archived
+  * (`archived_at` is set; `archived_by` is "user", "agent" or "reply", when the user's side replied). A new message
+  * from someone else puts it back in the inbox.
+  *
+  * AgentMail's `archived` and `snoozed` labels follow what happens here, not the other way around.
   */
-private object Unanswered:
+private object Inbox:
   private val SnippetLength      = 200
   private val UrgentAfterSeconds = 24 * 60 * 60
-  private val DismissedShown     = 30
+  private val KeptForSeconds     = 24 * 60 * 60
+  private val MaxReminders       = 3
+  private val MaxSnoozes         = 2
+  private val MaxSnoozeSeconds   = 7 * 24 * 60 * 60
+  private val ArchivedShown      = 50
 
   private def nowSeconds: Double = Math.floor(js.Date.now() / 1000)
 
-  /** Records a message from someone else, given whole. Recording the same message again changes nothing. */
-  def received(db: SqliteDb, full: js.Dynamic): Unit =
-    val timestamp  = js.Date.parse(str(full.timestamp))
-    val receivedAt = if timestamp.isNaN then nowSeconds else Math.floor(timestamp / 1000)
+  private def label(
+      bb: BbApi,
+      client: Future[AgentMailClient],
+      agentmailThreadId: String,
+      status: Option[InboxLabel]
+  ): Unit =
+    client.flatMap(_.setInboxLabel(agentmailThreadId, status)).failed.foreach { e =>
+      bb.log.warn(s"could not label email thread $agentmailThreadId ${status.fold("neither")(_.name)}: ${e.getMessage}")
+    }
+
+  /** Puts the email thread of a message from someone else, given whole, in the inbox. Doing so again for the same
+    * message changes nothing.
+    */
+  def received(bb: BbApi, db: SqliteDb, client: AgentMailClient, full: js.Dynamic): Unit =
+    val agentmailThreadId = str(full.thread_id)
+    val timestamp         = js.Date.parse(str(full.timestamp))
+    val receivedAt        = if timestamp.isNaN then nowSeconds else Math.floor(timestamp / 1000)
+    val wasLabeled        = isLabeled(db, agentmailThreadId)
     val _ = db
       .prepare(
-        """INSERT INTO unanswered
+        """INSERT INTO inbox
           |  (agentmail_thread_id, message_id, sender, subject, snippet, received_at, waiting_since)
           |VALUES (?, ?, ?, ?, ?, ?, ?)
           |ON CONFLICT (agentmail_thread_id) DO UPDATE SET
@@ -306,14 +344,18 @@ private object Unanswered:
           |  subject = excluded.subject,
           |  snippet = excluded.snippet,
           |  received_at = excluded.received_at,
-          |  waiting_since = CASE WHEN dismissed_by IS NULL THEN waiting_since ELSE excluded.waiting_since END,
-          |  dismissed_by = NULL,
-          |  dismissed_reason = NULL,
-          |  dismissed_at = NULL
+          |  waiting_since = CASE WHEN archived_at IS NULL THEN waiting_since ELSE excluded.waiting_since END,
+          |  archived_by = NULL,
+          |  archived_at = NULL,
+          |  note = NULL,
+          |  kept_at = NULL,
+          |  reminders = 0,
+          |  snoozed_until = NULL,
+          |  snoozes = 0
           |WHERE message_id <> excluded.message_id""".stripMargin
       )
       .run(
-        str(full.thread_id),
+        agentmailThreadId,
         str(full.message_id),
         str(full.selectDynamic("from")),
         str(full.subject),
@@ -321,66 +363,259 @@ private object Unanswered:
         receivedAt,
         receivedAt
       )
+    if wasLabeled && !isLabeled(db, agentmailThreadId) then
+      label(bb, Future.successful(client), agentmailThreadId, None)
 
-  /** The user's side replied in the email thread. */
-  def answered(db: SqliteDb, agentmailThreadId: String): Unit =
-    val _ = db.prepare("DELETE FROM unanswered WHERE agentmail_thread_id = ?").run(agentmailThreadId)
-
-  /** Whether `messageId` is the message the email thread is waiting for a reply to. */
-  def isWaitingOn(db: SqliteDb, agentmailThreadId: String, messageId: String): Boolean =
-    db.prepare("SELECT 1 FROM unanswered WHERE agentmail_thread_id = ? AND message_id = ? AND dismissed_by IS NULL")
-      .get(agentmailThreadId, messageId)
+  private def isLabeled(db: SqliteDb, agentmailThreadId: String): Boolean =
+    db.prepare(
+      "SELECT 1 FROM inbox WHERE agentmail_thread_id = ? AND (archived_at IS NOT NULL OR snoozed_until IS NOT NULL)"
+    ).get(agentmailThreadId)
       .isDefined
 
-  /** Marks the email thread as needing no reply. Left when `messageId` is not the message it is waiting on, as when a
-    * newer one came that whoever is marking it may not have seen.
+  private def setArchived(db: SqliteDb, agentmailThreadId: String, by: String, note: Option[String]): Unit =
+    val _ = db
+      .prepare(
+        "UPDATE inbox SET archived_by = ?, archived_at = ?, note = ?, kept_at = NULL, snoozed_until = NULL WHERE agentmail_thread_id = ?"
+      )
+      .run(by, nowSeconds, note.orNull, agentmailThreadId)
+
+  /** Archives an email thread the user's side replied in. False when nobody else wrote in it. */
+  def replied(bb: BbApi, db: SqliteDb, client: AgentMailClient, agentmailThreadId: String): Boolean =
+    val known = newestMessage(db, agentmailThreadId).isDefined
+    if known then
+      setArchived(db, agentmailThreadId, by = "reply", note = None)
+      val _ = db.prepare("UPDATE inbox SET snoozes = 0 WHERE agentmail_thread_id = ?").run(agentmailThreadId)
+      label(bb, Future.successful(client), agentmailThreadId, Some(InboxLabel.Archived))
+    known
+
+  /** The newest message from someone else in the email thread. */
+  private def newestMessage(db: SqliteDb, agentmailThreadId: String): Option[String] =
+    db.prepare("SELECT message_id FROM inbox WHERE agentmail_thread_id = ?")
+      .get(agentmailThreadId)
+      .toOption
+      .map(row => str(row.message_id))
+
+  /** Whether `messageId` is the newest message of an email thread in the inbox. */
+  def isCurrent(db: SqliteDb, agentmailThreadId: String, messageId: String): Boolean =
+    current(db).exists(row => str(row.agentmail_thread_id) == agentmailThreadId && str(row.message_id) == messageId)
+
+  /** Left unless `messageId` is the newest message from someone else in the email thread: whoever decides about it may
+    * not have seen a newer one.
     */
-  def dismiss(
+  private def deciding(db: SqliteDb, agentmailThreadId: String, messageId: String)(
+      decide: => Either[String, String]
+  ): Either[String, String] =
+    newestMessage(db, agentmailThreadId) match
+      case Some(newest) if newest == messageId => decide
+      case Some(newest) =>
+        Left(
+          s"nothing changed: the newest message in email thread $agentmailThreadId is $newest, not $messageId. Read " +
+            s"it (`bb agentmail read --thread $agentmailThreadId`) and decide again."
+        )
+      case None => Left(s"nothing changed: nobody else wrote in an email thread $agentmailThreadId.")
+
+  def archive(
       bb: BbApi,
+      settings: BbSettingsHandle,
       db: SqliteDb,
       agentmailThreadId: String,
       messageId: String,
       by: String,
-      reason: Option[String]
+      note: Option[String]
   ): Either[String, String] =
-    if !isWaitingOn(db, agentmailThreadId, messageId) then
-      Left(
-        s"nothing changed: email thread $agentmailThreadId is not waiting for a reply to message $messageId. It was " +
-          "answered or marked already, or a newer message came in (see `bb agentmail unanswered`)."
-      )
-    else
-      val _ = db
-        .prepare(
-          "UPDATE unanswered SET dismissed_by = ?, dismissed_reason = ?, dismissed_at = ? WHERE agentmail_thread_id = ?"
-        )
-        .run(by, reason.orNull, nowSeconds, agentmailThreadId)
+    deciding(db, agentmailThreadId, messageId) {
+      setArchived(db, agentmailThreadId, by, note)
+      label(bb, clientFromSettings(settings), agentmailThreadId, Some(InboxLabel.Archived))
       publish(bb, db, agentmailThreadId)
-      Right(s"Email thread $agentmailThreadId is marked as needing no reply. A new message from them undoes that.")
+      Right(s"Archived email thread $agentmailThreadId. A new message from them puts it back in the inbox.")
+    }
 
-  /** Undoes [[dismiss]]. */
-  def reopen(bb: BbApi, db: SqliteDb, agentmailThreadId: String): Unit =
+  /** Moves the email thread to the inbox from wherever it is, and says why it is there. */
+  private def putBack(db: SqliteDb, agentmailThreadId: String, note: Option[String], kept: Boolean): Unit =
     val _ = db
       .prepare(
-        "UPDATE unanswered SET dismissed_by = NULL, dismissed_reason = NULL, dismissed_at = NULL WHERE agentmail_thread_id = ?"
+        """UPDATE inbox SET archived_by = NULL, archived_at = NULL, snoozed_until = NULL, note = ?, kept_at = ?, reminders = 0
+          |WHERE agentmail_thread_id = ?""".stripMargin
       )
-      .run(agentmailThreadId)
+      .run(note.orNull, if kept then nowSeconds else null, agentmailThreadId)
+
+  /** Leaves the email thread in the inbox, with what an agent says it is waiting for. */
+  def keep(
+      bb: BbApi,
+      settings: BbSettingsHandle,
+      db: SqliteDb,
+      agentmailThreadId: String,
+      messageId: String,
+      note: String
+  ): Either[String, String] =
+    deciding(db, agentmailThreadId, messageId) {
+      val wasLabeled = isLabeled(db, agentmailThreadId)
+      putBack(db, agentmailThreadId, Some(note), kept = true)
+      if wasLabeled then label(bb, clientFromSettings(settings), agentmailThreadId, None)
+      publish(bb, db, agentmailThreadId)
+      Right(s"Email thread $agentmailThreadId stays in the inbox. Archive it with agentmail_archive once it is dealt with.")
+    }
+
+  /** Takes the email thread out of the inbox until `until`, an ISO date or date and time; a date means 9 in the morning,
+    * and local time is the server's. Left when the time isn't within the next week, when it was snoozed as often as
+    * allowed, or while a reply waits for the user to send it.
+    */
+  def snooze(
+      bb: BbApi,
+      settings: BbSettingsHandle,
+      db: SqliteDb,
+      agentmailThreadId: String,
+      messageId: String,
+      until: String,
+      note: String
+  ): Either[String, String] =
+    deciding(db, agentmailThreadId, messageId) {
+      val at = js.Date.parse(if until.matches("\\d{4}-\\d{2}-\\d{2}") then s"${until}T09:00:00" else until) / 1000
+      val snoozes = db
+        .prepare("SELECT snoozes FROM inbox WHERE agentmail_thread_id = ?")
+        .get(agentmailThreadId)
+        .fold(0)(row => str(row.snoozes).toInt)
+      if at.isNaN then Left(s"nothing changed: $until is not an ISO date or date and time, like 2027-01-31 or 2027-01-31T14:00")
+      else if at <= nowSeconds then Left(s"nothing changed: $until is not in the future")
+      else if at > nowSeconds + MaxSnoozeSeconds then
+        Left("nothing changed: an email can be snoozed for a week at most; you are asked about it again then")
+      else if snoozes >= MaxSnoozes then
+        Left(
+          s"nothing changed: this email was already snoozed $snoozes times. Leave it where the user sees it, with " +
+            "agentmail_keep_in_inbox."
+        )
+      else if Drafts.pendingReplies(db, agentmailThreadId).nonEmpty then
+        Left(
+          "nothing changed: a reply to this email waits for the user to send it, so it stays in the inbox. If they " +
+            "are still owed something once it is sent, snooze it then."
+        )
+      else
+        val _ = db
+          .prepare(
+            """UPDATE inbox SET archived_by = NULL, archived_at = NULL, kept_at = NULL, reminders = 0, note = ?,
+              |  snoozed_until = ?, snoozes = snoozes + 1
+              |WHERE agentmail_thread_id = ?""".stripMargin
+          )
+          .run(note, Math.floor(at), agentmailThreadId)
+        label(bb, clientFromSettings(settings), agentmailThreadId, Some(InboxLabel.Snoozed))
+        publish(bb, db, agentmailThreadId)
+        Right(
+          s"Snoozed email thread $agentmailThreadId until ${new js.Date(at * 1000).toString}. This thread gets a " +
+            "message then, and the email goes back to the inbox. If what it waits for happens sooner, act on it then."
+        )
+    }
+
+  /** Moves a snoozed email thread back to the inbox with its note, after `why`. */
+  private def endSnooze(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, row: js.Dynamic, why: String): Unit =
+    val agentmailThreadId = str(row.agentmail_thread_id)
+    putBack(db, agentmailThreadId, Some(s"$why: ${str(row.note)}"), kept = false)
+    label(bb, clientFromSettings(settings), agentmailThreadId, None)
+    publish(bb, db, agentmailThreadId)
+
+  /** Ends the snoozes that are due. Returns their rows as they were. */
+  def endDueSnoozes(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb): List[js.Dynamic] =
+    val due = db.prepare("SELECT * FROM inbox WHERE snoozed_until <= ?").all(nowSeconds).toList
+    due.foreach(endSnooze(bb, settings, db, _, "Back from snooze"))
+    due
+
+  /** Ends the snoozes of the email threads bb thread `bbThreadId` owns, since it is archived. */
+  def ownerArchived(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, bbThreadId: String): Unit =
+    db.prepare(
+      "SELECT inbox.* FROM inbox JOIN email_threads USING (agentmail_thread_id) WHERE bb_thread_id = ? AND snoozed_until IS NOT NULL"
+    ).all(bbThreadId)
+      .foreach(endSnooze(bb, settings, db, _, "Its thread was archived"))
+
+  /** Ends the email thread's snooze, if any, since a reply was drafted that the user has to send. */
+  def drafted(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, agentmailThreadId: String): Unit =
+    db.prepare("SELECT * FROM inbox WHERE agentmail_thread_id = ? AND snoozed_until IS NOT NULL")
+      .get(agentmailThreadId)
+      .foreach(endSnooze(bb, settings, db, _, "Reply drafted"))
+
+  /** Moves an archived or snoozed email thread back to the inbox. */
+  def toInbox(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb, agentmailThreadId: String): Unit =
+    putBack(db, agentmailThreadId, note = None, kept = false)
+    label(bb, clientFromSettings(settings), agentmailThreadId, None)
     publish(bb, db, agentmailThreadId)
 
   def publish(bb: BbApi, db: SqliteDb, agentmailThreadId: String): Unit =
     publishChanged(bb, Mapping.lookup(db, agentmailThreadId).fold("")(row => str(row.bb_thread_id)))
 
-  /** The email threads waiting for a reply, the longest wait first. */
-  def waiting(db: SqliteDb): List[js.Dynamic] =
-    db.prepare("SELECT * FROM unanswered WHERE dismissed_by IS NULL ORDER BY waiting_since").all().toList
+  /** What is in the inbox, newest first. */
+  def current(db: SqliteDb): List[js.Dynamic] =
+    db.prepare("SELECT * FROM inbox WHERE archived_at IS NULL AND snoozed_until IS NULL ORDER BY received_at DESC")
+      .all()
+      .toList
 
-  /** The email threads last marked as needing no reply, the latest first. */
-  def dismissed(db: SqliteDb): List[js.Dynamic] =
-    db.prepare("SELECT * FROM unanswered WHERE dismissed_by IS NOT NULL ORDER BY dismissed_at DESC LIMIT ?")
-      .all(DismissedShown)
+  /** What is snoozed, the soonest to come back first. */
+  def snoozed(db: SqliteDb): List[js.Dynamic] =
+    db.prepare("SELECT * FROM inbox WHERE snoozed_until IS NOT NULL ORDER BY snoozed_until").all().toList
+
+  /** What was archived last, latest first. */
+  def archived(db: SqliteDb): List[js.Dynamic] =
+    db.prepare("SELECT * FROM inbox WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, received_at DESC LIMIT ?")
+      .all(ArchivedShown)
       .toList
 
   def isUrgent(row: js.Dynamic): Boolean =
     str(row.waiting_since).toDoubleOption.exists(_ <= nowSeconds - UrgentAfterSeconds)
+
+  /** The email threads in the inbox that bb thread `bbThreadId` got and has yet to decide about: it neither archived
+    * them, nor drafted a reply, nor snoozed them, nor said within the last day why they stay. Leaves out those it was asked about often
+    * enough already.
+    */
+  def undecided(db: SqliteDb, bbThreadId: String): List[js.Dynamic] =
+    db.prepare(
+      """SELECT inbox.* FROM inbox
+        |JOIN email_threads USING (agentmail_thread_id)
+        |JOIN delivered_messages USING (message_id)
+        |WHERE bb_thread_id = ? AND archived_at IS NULL AND snoozed_until IS NULL AND reminders < ? AND (kept_at IS NULL OR kept_at < ?)
+        |  AND NOT EXISTS (
+        |    SELECT 1 FROM drafts WHERE email_thread_id = inbox.agentmail_thread_id AND outcome IS NULL
+        |  )
+        |ORDER BY received_at""".stripMargin
+    ).all(bbThreadId, MaxReminders, nowSeconds - KeptForSeconds)
+      .toList
+
+  def countReminder(db: SqliteDb, agentmailThreadId: String): Unit =
+    val _ = db.prepare("UPDATE inbox SET reminders = reminders + 1 WHERE agentmail_thread_id = ?").run(agentmailThreadId)
+
+/** Sends a bb thread back to decide about the email it got, when it ends its turn without having done so. */
+private object Reminders:
+  def register(bb: BbApi, db: SqliteDb): Unit =
+    bb.events.on(
+      "thread.idle",
+      { payload =>
+        val threadId = str(payload.thread.id)
+        if Inbox.undecided(db, threadId).nonEmpty then
+          remind(bb, db, threadId).failed.foreach { e =>
+            bb.log.warn(s"could not ask thread $threadId to decide about its email: ${e.getMessage}")
+          }
+        ()
+      }
+    )
+
+  private def remind(bb: BbApi, db: SqliteDb, threadId: String): Future[Unit] =
+    val query =
+      js.Dynamic.literal("threadId" -> threadId, "types" -> js.Array("turn/completed"), "order" -> "desc", "limit" -> "1")
+    bb.sdk.threads.events.list(query).toFuture.flatMap { events =>
+      val stopped = events.headOption.exists(event => str(event.data.status) == "interrupted")
+      Inbox.undecided(db, threadId) match
+        // A message would start the agent again after the user stopped it.
+        case emails if stopped || emails.isEmpty => Future.unit
+        case emails =>
+          emails.foreach(row => Inbox.countReminder(db, str(row.agentmail_thread_id)))
+          Poller.deliverToThread(bb, threadId, reminder(emails))
+    }
+
+  private def reminder(emails: List[js.Dynamic]): String =
+    val listed = emails.map(row =>
+      s"- ${str(row.subject)}, from ${str(row.sender)}: thread ${str(row.agentmail_thread_id)}, message ${str(row.message_id)}"
+    )
+    s"""Your turn ended without a decision about email this thread received, which is still in the user's inbox:
+       |
+       |${listed.mkString("\n")}
+       |
+       |Decide about each now. If it is dealt with, call agentmail_archive, saying what came of it. If something still has to happen, such as an answer they are waiting for, do it if you can; otherwise snooze it with agentmail_snooze, or call agentmail_keep_in_inbox, saying what it is waiting for. No need to repeat your last reply.""".stripMargin
 
 /** The user's clients: addresses and domains, each listed as a client of one project. */
 private object Clients:
@@ -602,6 +837,7 @@ private object Outbound:
             _       = payload.updateDynamic("reply_all")(true)
             draft <- client.createDraft(payload)
           yield
+            Inbox.drafted(bb, settings, db, emailThreadId)
             val draftId  = str(draft.draft_id)
             val bbThread = ctx.threadId.asInstanceOf[js.UndefOr[String]]
             bbThread.foreach { tid =>
@@ -738,14 +974,24 @@ object Cli:
             "usage"   -> "bb agentmail attachment --message MESSAGE_ID --attachment ATTACHMENT_ID --out /abs/path"
           ),
           js.Dynamic.literal(
-            "name"    -> "unanswered",
-            "summary" -> "List every email thread waiting for a reply, longest wait first",
-            "usage"   -> "bb agentmail unanswered"
+            "name"    -> "inbox",
+            "summary" -> "List every email thread in the user's inbox, newest first, then the snoozed ones",
+            "usage"   -> "bb agentmail inbox"
           ),
           js.Dynamic.literal(
-            "name"    -> "no-reply-needed",
-            "summary" -> "Take an email thread off the unanswered list because its newest message needs no reply",
-            "usage"   -> "bb agentmail no-reply-needed --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --reason WHY"
+            "name"    -> "archive",
+            "summary" -> "Archive an email thread that is dealt with, saying what came of it",
+            "usage"   -> "bb agentmail archive --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --outcome WHAT_CAME_OF_IT"
+          ),
+          js.Dynamic.literal(
+            "name"    -> "snooze",
+            "summary" -> "Take an email thread out of the inbox until a date, a week off at most, saying what its sender is owed",
+            "usage"   -> "bb agentmail snooze --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --until 2027-01-31[T14:00] --owed WHAT"
+          ),
+          js.Dynamic.literal(
+            "name"    -> "keep",
+            "summary" -> "Leave an email thread in the inbox, saying what it is waiting for",
+            "usage"   -> "bb agentmail keep --thread AGENTMAIL_THREAD_ID --message MESSAGE_ID --waiting-for WHAT"
           ),
           js.Dynamic.literal(
             "name"    -> "move",
@@ -784,14 +1030,26 @@ object Cli:
       case "threads" :: rest      => Future.successful(threads(db, rest, ctx))
       case "read" :: rest         => read(settings, rest)
       case "attachment" :: rest   => attachment(bb, settings, rest, ctx)
-      case "unanswered" :: _      => Future.successful(unanswered(db))
-      case "no-reply-needed" :: rest => Future.successful(noReplyNeeded(bb, db, rest))
+      case "inbox" :: _           => Future.successful(inbox(db))
+      case "archive" :: rest =>
+        Future.successful(decide(rest, "outcome")((thread, message, note) =>
+          Inbox.archive(bb, settings, db, thread, message, by = "agent", Some(note))
+        ))
+      case "keep" :: rest =>
+        Future.successful(decide(rest, "waiting-for")(Inbox.keep(bb, settings, db, _, _, _)))
+      case "snooze" :: rest =>
+        val until = parseArgs(rest)._1.get("until").flatMap(_.headOption)
+        Future.successful(
+          until.fold(err("--until is required, a date like 2027-01-31 or a date and time like 2027-01-31T14:00"))(at =>
+            decide(rest, "owed")(Inbox.snooze(bb, settings, db, _, _, at, _))
+          )
+        )
       case "move" :: rest         => move(bb, settings, db, rest)
       case "clients" :: rest      => clients(bb, db, rest)
       case other =>
         Future.successful(
           err(
-            s"unknown command: ${other.mkString(" ")}\nCommands: send, reply, read-draft, update-draft, drafts, threads, read, attachment, unanswered, no-reply-needed, move, clients, poll"
+            s"unknown command: ${other.mkString(" ")}\nCommands: send, reply, read-draft, update-draft, drafts, threads, read, attachment, inbox, archive, snooze, keep, move, clients, poll"
           )
         )
     result.recover { case e => err(e.getMessage) }
@@ -909,26 +1167,33 @@ object Cli:
       }
       ok(lines.mkString("\n"))
 
-  private def unanswered(db: SqliteDb): js.Dynamic =
-    val lines = Unanswered.waiting(db).map { row =>
+  private def inbox(db: SqliteDb): js.Dynamic =
+    def line(row: js.Dynamic): String =
       val threadId = str(row.agentmail_thread_id)
-      val since    = new js.Date(str(row.waiting_since).toDouble * 1000).toISOString()
-      val owner    = Mapping.lookup(db, threadId).fold("(not delivered yet)")(m => str(m.bb_thread_id))
-      val drafted  = if Drafts.pendingReplies(db, threadId).isEmpty then "" else "  (reply drafted, not sent)"
-      s"$threadId  waitingSince=$since  from=${str(row.sender)}  subject=${str(row.subject)}  message=${str(row.message_id)}  bbThread=$owner$drafted"
-    }
-    ok(if lines.isEmpty then "No email is waiting for a reply." else lines.mkString("\n"))
+      def iso(seconds: js.Dynamic) = new js.Date(str(seconds).toDouble * 1000).toISOString()
+      val owner   = Mapping.lookup(db, threadId).fold("(not delivered yet)")(m => str(m.bb_thread_id))
+      val drafted = if Drafts.pendingReplies(db, threadId).isEmpty then "" else "  (reply drafted, not sent)"
+      val snoozed = if str(row.snoozed_until).isEmpty then "" else s"  snoozedUntil=${iso(row.snoozed_until)}"
+      val note    = if str(row.note).isEmpty then "" else s"  note=${str(row.note)}"
+      s"$threadId  received=${iso(row.received_at)}  from=${str(row.sender)}  subject=${str(row.subject)}  message=${str(row.message_id)}  bbThread=$owner$drafted$snoozed$note"
+    val current = Inbox.current(db)
+    val snoozed = Inbox.snoozed(db)
+    ok(
+      (
+        (if current.isEmpty then List("The inbox is empty.") else current.map(line)) ++
+          (if snoozed.isEmpty then Nil else "\nSnoozed:" :: snoozed.map(line))
+      ).mkString("\n")
+    )
 
-  private def noReplyNeeded(bb: BbApi, db: SqliteDb, argv: List[String]): js.Dynamic =
+  /** Runs `decision` with the email thread, message and note given; the note is in the flag `noteFlag`. */
+  private def decide(argv: List[String], noteFlag: String)(
+      decision: (String, String, String) => Either[String, String]
+  ): js.Dynamic =
     val (flags, _) = parseArgs(argv)
-    (
-      flags.get("thread").flatMap(_.headOption),
-      flags.get("message").flatMap(_.headOption),
-      flags.get("reason").flatMap(_.headOption)
-    ) match
-      case (Some(thread), Some(message), Some(reason)) =>
-        Unanswered.dismiss(bb, db, thread, message, by = "agent", Some(reason)).fold(err, ok)
-      case _ => err("--thread, --message, and --reason are all required (see `bb agentmail unanswered`)")
+    def one(name: String) = flags.get(name).flatMap(_.headOption)
+    (one("thread"), one("message"), one(noteFlag)) match
+      case (Some(thread), Some(message), Some(note)) => decision(thread, message, note).fold(err, ok)
+      case _ => err(s"--thread, --message, and --$noteFlag are all required (see `bb agentmail inbox`)")
 
   private def read(settings: BbSettingsHandle, argv: List[String]): Future[js.Dynamic] =
     val (flags, _) = parseArgs(argv)
@@ -1020,9 +1285,9 @@ object Cli:
 
 /** Native agent tools. None of them can send email: the email tools only file
   * or revise drafts, and sending is exclusively the user's Send button in the
-  * Email panel (the sendDraft rpc). The others are about inbound email: marking
-  * an email thread as needing no reply, moving one to another bb thread, and
-  * the user's list of clients.
+  * Email panel (the sendDraft rpc). The others are about inbound email: archiving
+  * or snoozing an email thread or leaving it in the inbox, moving one to another bb
+  * thread, and the user's list of clients.
   */
 object Tools:
   private val AttachmentsDescription =
@@ -1183,41 +1448,104 @@ object Tools:
     )
     registerRouting(bb, settings, db)
 
-  private def registerRouting(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb): Unit =
+  /** A tool that decides about an email thread in the inbox, with a note for the user. */
+  private def registerInboxDecision(
+      bb: BbApi,
+      name: String,
+      description: String,
+      pending: String,
+      completed: String,
+      noteField: String,
+      noteDescription: String
+  )(decide: (String, String, String) => Either[String, String]): Unit =
     bb.agents.registerTool(
       js.Dynamic.literal(
-        "name" -> "agentmail_no_reply_needed",
-        "description" ->
-          ("Take an email thread off the user's list of unanswered email, because its newest message needs no " +
-            "reply: a thank-you that ends the conversation, an automatic notice, a message meant for someone else " +
-            "on it. Not when it asks, requests or reports anything, or when unsure: a client left waiting is " +
-            "worse than a reply too many. The user sees the reason and can put it back; a new message puts it " +
-            "back too. Sending a reply takes it off the list by itself."),
+        "name"        -> name,
+        "description" -> description,
         "presentation" -> js.Dynamic.literal(
-          "label" -> js.Dynamic.literal(
-            "pending"   -> "Marking email as needing no reply",
-            "completed" -> "Marked email as needing no reply"
-          )
+          "label" -> js.Dynamic.literal("pending" -> pending, "completed" -> completed)
         ),
         "parameters" -> js.Dynamic.literal(
           "type" -> "object",
           "properties" -> js.Dynamic.literal(
-            "thread"  -> stringSchema("AgentMail thread id (from the delivered email or `bb agentmail unanswered`)"),
+            "thread"  -> stringSchema("AgentMail thread id (from the delivered email or `bb agentmail inbox`)"),
             "message" -> stringSchema("Id of the newest message you read in it; refused if a newer one came in"),
-            "reason"  -> stringSchema("Why it needs no reply, in a few words, for the user")
+            noteField -> stringSchema(noteDescription)
           ),
-          "required"             -> js.Array("thread", "message", "reason"),
+          "required"             -> js.Array("thread", "message", noteField),
           "additionalProperties" -> false
         ),
         "execute" -> ((input: js.Dynamic, _: js.Dynamic) =>
-          val result = (optionalStr(input.thread), optionalStr(input.message), optionalStr(input.reason)) match
-            case (Some(thread), Some(message), Some(reason)) =>
-              Unanswered.dismiss(bb, db, thread, message, by = "agent", Some(reason))
-            case _ => Left("thread, message and reason are all required")
+          val result =
+            (optionalStr(input.thread), optionalStr(input.message), optionalStr(input.selectDynamic(noteField))) match
+              case (Some(thread), Some(message), Some(note)) => decide(thread, message, note)
+              case _                                         => Left(s"thread, message and $noteField are all required")
           Future.successful(result.fold(textError, message => message: js.Any)).toJSPromise
         )
       )
     )
+
+  private def registerRouting(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb): Unit =
+    registerInboxDecision(
+      bb,
+      name = "agentmail_archive",
+      description = "Archive an email thread in the user's inbox, because it is dealt with: what it asked for is done, " +
+        "or recorded where it won't be lost; or it needs nothing, such as a thank-you, an automatic notice or a " +
+        "message meant for someone else on it. It is not dealt with while its sender is waiting to hear back. " +
+        "The user sees the outcome, and a new message puts it back in the inbox. Sending a reply archives it by itself.",
+      pending = "Archiving email",
+      completed = "Archived email",
+      noteField = "outcome",
+      noteDescription = "What came of it, in one short line for the user, such as: Shipped in 53.11; the rest is TASK-209"
+    )((thread, message, note) => Inbox.archive(bb, settings, db, thread, message, by = "agent", Some(note)))
+    bb.agents.registerTool(
+      js.Dynamic.literal(
+        "name" -> "agentmail_snooze",
+        "description" ->
+          ("Take an email thread out of the user's inbox until a time, because the work it asked for takes longer and " +
+            "its sender is owed something once it is done, such as hearing that it is live. At that time it goes back " +
+            "to the inbox and this thread gets a message; act sooner if the work is done sooner. Not when its sender " +
+            "is waiting for an answer now: draft that, and snooze it once the user sent it. An email can be snoozed " +
+            "for a week at most, and twice."),
+        "presentation" -> js.Dynamic.literal(
+          "label" -> js.Dynamic.literal("pending" -> "Snoozing email", "completed" -> "Snoozed email")
+        ),
+        "parameters" -> js.Dynamic.literal(
+          "type" -> "object",
+          "properties" -> js.Dynamic.literal(
+            "thread"  -> stringSchema("AgentMail thread id (from the delivered email or `bb agentmail inbox`)"),
+            "message" -> stringSchema("Id of the newest message you read in it; refused if a newer one came in"),
+            "until" -> stringSchema(
+              "When you expect to be done, or to know more: an ISO date (9 in the morning) or date and time, " +
+                "local unless it names a zone, like 2027-01-31 or 2027-01-31T14:00"
+            ),
+            "owed" -> stringSchema(
+              "What its sender is owed, in one short line for the user, such as: Tell her when the 866 texts are live"
+            )
+          ),
+          "required"             -> js.Array("thread", "message", "until", "owed"),
+          "additionalProperties" -> false
+        ),
+        "execute" -> ((input: js.Dynamic, _: js.Dynamic) =>
+          val result =
+            (optionalStr(input.thread), optionalStr(input.message), optionalStr(input.until), optionalStr(input.owed)) match
+              case (Some(thread), Some(message), Some(until), Some(owed)) =>
+                Inbox.snooze(bb, settings, db, thread, message, until, owed)
+              case _ => Left("thread, message, until and owed are all required")
+          Future.successful(result.fold(textError, message => message: js.Any)).toJSPromise
+        )
+      )
+    )
+    registerInboxDecision(
+      bb,
+      name = "agentmail_keep_in_inbox",
+      description = "Leave an email thread in the user's inbox, because it waits for the user, or its sender is waiting " +
+        "to hear back and you can't draft the answer yet. Archive it with agentmail_archive once it is.",
+      pending = "Leaving email in the inbox",
+      completed = "Left email in the inbox",
+      noteField = "waiting_for",
+      noteDescription = "What it is waiting for, in one short line for the user, such as: Your answer about the price"
+    )((thread, message, note) => Inbox.keep(bb, settings, db, thread, message, note))
     bb.agents.registerTool(
       js.Dynamic.literal(
         "name" -> "agentmail_move",
@@ -1464,10 +1792,11 @@ object Rpc:
         "saveDraft"      -> method(strings("draftId")),
         "sendDraft"      -> method(strings("draftId")),
         "discardDraft"   -> method(strings("draftId")),
-        "unanswered"     -> method(passthrough),
+        "inboxCount"     -> method(passthrough),
+        "inbox"          -> method(passthrough),
         "emailThread"    -> method(strings("emailThreadId")),
-        "noReplyNeeded"  -> method(strings("emailThreadId", "messageId")),
-        "needsReply"     -> method(strings("emailThreadId"))
+        "archive"        -> method(strings("emailThreadId", "messageId")),
+        "toInbox"        -> method(strings("emailThreadId"))
       ),
       js.Dynamic.literal(
         "emailBadge" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
@@ -1501,54 +1830,86 @@ object Rpc:
         "discardDraft" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           discardDraft(bb, settings, db, str(input.draftId)).toJSPromise
         },
-        "unanswered" -> js.Any.fromFunction1 { (_: js.Dynamic) => unanswered(db) },
+        "inboxCount" -> js.Any.fromFunction1 { (_: js.Dynamic) =>
+          val current = Inbox.current(db)
+          js.Dynamic.literal("count" -> current.size, "urgent" -> current.exists(Inbox.isUrgent))
+        },
+        "inbox" -> js.Any.fromFunction1 { (_: js.Dynamic) => inbox(bb, db).toJSPromise },
         "emailThread" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
           emailThread(bb, settings, db, str(input.emailThreadId)).toJSPromise
         },
-        "noReplyNeeded" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
-          Unanswered
-            .dismiss(bb, db, str(input.emailThreadId), str(input.messageId), by = "user", reason = None)
+        "archive" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
+          Inbox
+            .archive(bb, settings, db, str(input.emailThreadId), str(input.messageId), by = "user", note = None)
             .fold(rejected, _ => Future.successful(js.Dynamic.literal("ok" -> true)))
             .toJSPromise
         },
-        "needsReply" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
-          Unanswered.reopen(bb, db, str(input.emailThreadId))
+        "toInbox" -> js.Any.fromFunction1 { (input: js.Dynamic) =>
+          Inbox.toInbox(bb, settings, db, str(input.emailThreadId))
           js.Dynamic.literal("ok" -> true)
         }
       )
     )
 
-  /** The Email page's lists: the email threads `waiting` for a reply, longest first; those `dismissed` as needing
-    * none, latest first; and `otherDrafts`, the pending drafts that reply to none of the waiting ones.
+  /** The Email page's lists: the email threads in the `inbox`, newest first; the `snoozed` ones, the soonest
+    * back first; those last `archived`, latest first; and `otherDrafts`, the pending drafts that reply to none of those in the inbox.
     */
-  private def unanswered(db: SqliteDb): js.Dynamic =
-    def item(row: js.Dynamic): js.Dynamic =
-      js.Dynamic.literal(
-        "emailThreadId"   -> row.agentmail_thread_id,
-        "messageId"       -> row.message_id,
-        "sender"          -> row.sender,
-        "subject"         -> row.subject,
-        "snippet"         -> row.snippet,
-        "waitingSince"    -> row.waiting_since,
-        "urgent"          -> Unanswered.isUrgent(row),
-        "hasDraft"        -> Drafts.pendingReplies(db, str(row.agentmail_thread_id)).nonEmpty,
-        "dismissedBy"     -> row.dismissed_by,
-        "dismissedReason" -> row.dismissed_reason
-      )
-    val waiting   = Unanswered.waiting(db)
-    val waitingId = waiting.map(row => str(row.agentmail_thread_id)).toSet
-    js.Dynamic.literal(
-      "waiting"   -> waiting.map(item).toJSArray,
-      "dismissed" -> Unanswered.dismissed(db).map(item).toJSArray,
-      "otherDrafts" -> Drafts
-        .allPending(db)
-        .filterNot(row => waitingId(str(row.email_thread_id)))
-        .map(row => str(row.draft_id))
-        .toJSArray
-    )
+  private def inbox(bb: BbApi, db: SqliteDb): Future[js.Dynamic] =
+    val current  = Inbox.current(db)
+    val snoozed  = Inbox.snoozed(db)
+    val archived = Inbox.archived(db)
+    val owners = (current ++ snoozed ++ archived)
+      .flatMap(row => Mapping.lookup(db, str(row.agentmail_thread_id)))
+      .map(row => str(row.agentmail_thread_id) -> str(row.bb_thread_id))
+      .toMap
+    Future
+      .traverse(owners.values.toList.distinct)(owner => ownerView(bb, owner).map(owner -> _))
+      .map(_.toMap)
+      .map { views =>
+        def item(row: js.Dynamic): js.Dynamic =
+          val emailThreadId = str(row.agentmail_thread_id)
+          js.Dynamic.literal(
+            "emailThreadId" -> emailThreadId,
+            "messageId"     -> row.message_id,
+            "sender"        -> row.sender,
+            "subject"       -> row.subject,
+            "snippet"       -> row.snippet,
+            "receivedAt"    -> row.received_at,
+            "urgent"        -> Inbox.isUrgent(row),
+            "hasDraft"      -> Drafts.pendingReplies(db, emailThreadId).nonEmpty,
+            "note"          -> row.note,
+            "archivedBy"    -> row.archived_by,
+            "snoozedUntil"  -> row.snoozed_until,
+            "owner"         -> owners.get(emailThreadId).map(views).orNull
+          )
+        val inInbox = current.map(row => str(row.agentmail_thread_id)).toSet
+        js.Dynamic.literal(
+          "inbox"    -> current.map(item).toJSArray,
+          "snoozed"  -> snoozed.map(item).toJSArray,
+          "archived" -> archived.map(item).toJSArray,
+          "otherDrafts" -> Drafts
+            .allPending(db)
+            .filterNot(row => inInbox(str(row.email_thread_id)))
+            .map(row => str(row.draft_id))
+            .toJSArray
+        )
+      }
 
-  /** One email thread for the Email page: its `conversation`, the pending `drafts` that reply in it, and the bb thread
-    * that owns it, null while none does.
+  /** A bb thread that owns an email thread: its id, its title, null when untitled or unreadable, and whether it is
+    * archived.
+    */
+  private def ownerView(bb: BbApi, threadId: String): Future[js.Dynamic] =
+    bb.sdk.threads
+      .get(js.Dynamic.literal("threadId" -> threadId))
+      .toFuture
+      .map(thread => (Option(str(thread.title)).filter(_.nonEmpty), str(thread.archivedAt).nonEmpty))
+      .recover { case e =>
+        bb.log.warn(s"cannot read thread $threadId, which owns email: ${e.getMessage}")
+        (None, false)
+      }
+      .map((title, archived) => js.Dynamic.literal("threadId" -> threadId, "title" -> title.orNull, "archived" -> archived))
+
+  /** One email thread for the Email page: its `conversation`, and the pending `drafts` that reply in it.
     */
   private def emailThread(
       bb: BbApi,
@@ -1562,8 +1923,7 @@ object Rpc:
       drafts   <- draftSummaries(bb, db, client, Drafts.pendingReplies(db, emailThreadId))
     yield js.Dynamic.literal(
       "conversation"  -> messages,
-      "drafts"        -> drafts,
-      "ownerThreadId" -> Mapping.lookup(db, emailThreadId).map(row => str(row.bb_thread_id)).orNull
+      "drafts"        -> drafts
     )
 
   /** What the panel shows of each of the drafts `rows` names. */
@@ -1762,15 +2122,20 @@ object Rpc:
             val correspondents = (to ++ strArray(draft.cc)).flatMap(EmailAddress.bare).distinct
             Mapping.record(db, emailThreadId, bbThreadId, messageId, subject, to.headOption.getOrElse(""), correspondents)
             Drafts.markSent(db, draftId, cardSummary(draft))
-            Unanswered.answered(db, emailThreadId)
-            // So that the poller doesn't take it as an answer to a message that comes in before it is polled.
+            val archived = Inbox.replied(bb, db, client, emailThreadId)
+            // So that the poller doesn't take it as a reply to a message that comes in before it is polled.
             Poller.markDelivered(db, messageId)
             publishDraftChanged(bb, bbThreadId, draftId)
+            val archivedNote =
+              if archived then
+                "\nThat archived the email thread. If they are still owed something, such as hearing that the work is " +
+                  "done, call agentmail_snooze so that it isn't forgotten."
+              else ""
             val notice =
               s"""The user reviewed and sent email draft $draftId from the Email panel.
                  |To: ${to.mkString(", ")}
                  |Subject: $subject
-                 |AgentMail thread: $emailThreadId, message: $messageId. Replies will be delivered back to this thread.""".stripMargin
+                 |AgentMail thread: $emailThreadId, message: $messageId. Replies will be delivered back to this thread.$archivedNote""".stripMargin
             Poller.deliverToThread(bb, bbThreadId, notice).failed.foreach { e =>
               bb.log.warn(s"failed to notify thread $bbThreadId of sent draft: ${e.getMessage}")
             }
@@ -1848,19 +2213,19 @@ object Poller:
     }
     val warningLine = authenticationWarning(full).fold("")(w => s"$w\n")
     val messageId   = str(full.message_id)
-    val unansweredNote =
-      if !Unanswered.isWaitingOn(db, agentmailThreadId, messageId) then ""
+    val inboxNote =
+      if !Inbox.isCurrent(db, agentmailThreadId, messageId) then ""
       else
         s"""
            |
-           |This email is on the user's list of unanswered email until a reply is sent. If it plainly needs none (a thank-you that ends the conversation, an automatic notice, a message meant for someone else on it), call agentmail_no_reply_needed with thread $agentmailThreadId, message $messageId and the reason. If it asks, requests or reports anything, or you are unsure, leave it on the list.""".stripMargin
+           |This email is in the user's inbox until it is dealt with. Before you end your turn, decide about it. When it is dealt with, call agentmail_archive with thread $agentmailThreadId, message $messageId and what came of it: what it asked for is done or recorded, or it needs nothing. When its sender should get an answer, draft it; that is the decision. When the work takes longer than today, call agentmail_snooze with when to come back to it and what they are owed once it is done. When it waits for the user, call agentmail_keep_in_inbox. The agentmail skill says when a reply is due.""".stripMargin
     s"""Email received via AgentMail.
        |${warningLine}From: $from
        |Subject: $subject
        |
        |$body$shortenedNote$attachments$matchNote
        |
-       |To reply by email: call the agentmail_reply tool with thread $agentmailThreadId (it files a draft the user reviews and sends from the Email panel).$unansweredNote""".stripMargin
+       |To reply by email: call the agentmail_reply tool with thread $agentmailThreadId (it files a draft the user reviews and sends from the Email panel).$inboxNote""".stripMargin
 
   /** Bare addresses of everyone on an inbound message other than the inbox. */
   private def correspondentsOf(full: js.Dynamic, inbox: String): List[String] =
@@ -2069,16 +2434,16 @@ object Poller:
     if isDelivered(db, messageId) then Future.unit
     else if labels.contains("sent") || from.contains(inbox) then
       markDelivered(db, messageId)
-      Unanswered.answered(db, str(item.thread_id))
-      Unanswered.publish(bb, db, str(item.thread_id))
+      val _ = Inbox.replied(bb, db, client, str(item.thread_id))
+      Inbox.publish(bb, db, str(item.thread_id))
       Future.unit
     else
       client.getMessage(messageId).flatMap { full =>
         val agentmailThreadId = str(full.thread_id)
-        // Before the delivery, so that an email that can't be delivered is on the list all the same.
+        // Before the delivery, so that an email that can't be delivered is in the inbox all the same.
         EmailSide.of(from, labels, EmailAddress.bare(inbox).getOrElse(""), ownAddresses) match
-          case EmailSide.User   => Unanswered.answered(db, agentmailThreadId)
-          case EmailSide.Others => Unanswered.received(db, full)
+          case EmailSide.User   => val _ = Inbox.replied(bb, db, client, agentmailThreadId)
+          case EmailSide.Others => Inbox.received(bb, db, client, full)
         val deliver = Mapping.lookup(db, agentmailThreadId) match
           case Some(mapping) =>
             val title = emailThreadTitle(str(full.subject), str(full.selectDynamic("from")))
@@ -2095,7 +2460,22 @@ object Poller:
         }
       }
 
+  private def wakeSnoozed(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb)(using ExecutionContext): Unit =
+    for
+      row     <- Inbox.endDueSnoozes(bb, settings, db)
+      mapping <- Mapping.lookup(db, str(row.agentmail_thread_id))
+    do
+      val text =
+        s"""An email you snoozed is back in the user's inbox: "${str(row.subject)}" from ${str(row.sender)} (thread ${str(row.agentmail_thread_id)}, message ${str(row.message_id)}).
+           |What they are owed: ${str(row.note)}
+           |
+           |If that can be done now, do it: draft the reply with agentmail_reply. If not, snooze it again with agentmail_snooze, or call agentmail_keep_in_inbox, saying why. If it needs nothing more, call agentmail_archive.""".stripMargin
+      deliverToThread(bb, str(mapping.bb_thread_id), text).failed.foreach { e =>
+        bb.log.warn(s"could not tell thread ${str(mapping.bb_thread_id)} that a snooze ended: ${e.getMessage}")
+      }
+
   def poll(bb: BbApi, settings: BbSettingsHandle, db: SqliteDb)(using ExecutionContext): Future[Unit] =
+    wakeSnoozed(bb, settings, db)
     settings.get().toFuture.flatMap { s =>
       val apiKey = str(s.apiKey)
       val inbox  = str(s.inbox)

@@ -160,18 +160,21 @@ function PageSlot({ subPath }: { subPath: string }) {
 
 const BADGE_REFRESH_MS = 5 * 60_000;
 
-/** How many email threads are waiting for the user's reply: critical once one is urgent. */
-function useUnansweredBadge(): ExperimentalBadge | null {
+/** The backend's `inboxCount` result. */
+type InboxCount = { count: number; urgent: boolean };
+
+/** How many email threads are in the user's inbox: critical once one is urgent. */
+function useInboxBadge(): ExperimentalBadge | null {
   const call = useAgentmailRpc();
   const callRef = useRef(call);
   callRef.current = call;
   const signal = useChangeSignal(() => true);
-  const [waiting, setWaiting] = useState<{ urgent: boolean }[]>([]);
+  const [inbox, setInbox] = useState<InboxCount>({ count: 0, urgent: false });
   useEffect(() => {
     const load = () =>
-      callRef.current("unanswered", {}).then(
-        (result) => setWaiting((result as { waiting: { urgent: boolean }[] }).waiting),
-        // The last count stays: a failed refresh doesn't mean that nobody is waiting.
+      callRef.current("inboxCount", {}).then(
+        (result) => setInbox(result as InboxCount),
+        // The last count stays: a failed refresh doesn't mean that the inbox is empty.
         () => {},
       );
     void load();
@@ -179,11 +182,11 @@ function useUnansweredBadge(): ExperimentalBadge | null {
     const timer = window.setInterval(load, BADGE_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [signal]);
-  if (waiting.length === 0) return null;
+  if (inbox.count === 0) return null;
   return {
-    count: waiting.length,
-    tone: waiting.some((email) => email.urgent) ? "critical" : "warning",
-    label: `${waiting.length} ${waiting.length === 1 ? "email" : "emails"} waiting for your reply`,
+    count: inbox.count,
+    tone: inbox.urgent ? "critical" : "warning",
+    label: `${inbox.count} ${inbox.count === 1 ? "email" : "emails"} in your inbox`,
   };
 }
 
@@ -200,7 +203,7 @@ export default definePluginApp((app) => {
     icon: "Mail",
     path: PAGE_PATH,
     component: PageSlot,
-    experimental_useBadge: useUnansweredBadge,
+    experimental_useBadge: useInboxBadge,
   });
   app.slots.experimental_threadAction(emailHeaderAction);
   app.slots.messageDirective({

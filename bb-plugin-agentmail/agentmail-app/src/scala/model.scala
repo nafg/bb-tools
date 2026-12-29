@@ -98,32 +98,41 @@ trait DirectiveProps extends js.Object:
   /** Opens the Email panel of the given bb thread, titled with the thread's title, beside this thread. */
   val openEmailPanel: js.Function2[String, String | Null, Unit]
 
-/** An email thread whose newest message is someone else's. */
-trait UnansweredEmail extends js.Object:
+/** An email thread someone else wrote in. */
+trait InboxEmail extends js.Object:
   val emailThreadId: String
-  val messageId: String // the newest message
+  val messageId: String // the newest from someone else
   val sender: String
   val subject: String
   val snippet: String
-  val waitingSince: Double // unix seconds
+  val receivedAt: Double // unix seconds
   /** Has waited so long that it needs attention first. */
   val urgent: Boolean
   /** A reply to it is drafted, but not sent. */
   val hasDraft: Boolean
-  val dismissedBy: String | Null // "user" | "agent"; null while it waits for a reply
-  val dismissedReason: String | Null
+  /** What came of an archived one, what a snoozed one still owes, or what one in the inbox is waiting for. */
+  val note: String | Null
+  val archivedBy: String | Null   // "user" | "agent" | "reply"; null unless archived
+  val snoozedUntil: Double | Null // unix seconds; null unless snoozed
+  val owner: EmailOwner | Null    // null until it is delivered to a bb thread
 
-/** The backend's `unanswered` result. */
-trait UnansweredResult extends js.Object:
-  val waiting: js.Array[UnansweredEmail]   // the longest wait first
-  val dismissed: js.Array[UnansweredEmail] // marked as needing no reply, the latest first
-  val otherDrafts: js.Array[String]        // ids of pending drafts that reply to none of `waiting`
+/** The bb thread that owns an email thread. */
+trait EmailOwner extends js.Object:
+  val threadId: String
+  val title: String | Null
+  val archived: Boolean
+
+/** The backend's `inbox` result. */
+trait InboxResult extends js.Object:
+  val inbox: js.Array[InboxEmail]    // newest first
+  val snoozed: js.Array[InboxEmail]  // the soonest to come back first
+  val archived: js.Array[InboxEmail] // the last archived first
+  val otherDrafts: js.Array[String]  // ids of pending drafts that reply to none of `inbox`
 
 /** The backend's `emailThread` result. */
 trait EmailThreadResult extends js.Object:
   val conversation: Conversation
   val drafts: js.Array[DraftSummary] // pending replies in it
-  val ownerThreadId: String | Null
 
 /** signal increments when any email changes. */
 trait EmailPageProps extends js.Object:

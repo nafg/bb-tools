@@ -12,7 +12,7 @@ private val outlineButton =
 
 /** One email thread, to handle in place: its conversation, and the replies drafted in it. */
 object EmailThreadDetail:
-  final case class Props(emailThreadId: String, item: Option[UnansweredEmail], page: EmailPageProps)
+  final case class Props(emailThreadId: String, item: Option[InboxEmail], page: EmailPageProps)
 
   final case class State(thread: Option[EmailThreadResult], error: Option[String])
 
@@ -53,38 +53,42 @@ object EmailThreadDetail:
             "← All email"
           ),
           <.h2(^.className := "min-w-0 flex-1 truncate text-base font-medium", subject.getOrElse("Email")),
-          s.thread.flatMap(t => Option(t.ownerThreadId)).map(owner =>
+          props.item.flatMap(item => Option(item.owner)).map(owner =>
             <.button(
               ^.`type`    := "button",
               ^.className := outlineButton,
-              ^.onClick --> Callback(props.page.openThread(owner)),
+              ^.onClick --> Callback(props.page.openThread(owner.threadId)),
               "Open thread"
             )
           ),
           props.item.map { item =>
-            if item.dismissedBy == null then
+            if item.archivedBy == null then
               <.button(
                 ^.`type`    := "button",
                 ^.className := outlineButton,
                 ^.onClick --> act(
-                  "noReplyNeeded",
+                  "archive",
                   js.Dynamic.literal("emailThreadId" -> item.emailThreadId, "messageId" -> item.messageId),
                   Callback(props.page.select(""))
                 ),
-                "No reply needed"
+                "Archive"
               )
-            else
+            else EmptyVdom
+          },
+          props.item.map { item =>
+            if item.archivedBy != null || item.snoozedUntil != null then
               <.button(
                 ^.`type`    := "button",
                 ^.className := outlineButton,
-                ^.onClick --> act(
-                  "needsReply",
-                  js.Dynamic.literal("emailThreadId" -> item.emailThreadId),
-                  Callback.empty
-                ),
-                "Needs a reply after all"
+                ^.onClick --> act("toInbox", js.Dynamic.literal("emailThreadId" -> item.emailThreadId), Callback.empty),
+                "Move to inbox"
               )
+            else EmptyVdom
           }
+        ),
+        props.item.flatMap(EmailPage.standing).map(text => <.div(^.className := "text-sm text-muted-foreground", text)),
+        props.item.flatMap(EmailPage.ownerName).map(name =>
+          <.div(^.className := "text-xs text-muted-foreground", s"Thread: $name")
         ),
         s.error.map(message => <.div(^.className := "text-sm text-destructive", message)),
         <.div(^.className := "text-sm text-muted-foreground", "Loading…").when(s.thread.isEmpty && s.error.isEmpty),
@@ -114,36 +118,43 @@ object EmailThreadDetail:
     )
     .build
 
-/** All email that may need the user: what is waiting for a reply, drafts nobody sent, and what was marked as needing
-  * no reply. Picking an email thread shows it beside the list, or instead of it where there is no room.
+/** The user's email: the inbox, drafts nobody sent, what is snoozed and what was archived. Picking an email thread shows it beside the list, or instead of it where there is no room.
   */
 object EmailPage:
-  final case class State(lists: Option[UnansweredResult], error: Option[String])
+  final case class State(lists: Option[InboxResult], error: Option[String])
 
-  private def waited(since: Double): String =
-    val minutes = ((js.Date.now() / 1000 - since) / 60).toInt.max(0)
-    if minutes < 60 then s"${minutes}m"
-    else if minutes < 24 * 60 then s"${minutes / 60}h"
-    else if minutes < 48 * 60 then "1 day"
-    else s"${minutes / (24 * 60)} days"
+  private def time(unixSeconds: Double): String = shortTime(new js.Date(unixSeconds * 1000).toISOString())
+
+  /** What was noted about where the email thread is, for the user; None when nothing was. */
+  def standing(item: InboxEmail): Option[String] =
+    val note  = Option(item.note).filter(_.nonEmpty)
+    val until = item.snoozedUntil.asInstanceOf[Any]
+    if until != null then Some(s"Snoozed until ${time(until.asInstanceOf[Double])}${note.fold("")(": " + _)}")
+    else
+      item.archivedBy match
+        case null    => note.map("Agent: " + _)
+        case "reply" => Some("You replied")
+        case "user"  => Some("You archived it")
+        case _       => Some(s"Agent: ${note.getOrElse("archived it")}")
+
+  def ownerName(item: InboxEmail): Option[String] =
+    Option(item.owner).map(owner =>
+      Option(owner.title).getOrElse("Untitled thread") + (if owner.archived then " (archived)" else "")
+    )
 
   final class Backend($ : BackendScope[EmailPageProps, State]):
     def load: Callback =
       $.props.flatMap { props =>
         Callback.future(
           props
-            .call("unanswered", js.Dynamic.literal())
+            .call("inbox", js.Dynamic.literal())
             .toFuture
-            .map(result => $.setState(State(Some(result.asInstanceOf[UnansweredResult]), None)))
+            .map(result => $.setState(State(Some(result.asInstanceOf[InboxResult]), None)))
             .recover { case e => $.modState(_.copy(error = Some(errorMessage(e)))) }
         )
       }
 
-    private def row(props: EmailPageProps, item: UnansweredEmail): VdomNode =
-      val dismissal = Option(item.dismissedBy).map { by =>
-        val who = if by == "agent" then "Agent" else "You"
-        Option(item.dismissedReason).fold(s"$who: no reply needed")(reason => s"$who: $reason")
-      }
+    private def row(props: EmailPageProps, item: InboxEmail): VdomNode =
       <.button(
         ^.key       := item.emailThreadId,
         ^.`type`    := "button",
@@ -154,14 +165,18 @@ object EmailPage:
           ^.className := "flex items-baseline justify-between gap-2",
           <.span(^.className := "min-w-0 truncate font-medium", EmailAddress.label(item.sender)),
           <.span(
-            ^.className := ("shrink-0 text-xs " + (if item.urgent then "font-medium text-destructive" else "text-muted-foreground")),
-            waited(item.waitingSince)
-          ).when(dismissal.isEmpty)
+            ^.className := ("shrink-0 text-xs " +
+              (if item.urgent && item.archivedBy == null && item.snoozedUntil == null then "font-medium text-destructive"
+               else "text-muted-foreground")),
+            time(item.receivedAt)
+          )
         ),
         <.span(^.className := "block truncate", if item.subject.nonEmpty then item.subject else "(no subject)"),
-        <.span(^.className := "block truncate text-xs text-muted-foreground", dismissal.getOrElse(item.snippet)),
+        <.span(^.className := "block truncate text-xs text-muted-foreground", item.snippet),
+        standing(item).map(text => <.span(^.className := "block truncate text-xs", text)),
         <.span(^.className := "block text-xs font-medium text-primary", "Reply drafted, not sent")
-          .when(item.hasDraft && dismissal.isEmpty)
+          .when(item.hasDraft && item.archivedBy == null),
+        ownerName(item).map(name => <.span(^.className := "block truncate text-xs text-muted-foreground", s"Thread: $name"))
       )
 
     private def section(title: String)(content: VdomNode): VdomElement =
@@ -171,19 +186,18 @@ object EmailPage:
         content
       )
 
-    private def rows(props: EmailPageProps, items: js.Array[UnansweredEmail]): VdomNode =
+    private def rows(props: EmailPageProps, items: js.Array[InboxEmail]): VdomNode =
       <.div(
         ^.className := "divide-y divide-border overflow-hidden rounded-lg border border-border bg-card",
         items.toVector.map(row(props, _)).toVdomArray
       )
 
-    private def lists(props: EmailPageProps, result: UnansweredResult): VdomElement =
+    private def lists(props: EmailPageProps, result: InboxResult): VdomElement =
       <.div(
         ^.className := "space-y-6",
-        section(s"Waiting for your reply (${result.waiting.length})")(
-          if result.waiting.isEmpty then
-            <.div(^.className := "text-sm text-muted-foreground", "Nobody is waiting for a reply.")
-          else rows(props, result.waiting)
+        section(s"Inbox (${result.inbox.length})")(
+          if result.inbox.isEmpty then <.div(^.className := "text-sm text-muted-foreground", "Your inbox is empty.")
+          else rows(props, result.inbox)
         ),
         section("Other drafts to review")(
           result.otherDrafts.toVector
@@ -199,7 +213,8 @@ object EmailPage:
             )
             .toVdomArray
         ).when(result.otherDrafts.nonEmpty),
-        section("No reply needed")(rows(props, result.dismissed)).when(result.dismissed.nonEmpty)
+        section("Snoozed")(rows(props, result.snoozed)).when(result.snoozed.nonEmpty),
+        section("Archived")(rows(props, result.archived)).when(result.archived.nonEmpty)
       )
 
     def render(props: EmailPageProps, s: State): VdomElement =
@@ -220,7 +235,7 @@ object EmailPage:
             selected match
               case None => <.div(^.className := "text-sm text-muted-foreground", "Pick an email to read and answer it here.")
               case Some(id) =>
-                val item = s.lists.flatMap(l => (l.waiting ++ l.dismissed).find(_.emailThreadId == id))
+                val item = s.lists.flatMap(l => (l.inbox ++ l.snoozed ++ l.archived).find(_.emailThreadId == id))
                 EmailThreadDetail.Component.withKey(id)(EmailThreadDetail.Props(id, item, props))
           )
         )
