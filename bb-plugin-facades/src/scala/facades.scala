@@ -21,7 +21,13 @@ trait BbApi extends js.Object:
   val rpc: BbRpcArea                = js.native
   val http: BbHttpArea              = js.native
   val sdk: BbSdk                    = js.native
+  val server: BbServer              = js.native
   def onDispose(hook: js.Function0[js.Any]): Unit = js.native
+
+@js.native
+trait BbServer extends js.Object:
+  /** Such as `http://127.0.0.1:38886`. */
+  val loopbackBaseUrl: String = js.native
 
 @js.native
 trait BbLog extends js.Object:
@@ -37,6 +43,8 @@ trait BbSettingsArea extends js.Object:
 @js.native
 trait BbSettingsHandle extends js.Object:
   def get(): js.Promise[js.Dynamic] = js.native
+  /** The listener gets the new and the previous values. */
+  def onChange(listener: js.Function2[js.Dynamic, js.Dynamic, Unit]): Unit = js.native
 
 @js.native
 trait BbStorageArea extends js.Object:
@@ -74,6 +82,10 @@ trait BbCliArea extends js.Object:
 @js.native
 trait BbAgentsArea extends js.Object:
   def registerTool(registration: js.Any): Unit = js.native
+  /** Called with { thread, project, environment, host, provider }; returns which of this plugin's { tools, skills } the thread gets, and
+    * { instructions }. Synchronous.
+    */
+  def configure(provider: js.Function1[js.Dynamic, js.Any]): Unit = js.native
 
 @js.native
 trait BbStatusArea extends js.Object:
@@ -107,6 +119,8 @@ trait BbHttpArea extends js.Object:
   /** Exact-match route at /api/v1/plugins/<id>/http/<path>. Handler is a Hono handler returning a Response. */
   def route(method: String, path: String, handler: js.Function1[js.Dynamic, js.Any]): Unit            = js.native
   def route(method: String, path: String, handler: js.Function1[js.Dynamic, js.Any], opts: js.Any): Unit = js.native
+  /** The handler returns { onOpen(socket), onMessage(socket, data), onClose(socket), onError }, each optional. */
+  def experimental_websocket(path: String, handler: js.Function1[js.Dynamic, js.Any]): Unit = js.native
 
 @js.native
 trait BbSdk extends js.Object:

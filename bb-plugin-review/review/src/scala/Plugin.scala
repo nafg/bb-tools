@@ -1,0 +1,222 @@
+package review
+
+import bbplugin.{BbApi, Dyn}
+
+import scala.collection.mutable
+import scala.concurrent.{ExecutionContext, Future}
+import scala.scalajs.js
+import scala.scalajs.js.JSConverters.*
+import scala.scalajs.js.annotation.JSExportTopLevel
+import scala.util.Try
+
+given ExecutionContext = ExecutionContext.parasitic
+
+private def json(value: js.Any): ujson.Value  = ujson.read(js.JSON.stringify(value))
+private def native(value: ujson.Value): js.Any = js.JSON.parse(ujson.write(value))
+
+@JSExportTopLevel("default")
+def plugin(bb: BbApi): Unit =
+  // server.js is in the plugin's folder, beside what it needs at run time.
+  val folder  = Url.fileURLToPath(js.Dynamic.newInstance(js.Dynamic.global.URL)(".", js.`import`.meta.url))
+  val store   = Store(bb)
+  val sockets = mutable.Set.empty[js.Dynamic]
+  def tell(message: ujson.Value): Unit =
+    val text = ujson.write(message)
+    sockets.foreach(s => Try(s.send(text)))
+
+  lazy val builds: Builds = Builds(
+    bb,
+    store,
+    s"${folder}build-program/bin/review-build",
+    (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "sha" -> sha, "build" -> commits.buildJson(repo, sha)))
+  )
+  lazy val commits: Commits = Commits(bb, store, builds, (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
+  store.abandonBuilds()
+  bb.onDispose(() => builds.stop())
+
+  // Where agents commit with the tools
+
+  val settings = bb.settings.define(
+    js.Dynamic.literal(
+      "where" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Where agents commit with the review tools",
+        "description" -> "Project names and thread ids, separated by commas, or * for everywhere. Elsewhere agents aren't given the tools.",
+        "default"     -> ""
+      )
+    )
+  )
+  var where                              = Set.empty[String]
+  def read(values: js.Dynamic): Unit     = where = Dyn.str(values.where).split(',').map(_.trim).filter(_.nonEmpty).toSet
+  settings.get().toFuture.foreach(read)
+  settings.onChange((now, _) => read(now))
+  def isOn(thread: String, project: String) = where("*") || where(thread) || where(project)
+
+  bb.agents.configure { context =>
+    if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
+      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName), "skills" -> js.Array("review"), "instructions" -> Tools.Instructions)
+    else js.Dynamic.literal("tools" -> js.Array[String](), "skills" -> js.Array[String]())
+  }
+
+  def answer(work: => Future[String]): Future[Either[String, String]] =
+    Future.unit.flatMap(_ => work).map(Right(_)).recover {
+      case e: Refused   => Left(e.getMessage)
+      case e: GitFailed => Left(e.getMessage)
+      case e            =>
+        bb.log.error(s"${e.getMessage}\n${e.getStackTrace.take(12).mkString("\n")}")
+        Left(e.toString)
+    }
+
+  def listChanges(thread: String, input: ujson.Value) =
+    def text(field: String) = input.obj.get(field).flatMap(_.strOpt).filter(_.nonEmpty)
+    answer(commits.list(thread, text("folder"), input.obj.get("amend").flatMap(_.boolOpt).getOrElse(false), text("commit")))
+
+  def commit(input: ujson.Value) = answer {
+    val request = Tools.commitRequest(input)
+    commits.commit(request.id, request.explanation, request.trailers)
+  }
+
+  def tool(name: String, description: String, pending: String, completed: String, schema: ujson.Value)(
+      run: (String, ujson.Value) => Future[Either[String, String]]
+  ): Unit =
+    bb.agents.registerTool(
+      js.Dynamic.literal(
+        "name"         -> name,
+        "description"  -> description,
+        "presentation" -> js.Dynamic.literal("label" -> js.Dynamic.literal("pending" -> pending, "completed" -> completed)),
+        "parameters"   -> native(schema),
+        "execute" -> js.Any.fromFunction2 { (input: js.Any, context: js.Dynamic) =>
+          run(Dyn.str(context.threadId), json(input)).map {
+            case Right(text)   => text: js.Any
+            case Left(problem) =>
+              js.Dynamic.literal("content" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> problem)), "isError" -> true): js.Any
+          }.toJSPromise
+        }
+      )
+    )
+
+  tool(Tools.ListName, Tools.ListDescription, "Listing changes", "Listed changes", Tools.ListSchema)(listChanges)
+  tool(Tools.CommitName, Tools.CommitDescription, "Committing", "Committed", Tools.CommitSchema)((_, input) => commit(input))
+
+  // The same from a shell, for an agent whose session began without the tools
+
+  val usage =
+    """bb review list [--amend | --commit REVISION] [--folder PATH]
+      |bb review commit FILE   (the input of review_commit, as JSON)
+      |bb review schema        (what that JSON has to be)
+      |bb review build COMMIT  (compiles it again)
+      |bb review page          (the address of this thread's page)""".stripMargin
+
+  bb.cli.register(
+    js.Dynamic.literal(
+      "name"    -> "review",
+      "summary" -> "Commit with an explanation that the commit's review page shows",
+      "commands" -> usage.linesIterator.map { line =>
+        val command = line.stripPrefix("bb review ")
+        js.Dynamic.literal("name" -> command.takeWhile(_ != ' '), "summary" -> command, "usage" -> line)
+      }.toJSArray,
+      "run" -> js.Any.fromFunction2 { (argv: js.Array[String], context: js.Dynamic) =>
+        val thread = Dyn.str(context.threadId)
+        def option(name: String, args: List[String]) = args.dropWhile(_ != name).drop(1).headOption
+        val done = argv.toList match
+          case _ if thread.isEmpty => Future.successful(Left("run this in a thread"))
+          case "list" :: rest =>
+            val input = ujson.Obj("amend" -> rest.contains("--amend"))
+            option("--commit", rest).foreach(input("commit") = _)
+            option("--folder", rest).foreach(input("folder") = _)
+            listChanges(thread, input)
+          case "commit" :: file :: Nil =>
+            val path = if file.startsWith("/") then file else s"${Dyn.str(context.cwd)}/$file"
+            Try(ujson.read(Fs.readFileSync(path, "utf8"))).fold(e => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}")), commit)
+          case "schema" :: Nil => Future.successful(Right(ujson.write(Tools.CommitSchema, indent = 2)))
+          case "build" :: revision :: Nil =>
+            answer(commits.placeOf(thread, None).flatMap { place =>
+              Git(place.folder).resolve(revision).map {
+                case Some(sha) =>
+                  builds.request(place, sha)
+                  s"Compiling ${sha.take(10)}: ${commits.pageAddress(place, sha)}"
+                case None => throw Refused(s"there is no commit $revision")
+              }
+            })
+          case "page" :: Nil =>
+            Future.successful(Right(s"${bb.server.loopbackBaseUrl}/api/v1/plugins/${bb.pluginId}/http/page?thread=$thread"))
+          case _ => Future.successful(Left(usage))
+        done.map {
+          case Right(text)   => js.Dynamic.literal("exitCode" -> 0, "stdout" -> s"$text\n")
+          case Left(problem) => js.Dynamic.literal("exitCode" -> 1, "stderr" -> s"$problem\n")
+        }.toJSPromise
+      }
+    )
+  )
+
+  // The page
+
+  def respond(status: Int, kind: String, body: String): js.Any =
+    js.Dynamic.newInstance(js.Dynamic.global.Response)(
+      body,
+      js.Dynamic.literal("status" -> status, "headers" -> js.Dynamic.literal("content-type" -> s"$kind; charset=utf-8", "cache-control" -> "no-store"))
+    )
+
+  def route(method: String, path: String)(work: (String => String) => js.Dynamic => Future[ujson.Value]): Unit =
+    bb.http.route(
+      method,
+      path,
+      { (context: js.Dynamic) =>
+        val query = (name: String) => Dyn.str(context.req.query(name))
+        Future.unit.flatMap(_ => work(query)(context)).map(value => respond(200, "application/json", ujson.write(value))).recover {
+          case e @ (_: Refused | _: GitFailed) => respond(404, "application/json", ujson.write(ujson.Obj("error" -> e.getMessage)))
+          case e =>
+            bb.log.error(s"$path: ${e.getMessage}\n${e.getStackTrace.take(12).mkString("\n")}")
+            respond(500, "application/json", ujson.write(ujson.Obj("error" -> e.toString)))
+        }.toJSPromise
+      }
+    )
+
+  def repo(id: String) = store.repo(id).getOrElse(throw Refused(s"there is no repository $id"))
+  def sha(text: String) = if text.matches("[0-9a-f]{40,64}") then text else throw Refused(s"\"$text\" isn't a commit")
+
+  bb.http.route("GET", "/page", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/index.html", "utf8")))
+  route("GET", "/threads")(_ => _ => commits.threadsJson())
+  route("GET", "/thread")(query => _ => commits.threadJson(query("thread")))
+  route("GET", "/commit")(query => _ => commits.commitJson(repo(query("repo")), sha(query("commit"))))
+  route("GET", "/file")(query => _ => commits.fileJson(repo(query("repo")), sha(query("commit")), query("path")))
+  route("GET", "/symbol")(query => _ => commits.symbolJson(repo(query("repo")), sha(query("commit")), query("symbol")))
+  route("POST", "/tick")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.map { body =>
+      val input = json(body)
+      val keys  = input("keys").arr.map(_.str).toVector
+      store.tick(repo(input("repo").str), keys, input("on").bool)
+      tell(ujson.Obj("repo" -> input("repo"), "ticks" -> keys, "on" -> input("on")))
+      ujson.Obj()
+    }
+  )
+  bb.http.experimental_websocket(
+    "/events",
+    _ =>
+      js.Dynamic.literal(
+        "onOpen"  -> js.Any.fromFunction1((socket: js.Dynamic) => { val _ = sockets.add(socket) }),
+        "onClose" -> js.Any.fromFunction1((socket: js.Dynamic) => { val _ = sockets.remove(socket) })
+      )
+  )
+
+  // The end of a turn
+
+  bb.events.on(
+    "thread.idle",
+    { payload =>
+      val thread  = Dyn.str(payload.thread.id)
+      val project = Dyn.str(payload.thread.projectId)
+      val work = for
+        projects <- bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture
+        name = projects.find(p => Dyn.str(p.id) == project).fold("")(p => Dyn.str(p.name))
+        _ <- if !isOn(thread, name) then Future.unit else
+          // Commits from before the tools were on there owe no explanation.
+          val key = s"since:$project"
+          bb.storage.kv.get(key).toFuture.flatMap { stored =>
+            if Dyn.isDefined(stored) then commits.turnEnded(thread, stored.asInstanceOf[Double])
+            else bb.storage.kv.set(key, js.Date.now()).toFuture
+          }
+      yield ()
+      work.failed.foreach(e => bb.log.warn(s"could not go over thread $thread's commits: ${e.getMessage}"))
+    }
+  )

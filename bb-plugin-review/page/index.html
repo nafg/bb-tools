@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7f9, #1b1d21); --card: light-dark(#fff, #23262b); --ink: light-dark(#1f2328, #d7dae0); --dim: light-dark(#667080, #8d95a3);
+  --line: light-dark(#dfe3e8, #353a42); --accent: light-dark(#2f6fde, #6fa3ff); --add: light-dark(#e4f6e8, #21372a); --add2: light-dark(#aee5ba, #2f6440);
+  --del: light-dark(#fdebea, #3f2829); --del2: light-dark(#f8bfbb, #7a3c3d); --look: light-dark(#b45f00, #f0ac55); --lookbg: light-dark(#fff5e6, #382d1e);
+  --type: light-dark(#0b6e79, #5fd0da); --call: light-dark(#8a4b00, #ffc66d); --value: light-dark(#5b3fa8, #c3a6ff); --param: light-dark(#44662a, #b9d99a);
+  --kw: light-dark(#a3246b, #ff8a65); --str: light-dark(#1b7f3b, #8ccf8f); --num: light-dark(#0b62a8, #7fbdf5); --com: light-dark(#7b8491, #7f8896); --bar: 0px;
+  --mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 system-ui, sans-serif }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+code { font-family: var(--mono); font-size: .88em }
+.layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); max-width: 1880px; margin: auto }
+nav { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 32px 12px 40px 24px }
+nav h2 { font-size: 12px; font-weight: 600; color: var(--dim); margin: 0 0 8px } nav h2:not(:first-child) { margin-top: 28px }
+nav ol { list-style: none; margin: 0; padding: 0 }
+nav li button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
+nav li button:hover { background: var(--card) } nav li.here button { background: var(--card); box-shadow: 0 0 0 1px var(--line) }
+nav li .mark { color: var(--accent) } nav li.done .name, nav li.landed .name { color: var(--dim) } nav li small { color: var(--dim); font-size: 12px; white-space: nowrap }
+nav li .name { overflow-wrap: anywhere }
+input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none }
+main { padding: 32px 40px 60vh 36px; min-width: 0 }
+h1 { font-size: 28px; line-height: 1.25; margin: 0 0 8px; text-wrap: balance }
+.meta { color: var(--dim); font-size: 13px }
+.head { display: flex; gap: 24px; align-items: flex-start } .head > div { max-width: 76ch; flex: 1 }
+.message { max-width: 76ch; margin: 24px 0 0; overflow-wrap: anywhere } .message p { margin: 0 0 16px } .message pre { font: inherit; white-space: pre-wrap; margin: 0 }
+.message ul { margin: 0 0 16px; padding-left: 22px } .message li { margin: 0 0 8px } .message li button:hover { color: var(--accent) }
+.also { font-weight: 600 }
+.build { margin: 20px 0 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 14px; max-width: 76ch }
+.build.failed { border-color: var(--look) } .build progress { width: 160px; height: 8px; accent-color: var(--accent); margin: 0 10px; vertical-align: middle }
+.build details { margin-top: 6px } .build summary { cursor: pointer } .problem { margin: 10px 0 0 } .problem button { color: var(--accent); font: 13px var(--mono); overflow-wrap: anywhere } .problem pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono) } .problem.error pre { color: var(--look) }
+.map { display: flex; align-items: stretch; margin: 28px 0 0 }
+.group { display: flex; flex-direction: column; justify-content: center; gap: 8px }
+.box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; max-width: 260px; font-size: 14px; font-weight: 600 }
+.box:hover { border-color: var(--accent) } .box.main { border: 2px solid var(--accent) } .box.here { background: light-dark(#e3edff, #253350); border-color: var(--accent) } .box.done::after { content: " ✓"; color: var(--accent) }
+.arrow { align-self: center; min-width: 64px; padding: 0 8px; text-align: center; font-size: 11px; color: var(--dim) }
+.arrow i { display: block; height: 0; border-top: 2px solid var(--dim); position: relative; margin-top: 4px }
+.arrow i::after { content: ""; position: absolute; right: -1px; top: -6px; border: 5px solid transparent; border-left-color: var(--dim); border-right: 0 }
+section { margin-top: 64px }
+section > header { display: flex; align-items: center; gap: 12px; position: sticky; top: var(--bar); z-index: 2; background: var(--bg); padding: 10px 0; border-bottom: 1px solid var(--line) }
+section h2 { font-size: 21px; line-height: 1.3; margin: 0; overflow-wrap: anywhere } .short { max-width: 76ch; margin: 14px 0 0 }
+.tick { margin-left: auto; display: flex; gap: 8px; align-items: center; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); cursor: pointer; font-size: 14px; white-space: nowrap }
+.tick:has(:checked) { border-color: var(--accent); color: var(--accent) }
+.hunk { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 0 36px; margin-top: 24px; position: relative }
+.hunk .code { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; align-self: start }
+.fname { display: flex; gap: 14px; align-items: center; padding: 8px 10px 8px 18px; font-size: 13.5px }
+.fname .path { font-family: var(--mono); overflow-wrap: anywhere } .path em { font-style: normal; color: var(--dim) }
+.fname .whole { color: var(--accent); white-space: nowrap } .fname .tick { padding: 3px 10px }
+.rows { overflow-x: auto; padding: 12px 0; font: 13.5px/1.75 var(--mono); border-top: 1px solid var(--line) } .hunk.done .rows { display: none } .hunk.done .fname { opacity: .7 }
+.rows > div { width: max-content; min-width: 100% }
+.r { display: flex; white-space: pre; min-height: 1.75em; padding-right: 18px }
+.r .n { width: 58px; flex: none; text-align: right; padding-right: 12px; color: var(--dim); opacity: .75; user-select: none }
+.r .m { width: 16px; flex: none; color: var(--dim); user-select: none }
+.r.add { background: var(--add) } .r.del { background: var(--del) } .r.add mark { background: var(--add2) } .r.del mark { background: var(--del2) }
+.r.other { opacity: .55 } .r.other.add, .r.other.del { background: none }
+.r.hit { background: light-dark(#fff3c4, #4a4220) }
+.wrap .r { white-space: pre-wrap; overflow-wrap: anywhere } .wrap > div { width: auto }
+mark { color: inherit; border-radius: 2px; background: none }
+.y-t, .y-o, .y-p { color: var(--type) } .y-p { font-style: italic } .y-m { color: var(--call) } .y-v { color: var(--value) } .y-w { color: light-dark(#b3261e, #ff7b72) } .y-a { color: var(--param) } .y-k { color: var(--dim) }
+.k { color: var(--kw); font-weight: 600 } .s { color: var(--str) } .d { color: var(--num) } .c { color: var(--com); font-style: italic }
+a.y { cursor: pointer; text-decoration: underline 1px light-dark(#c3cad4, #59616e); text-underline-offset: 4px }
+a.y:hover { color: var(--accent); text-decoration-color: var(--accent) }
+.notes { position: relative }
+.note { position: absolute; left: 0; right: 0; font-size: 15px; line-height: 1.55; padding: 0 0 0 18px; border-left: 2px solid var(--accent) }
+.note.look { border-color: var(--look); background: var(--lookbg); padding: 12px 16px 12px 18px; border-radius: 0 8px 8px 0 }
+.r.noted .n { color: var(--accent); opacity: 1; font-weight: 700 } .hunk.done .note { display: none }
+.next { display: flex; gap: 16px; margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line) } .next button { padding: 10px 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--card) } .next button:hover { border-color: var(--accent) } .next .on { margin-left: auto } .next small { display: block; color: var(--dim) }
+#peek { position: fixed; inset: 0 0 0 auto; width: min(54vw, 980px); background: var(--bg); border-left: 1px solid var(--line); box-shadow: -8px 0 30px #0003; display: none; flex-direction: column; z-index: 5 }
+#peek.open { display: flex }
+#peek .bar { display: flex; gap: 14px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line) } #peek .bar button { color: var(--accent) } #peek .bar .x { margin-left: auto }
+#peek .body { overflow: auto; padding: 14px 16px 40px; flex: 1 } #peek h3 { font-size: 17px; margin: 0; overflow-wrap: anywhere }
+#peek .code { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin: 8px 0 18px } #peek .rows { border: 0 }
+.more { color: var(--accent); font-size: 13px; padding: 3px 12px; width: 100% }
+.use { display: flex; width: 100%; gap: 10px; font: 13px/1.6 var(--mono); padding: 2px 6px; border-radius: 4px; white-space: pre; overflow: hidden }
+.use:hover { background: var(--card) } .use > .n { color: var(--dim); min-width: 40px; text-align: right }
+.ufile { font-size: 13px; margin: 12px 0 2px; overflow-wrap: anywhere } .ufile em { font-style: normal; color: var(--dim) }
+.chip { font: 600 11px system-ui; color: var(--accent); border: 1px solid; border-radius: 9px; padding: 0 7px; margin-left: 8px }
+@media (max-width: 1050px) {
+  .layout { display: block } nav { position: static; height: auto; padding: 16px 16px 0 } main { padding: 20px 18px 50vh }
+  .hunk { display: block } .notes { display: none } #peek { width: 100% }
+  .map { flex-direction: column; align-items: flex-start } .arrow { align-self: flex-start; text-align: left } .arrow i { display: none } .arrow::before { content: "↓ " }
+  .inline { position: static; white-space: normal; font-family: system-ui, sans-serif; margin: 12px 16px 16px; max-width: calc(100vw - 92px) }
+}
+@media (min-width: 1051px) { .inline { display: none } .map { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 10px 0 } }
+</style>
+<div class="layout"><nav></nav><main></main></div>
+<aside id="peek" aria-label="Code"><div class="bar"><button id="back">Back</button><button id="fwd">Forward</button><button class="x" id="close">Close (Esc)</button></div><div class="body"></div></aside>
+<script>
+const $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [...e.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const prose = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const paragraphs = s => s.split(/\n\s*\n/).filter(p => p.trim()).map(p => `<p>${prose(p)}</p>`).join('');
+const pathHtml = p => { const i = p.lastIndexOf('/') + 1; return `<em>${esc(p.slice(0, i))}</em>${esc(p.slice(i))}` };
+const KW = /("""[\s\S]*?"""|"(?:\\.|[^"\\])*")|(\/\/.*|\/\*.*)|\b(abstract|case|catch|class|def|derives|do|else|enum|export|extends|extension|false|final|finally|for|forSome|given|if|implicit|import|inline|lazy|match|new|null|object|override|package|private|protected|return|sealed|super|then|this|throw|trait|true|try|type|using|val|var|while|with|yield)\b|\b(\d+[\dLfd.]*)\b/g;
+
+const query = new URLSearchParams(location.search);
+let T = null;                 // the thread and its commits
+let at = null;                // the entry of T.commits on the page
+let C = null;                 // that commit's page
+let ticked = new Set();       // keys, in the repository of `at`
+const answers = new Map();
+async function get(route, params) {
+  const r = await fetch(route + '?' + new URLSearchParams(params)), body = await r.json();
+  if (!r.ok) throw Error(body.error);
+  return body;
+}
+const once = (route, params) => { const k = route + JSON.stringify(params); if (!answers.has(k)) answers.set(k, get(route, params).catch(e => { answers.delete(k); throw e })); return answers.get(k) };
+const here = () => ({repo: at.repo, commit: at.sha});
+
+// One line of code: colors, then links, then the marks on changed words, all by character position
+function line(text, names = [], mark = null, scala = true) {
+  const n = text.length, cls = Array(n).fill(''), link = Array(n).fill(''), kind = Array(n).fill(''), mk = Array(n).fill(false);
+  if (scala) {
+    if (/^\s*(\/\*\*|\*)/.test(text)) cls.fill('c');
+    else for (const m of text.matchAll(KW)) cls.fill(m[1] ? 's' : m[2] ? 'c' : m[3] ? 'k' : 'd', m.index, m.index + m[0].length);
+  }
+  for (const [a, b, symbol, k] of names) { link.fill(symbol, a, b); kind.fill(k, a, b) }
+  if (mark) mk.fill(true, mark[0], mark[1]);
+  let out = '';
+  for (let i = 0; i < n;) {
+    let j = i; while (j < n && link[j] === link[i] && kind[j] === kind[i]) j++;
+    let inner = '';
+    for (let a = i; a < j;) { let b = a; while (b < j && cls[b] === cls[a] && mk[b] === mk[a]) b++;
+      let t = esc(text.slice(a, b)); if (cls[a]) t = `<span class="${cls[a]}">${t}</span>`; if (mk[a]) t = `<mark>${t}</mark>`; inner += t; a = b }
+    const y = kind[i] && 'y-' + kind[i];
+    out += link[i] ? `<a class="y ${y}" tabindex="0" data-symbol="${esc(link[i])}">${inner}</a>` : y ? `<span class="${y}">${inner}</span>` : inner; i = j;
+  }
+  return out;
+}
+
+// What differs between a removed line and the added line that takes its place, as [from, until] in each; whole words only
+function wordMarks(rows) {
+  const marks = new Map();
+  for (let i = 0; i < rows.length;) {
+    if (rows[i].row.kind !== 'Removed') { i++; continue }
+    let j = i; while (rows[j]?.row.kind === 'Removed') j++;
+    let k = j; while (rows[k]?.row.kind === 'Added') k++;
+    if (j - i === k - j) for (let x = 0; x < j - i; x++) {
+      const a = rows[i + x].row.text, b = rows[j + x].row.text, least = Math.min(a.length, b.length);
+      let p = 0; while (p < least && a[p] === b[p]) p++;
+      let s = 0; while (s < least - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+      while (p > 0 && /\w/.test(a[p - 1]) && (/\w/.test(a[p] ?? '') || /\w/.test(b[p] ?? ''))) p--;
+      while (s > 0 && /\w/.test(a[a.length - s]) && (/\w/.test(a[a.length - s - 1] ?? '') || /\w/.test(b[b.length - s - 1] ?? ''))) s--;
+      if (p + s > a.trim().length * .3) { marks.set(i + x, [p, a.length - s]); marks.set(j + x, [p, b.length - s]) }
+    }
+    i = k;
+  }
+  return marks;
+}
+
+const tickBox = (keys, label) => `<label class="tick"><input type="checkbox" data-keys="${keys.join(' ')}"><span>${label}</span></label>`;
+
+function blockHtml(b, notes, index) {
+  const scala = /\.(scala|sc|mill|sbt|java)$/.test(b.path), marks = wordMarks(b.rows), left = new Set(notes.filter(n => b.pieces.includes(n.change)));
+  const placed = [], gone = b.facts.includes('deleted');
+  const rows = b.rows.map(({row, mine}, i) => {
+    // A note's line may be a removed one, but an added one with the same text comes first.
+    const on = !mine || row.kind === 'Same' ? [] : [...left].filter(n => row.text.includes(n.line) && (row.kind === 'Added' || !b.rows.some(o => o.row.kind === 'Added' && o.row.text.includes(n.line))));
+    on.forEach(n => { left.delete(n); placed.push(n) });
+    const kind = {Added: 'add', Removed: 'del', Same: ''}[row.kind], names = row.now ? C.names[b.path]?.[row.now] : [];
+    return `<div class="r ${kind} ${mine ? '' : 'other'} ${on.length ? 'noted' : ''}" ${on.length ? `data-note="${on.map(n => placed.indexOf(n))}"` : ''} ${mine ? '' : 'title="Belongs to another idea"'}><span class="n">${row.now ?? row.old}</span><span class="m">${{Added: '+', Removed: '-', Same: ' '}[row.kind]}</span><span>${line(row.text, names, marks.get(i), scala)}</span></div>`
+      + on.map(n => `<div class="note inline ${n.look ? 'look' : ''}">${prose(n.text)}</div>`).join('');
+  }).join('');
+  const first = b.rows.find(r => r.mine && r.row.kind === 'Added')?.row.now ?? b.rows.find(r => r.row.now)?.row.now;
+  return `<div class="hunk" data-key="${b.key}"><div class="code"><div class="fname"><span class="path">${pathHtml(b.path)}</span>${b.facts.length ? `<span class="meta">${esc(b.facts.join(', '))}</span>` : ''}${first && !gone ? `<button class="whole" data-path="${esc(b.path)}" data-line="${first - 1}">Whole file</button>` : ''}${tickBox([b.key], 'Viewed')}</div>${b.rows.length ? `<div class="rows ${scala ? '' : 'wrap'}"><div>${rows}</div></div>` : ''}</div>
+    <div class="notes">${placed.map((n, i) => `<div class="note ${n.look ? 'look' : ''}" data-i="${i}">${prose(n.text)}</div>`).join('')}</div></div>`;
+}
+
+const RELATIONS = ['Needed first', 'The main change', 'Follows from it'];
+function mapHtml(ideas) {
+  const groups = RELATIONS.map(r => ideas.map((x, i) => [x, i]).filter(([x]) => x.relation === r)).filter(g => g.length);
+  if (ideas.length < 2 || !groups.length) return '';
+  return `<div class="map">${groups.map((g, n) => (n ? `<div class="arrow">${g[0][0].main ? 'needed for' : 'leads to'}<i></i></div>` : '') + `<div class="group">${g.map(([x, i]) => `<button class="box ${x.main ? 'main' : ''}" data-go="${i}">${esc(x.title)}</button>`).join('')}</div>`).join('')}</div>`;
+}
+
+function messageHtml() {
+  if (!C.page.explained) return `<pre>${esc(C.message.split('\n').slice(1).join('\n').trim())}</pre>`;
+  return paragraphs(C.problem) + paragraphs(C.solution) + `<ul>${C.page.ideas.flatMap((x, i) => x.short ? [`<li><button data-go="${i}">${prose(x.short)}</button></li>`] : []).join('')}</ul>`
+    + (C.beforeLanding ? `<p><span class="also">Before this lands:</span> ${prose(C.beforeLanding)}</p>` : '') + (C.releaseNotes ? `<p><span class="also">Release notes:</span> ${prose(C.releaseNotes)}</p>` : '');
+}
+
+function buildHtml(b) {
+  if (!b) return '';
+  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`, inCommit = new Set(C.page.ideas.flatMap(i => i.blocks.map(x => x.path)));
+  const problem = d => `<div class="problem ${esc(d.severity)}"><button data-path="${esc(d.path)}" data-line="${d.line - 1}">${esc(d.path)}:${d.line}</button><pre>${esc(d.message)}</pre></div>`;
+  const mine = b.diagnostics.filter(d => inCommit.has(d.path)), others = b.diagnostics.filter(d => !inCommit.has(d.path));
+  if (b.state === 'running') {
+    const now = b.progress?.modules.filter(m => m[1] !== 100) ?? [], last = now.at(-1);
+    return `<div class="build">Compiling${last ? ` ${esc(last[0])}<progress max="100" ${last[1] == null ? '' : `value="${last[1]}"`}></progress>` : '…'}${b.progress?.modules.length ? `<span class="meta">${count(b.progress.modules.length - now.length, 'module')} done${b.progress.problems ? `, ${count(b.progress.problems, 'warning or error')} so far` : ''}</span>` : ''}</div>`;
+  }
+  const errors = b.diagnostics.filter(d => d.severity === 'error').length, warnings = b.diagnostics.length - errors;
+  const text = {queued: 'Waiting to be compiled', passed: 'Compiles', failed: 'Does not compile', unknown: `Not compiled: ${esc(b.why)}`}[b.state];
+  return `<div class="build ${b.state}">${text}${b.state === 'passed' && !warnings ? ', without warnings' : ''}${errors ? `, ${count(errors, 'error')}` : ''}${warnings ? `, ${count(warnings, 'warning')}` : ''}
+    ${mine.length ? `<details open><summary>In files of this commit: ${mine.length}</summary>${mine.map(problem).join('')}</details>` : ''}${others.length ? `<details><summary>In other files: ${others.length}</summary>${others.map(problem).join('')}</details>` : ''}</div>`;
+}
+
+const stepped = n => { const i = T.commits.indexOf(at); return i < 0 ? null : T.commits[i + n] };
+function drawCommit() {
+  const [subject] = C.message.split('\n'), before = stepped(-1), after = stepped(1);
+  document.title = subject;
+  $('main').innerHTML = `<div class="head"><div><h1>${esc(subject)}</h1><div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div></div>${tickBox([C.messageKey], 'Message viewed')}</div>
+    <div class="message">${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div>${mapHtml(C.page.ideas)}`
+    + C.page.ideas.map((x, i) => `<section id="s${i}"><header><h2>${C.page.explained ? `${i + 1}. ${esc(x.title)}` : pathHtml(x.title)}</h2>${tickBox(x.blocks.map(b => b.key), '')}</header>${x.short ? `<p class="short">${prose(x.short)}</p>` : ''}${x.blocks.map(b => blockHtml(b, x.notes)).join('')}</section>`).join('')
+    + `<div class="next">${before ? `<button data-commit="${before.sha}"><small>Previous commit</small>${esc(before.subject)}</button>` : ''}${after ? `<button class="on" data-commit="${after.sha}"><small>Next commit</small>${esc(after.subject)}</button>` : ''}</div>`;
+  $$('main details').forEach(d => d.addEventListener('toggle', place));
+  drawTicks(); place(); spy();
+}
+
+function drawNav() {
+  const commits = T.commits.map(c => { const left = c.keys.filter(k => !c.ticked.includes(k)).length, done = !left;
+    const state = {running: 'compiling', queued: 'waiting', failed: 'does not compile'}[c.build];
+    return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="mark">${done ? '✓' : ''}</span><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : done ? '' : `${left} left`}</small></button></li>` }).join('');
+  const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length;
+    return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
+  const top = $('nav').scrollTop;
+  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2><ol>${commits || '<li class="meta">None yet</li>'}</ol><h2><button data-threads>Other threads</button></h2>`;
+  $('nav').scrollTop = top;
+}
+
+function drawTicks() {
+  $$('main .tick input').forEach(t => { const keys = t.dataset.keys.split(' ').filter(Boolean), on = keys.filter(k => ticked.has(k)).length, whole = t.closest('header');
+    t.checked = on === keys.length; t.indeterminate = on > 0 && on < keys.length;
+    if (whole) $('span', t.parentNode).textContent = on && on < keys.length ? `${keys.length - on} of ${keys.length} left` : 'Viewed' });
+  $$('.hunk').forEach(h => h.classList.toggle('done', ticked.has(h.dataset.key)));
+  $$('.box').forEach(b => b.classList.toggle('done', C.page.ideas[b.dataset.go].blocks.every(x => ticked.has(x.key))));
+  drawNav(); spy();
+}
+function setTicks(repo, keys, on) {
+  for (const c of T.commits) if (c.repo === repo) { const mine = c.keys.filter(k => keys.includes(k)); c.ticked = c.ticked.filter(k => !mine.includes(k)).concat(on ? mine : []) }
+  if (at?.repo === repo) keys.forEach(k => on ? ticked.add(k) : ticked.delete(k));
+  if (C) { drawTicks(); place() } else drawNav();
+}
+$('main').addEventListener('change', async e => { const t = e.target.closest('.tick input'); if (!t) return;
+  const keys = t.dataset.keys.split(' ').filter(Boolean), on = t.checked, repo = at.repo, section = t.closest('section'), top = t.getBoundingClientRect().top;
+  setTicks(repo, keys, on);
+  // Folding what was ticked mustn't move the page under the pointer.
+  scrollBy(0, t.getBoundingClientRect().top - top);
+  const r = await fetch('tick', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({repo, keys, on})}).catch(() => null);
+  if (!r?.ok) { setTicks(repo, keys, !on); alert('The tick could not be saved.') } });
+
+const spy = () => { if (!C) return; let now = 0; C.page.ideas.forEach((_, i) => { if ($('#s' + i)?.getBoundingClientRect().top < innerHeight * .4) now = i });
+  $$('nav .ideas li').forEach((l, i) => l.classList.toggle('here', scrollY > 200 && i === now)); $$('.box').forEach(b => b.classList.toggle('here', scrollY > 200 && +b.dataset.go === now)) };
+addEventListener('scroll', spy, {passive: true});
+
+function place() {
+  const map = $('.map'); document.documentElement.style.setProperty('--bar', map && matchMedia('(min-width: 1051px)').matches ? map.offsetHeight + 'px' : '0px');
+  $$('.hunk').forEach(h => { const box = $('.notes', h); h.style.minHeight = ''; if (!box.offsetParent || h.classList.contains('done')) return; let y = 0;
+    $$('.r[data-note]', h).forEach(r => r.dataset.note.split(',').forEach(i => { const n = $(`.note[data-i="${i}"]`, box); y = Math.max(y, r.getBoundingClientRect().top - h.getBoundingClientRect().top); n.style.top = y + 'px'; y += n.offsetHeight + 24 }));
+    h.style.minHeight = y + 'px' }) }
+addEventListener('resize', place); document.fonts?.ready.then(place);
+
+// The panel with code from the rest of the project
+const addedLines = path => new Set(C.page.ideas.flatMap(i => i.blocks).filter(b => b.path === path).flatMap(b => b.rows).filter(r => r.row.kind === 'Added').map(r => r.row.now - 1));
+function excerpt(f, a, b, hit) {
+  a = Math.max(0, a); b = Math.min(f.lines.length, b); const box = document.createElement('div'), added = addedLines(f.path), scala = /\.(scala|sc|mill|sbt|java)$/.test(f.path); box.className = 'code';
+  const row = i => `<div class="r ${i === hit ? 'hit' : added.has(i) ? 'add' : ''}"><span class="n">${i + 1}</span><span class="m"></span><span>${line(f.lines[i], f.names[i], null, scala)}</span></div>`;
+  const draw = () => { box.innerHTML = `${a > 0 ? `<button class="more" data-more="up">Show more above (${a} lines hidden)</button>` : ''}<div class="rows"><div>${Array.from({length: b - a}, (_, i) => row(a + i)).join('')}</div></div>${b < f.lines.length ? `<button class="more" data-more="down">Show more below (${f.lines.length - b} lines hidden)</button>` : ''}` };
+  box.addEventListener('click', e => { const m = e.target.closest('[data-more]'); if (!m) return; if (m.dataset.more === 'up') a = Math.max(0, a - 25); else b = Math.min(f.lines.length, b + 25); draw() });
+  draw(); return box;
+}
+const KIND = {t: 'Class or trait', p: 'Type', o: 'Object', m: 'Method', v: 'Value', w: 'Variable', a: 'Parameter', l: 'Local', k: 'Package'};
+function usesHtml(s) {
+  const files = Map.groupBy(s.uses, u => u[0]), short = esc(s.name.split('.').pop());
+  return `<h3 style="margin-top:22px">${s.uses.length ? `Uses of <code>${short}</code>: ${s.uses.length}` : `<code>${short}</code> isn't used anywhere in the project`}</h3>`
+    + [...files].map(([path, uses]) => { const added = addedLines(path); return `<div class="ufile">${pathHtml(path)}</div>` + uses.map(([, l, text]) => `<button class="use" data-path="${esc(path)}" data-line="${l}"><span class="n">${l + 1}</span><span>${line(text)}</span>${added.has(l) ? '<b class="chip">this commit</b>' : ''}</button>`).join('') }).join('');
+}
+let drawn = 0;
+async function show(v) {
+  const turn = ++drawn, body = $('#peek .body'), parts = document.createElement('div'), add = h => parts.insertAdjacentHTML('beforeend', h);
+  try {
+    if (v.symbol) {
+      const s = await once('symbol', {...here(), symbol: v.symbol});
+      add(`<h3><code>${esc(s.name)}</code></h3><div class="meta">${KIND[s.kind] ?? ''}</div>`);
+      if (s.files.length) add(`<h3 style="margin-top:22px">Files in this package: ${s.files.length}</h3>` + s.files.map(p => `<button class="use" data-path="${esc(p)}" data-line="0"><span class="path">${pathHtml(p)}</span></button>`).join(''));
+      if (s.definition) { add(`<div class="ufile">Defined in ${pathHtml(s.definition.file.path)}</div>`); parts.append(excerpt(s.definition.file, s.definition.line - 4, s.definition.line + 14, s.definition.line)) }
+      else if (!s.files.length) add('<div class="ufile">Its definition isn\'t in the commit: it comes from a library or from generated code.</div>');
+      add(usesHtml(s));
+    } else { const f = await once('file', {...here(), path: v.path}); add(`<div class="ufile">${pathHtml(f.path)}, whole file</div>`); parts.append(excerpt(f, 0, f.lines.length, v.line)) }
+  } catch (e) { add(`<p>${esc(e.message)}</p>`) }
+  if (turn !== drawn) return;
+  body.replaceChildren(parts); body.scrollTop = 0; $('#peek').classList.add('open');
+  if (v.path) $('.hit', body)?.scrollIntoView({block: 'center'});
+}
+
+// Commits and panels are steps in the browser's own history, so its Back and Forward work too
+async function openCommit(sha) {
+  const entry = T.commits.find(c => c.sha === sha) ?? {repo: query.get('repo'), sha};
+  if (at?.sha === sha && C) return;
+  at = entry; C = null; drawNav();
+  $('main').innerHTML = '<p class="meta">Loading…</p>';
+  try { const c = await get('commit', here()); if (at !== entry) return; C = c; ticked = new Set(T.commits.filter(x => x.repo === at.repo).flatMap(x => x.ticked).concat(c.ticked)); drawCommit() }
+  catch (e) { if (at === entry) $('main').innerHTML = `<p>${esc(e.message)}</p>` }
+}
+const address = c => '?' + new URLSearchParams({thread: T.thread, repo: c.repo, commit: c.sha});
+const goCommit = sha => { const c = T.commits.find(x => x.sha === sha); if (c && c !== at) { history.pushState({sha}, '', address(c)); render(); scrollTo(0, 0) } };
+const goPanel = v => { history.pushState({sha: at.sha, panel: v, depth: (history.state?.depth || 0) + 1}, ''); render() };
+const closePanel = () => { const d = history.state?.depth; if (d) history.go(-d) };
+async function render() { const s = history.state; if (s?.sha) await openCommit(s.sha); if (s?.panel) show(s.panel); else { drawn++; $('#peek').classList.remove('open') } }
+addEventListener('popstate', render);
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-threads]'); if (!t) return;
+  if (t.dataset.go != null) scrollTo({top: $('#s' + t.dataset.go).getBoundingClientRect().top + scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar')), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+  else if (t.dataset.commit) goCommit(t.dataset.commit);
+  else if (t.dataset.threads != null) location.search = '';
+  else goPanel(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line});
+});
+$('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.forward(); $('#close').onclick = closePanel;
+addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); if (e.key === 'Enter' && e.target.matches('a.y')) e.target.click() });
+
+// What happens while the page is open
+async function reload() {
+  T = await get('thread', {thread: query.get('thread')});
+  if (at) at = T.commits.find(c => c.sha === at.sha) ?? at;
+  C ? drawTicks() : drawNav();
+}
+function listen(again) {
+  const socket = new WebSocket(new URL('events', location.href).href.replace(/^http/, 'ws'));
+  // What happened while there was no connection was missed.
+  socket.onopen = () => { if (again) reload().catch(() => {}) };
+  socket.onmessage = ({data}) => { const m = JSON.parse(data);
+    if (m.ticks) setTicks(m.repo, m.ticks, m.on);
+    else if (m.commit) reload().catch(() => {});
+    else if (m.build) { const c = T.commits.find(x => x.repo === m.repo && x.sha === m.sha), was = c?.build; if (c) c.build = m.build.state;
+      if (C && at.repo === m.repo && at.sha === m.sha) { C.build = m.build; $('#build').innerHTML = buildHtml(m.build);
+        // Its links are there now.
+        if (m.build.state === 'passed') get('commit', here()).then(x => { if (x.sha !== at.sha) return; const y = scrollY; C = x; answers.clear(); drawCommit(); scrollTo(0, y) }) }
+      if (was !== m.build.state) drawNav() } };
+  socket.onclose = () => setTimeout(() => listen(true), 2000);
+}
+
+async function start() {
+  if (!query.get('thread')) {
+    const threads = await get('threads', {}); document.title = 'Review'; $('.layout').style.display = 'block';
+    $('main').innerHTML = `<h1>Threads with commits to review</h1><ul>${threads.map(t => `<li><a style="color:inherit" href="?thread=${esc(t.thread)}">${esc(t.title)}</a> <span class="meta">${esc(t.folder)}</span></li>`).join('')}</ul>`;
+    return;
+  }
+  T = await get('thread', {thread: query.get('thread')});
+  const wanted = query.get('commit'), first = T.commits.find(c => c.sha === wanted) ?? (wanted ? {repo: query.get('repo'), sha: wanted} : T.commits.find(c => c.keys.some(k => !c.ticked.includes(k))) ?? T.commits.at(-1));
+  listen(false);
+  if (!first) { drawNav(); $('main').innerHTML = `<h1>${esc(T.title)}</h1><p>This thread has no commits yet. They show up here as it makes them.</p>`; return }
+  if (!history.state?.sha) history.replaceState({sha: first.sha}, '', address(first));
+  render();
+}
+start().catch(e => { $('main').innerHTML = `<p>${esc(e.message)}</p>` });
+</script>
+</html>
