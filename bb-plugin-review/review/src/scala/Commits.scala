@@ -644,9 +644,9 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
     */
   def threadsJson(): Future[ujson.Value] =
     for
-      threads      <- allPages(bb.sdk.threads.list(_), "archived" -> false)
-      environments <- allPages(bb.sdk.environments.list(_))
-      projects     <- bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture
+      threads      <- Commits.allPages(bb.sdk.threads.list(_), "archived" -> false)
+      environments <- Commits.allPages(bb.sdk.environments.list(_))
+      projects     <- Commits.projectNames(bb)
       hosts        <- bb.sdk.hosts.list(js.Dynamic.literal()).toFuture.map(_.asInstanceOf[js.Array[js.Dynamic]].toVector)
       byId  = threads.map(t => Dyn.str(t.id) -> t).toMap
       users = threads.groupBy(t => Dyn.str(t.environmentId))
@@ -674,7 +674,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
           ujson.Obj(
             "thread"  -> thread,
             "title"   -> Dyn.str(byId(thread).title),
-            "project" -> projects.find(_.id == byId(thread).projectId).fold("")(p => Dyn.str(p.name)),
+            "project" -> projects.getOrElse(Dyn.str(byId(thread).projectId), ""),
             "above"   -> listedAbove(thread).fold(ujson.Null)(ujson.Str(_)),
             "commits" -> checkouts.map(_.commits).sum,
             "last"    -> checkouts.flatMap(_.lastAt).map(js.Date.parse(_)).max
@@ -682,7 +682,9 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         })
       )
 
-  private def allPages(list: js.Any => js.Promise[js.Array[js.Dynamic]], filter: (String, js.Any)*): Future[Vector[js.Dynamic]] =
+object Commits:
+  /** Everything that one of bb's lists has, which gives at most 200 at a time. */
+  def allPages(list: js.Any => js.Promise[js.Array[js.Dynamic]], filter: (String, js.Any)*)(using ExecutionContext): Future[Vector[js.Dynamic]] =
     val size = 200
     def from(offset: Int): Future[Vector[js.Dynamic]] =
       list(js.Dictionary(filter ++ Seq("limit" -> size, "offset" -> offset)*)).toFuture.flatMap { page =>
@@ -690,7 +692,10 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       }
     from(0)
 
-object Commits:
+  /** The names of bb's projects by id, with that of the personal one. */
+  def projectNames(bb: BbApi)(using ExecutionContext): Future[Map[String, String]] =
+    bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture.map(_.map(p => Dyn.str(p.id) -> Dyn.str(p.name)).toMap)
+
   private def aboutBranch(place: Place, problems: Vector[Problem]) =
     s"""The checks found this about how the commits in ${place.folder} go together:
        |

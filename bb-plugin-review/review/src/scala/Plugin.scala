@@ -381,8 +381,8 @@ def plugin(bb: BbApi): Unit =
       val thread  = Dyn.str(payload.thread.id)
       val project = Dyn.str(payload.thread.projectId)
       val work = for
-        projects <- bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture
-        name = projects.find(p => Dyn.str(p.id) == project).fold("")(p => Dyn.str(p.name))
+        projects <- Commits.projectNames(bb)
+        name = projects.getOrElse(project, "")
         _ <- if !isOn(thread, name) then Future.unit else
           // Commits from before the tools were on there owe no explanation.
           val key = s"since:$project"
