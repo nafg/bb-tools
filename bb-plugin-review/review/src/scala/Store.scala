@@ -35,7 +35,25 @@ final case class Build(state: BuildState, why: String, diagnostics: Vector[Diagn
   *
   * @param key the block it is about, or the commit's message, as ticks name them
   */
-final case class Concern(key: String, text: String, at: Double, fromAgent: Boolean = false) derives ReadWriter
+final case class Concern(key: String, text: String, at: Double, fromAgent: Boolean = false, bug: Option[Concern.Bug] = None, decision: Option[Concern.Decision] = None) derives ReadWriter
+
+object Concern:
+  /** @param steps    exactly what to do to see it
+    * @param happens  what is seen after the last step
+    * @param expected what should be seen instead
+    * @param tried    whether the agent did the steps and saw it, rather than only reading the code
+    */
+  final case class Bug(steps: Vector[String], happens: String, expected: String, tried: Boolean) derives ReadWriter
+
+  /** What the agent wants the user to choose.
+    *
+    * @param pick the number of the choice that the agent would make, from 1
+    */
+  final case class Decision(choices: Vector[Choice], pick: Int, why: String) derives ReadWriter
+
+  /** @param noticed what would be different for someone if it is this one, whether good or bad */
+  final case class Choice(title: String, noticed: Vector[Noticed] = Vector.empty) derives ReadWriter
+  final case class Noticed(who: String, what: String) derives ReadWriter
 
 /** A place in the code where a symbol is written; `line` counts from 0. */
 final case class Mention(path: String, occurrence: Occurrence)

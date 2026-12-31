@@ -30,14 +30,15 @@ final class Concerns(bb: BbApi, store: Store, machines: Machines, commits: Commi
            |
            |If this asks for a change, change that commit itself, as the review-page skill says. If it is a question, answer it, and also put the answer on the page as a note, where the user is reading.""".stripMargin
       _ <- bb.sdk.threads.send(js.Dynamic.literal("threadId" -> thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> message)))).toFuture
-    yield save(repo, sha, key, text, fromAgent = false)
+    yield save(repo, sha, Concern(key, text, js.Date.now()))
 
   /** Keeps what the user told the thread, or what the thread itself has a doubt about, and says what it was put beside.
     *
     * @param path the file it is about; the commit as a whole otherwise
     * @param line a line of that file, as the commit leaves it, to tell its blocks apart
+    * @param concern makes the concern, given the key of what it is about
     */
-  def record(place: Place, revision: String, path: Option[String], line: Option[Int], text: String, fromAgent: Boolean): Future[String] =
+  def record(place: Place, revision: String, path: Option[String], line: Option[Int], concern: String => Concern): Future[String] =
     for
       sha  <- machines.git(place).resolve(revision).map(_.getOrElse(throw Refused(s"there is no commit $revision")))
       info <- machines.git(place).info(sha)
@@ -53,12 +54,12 @@ final class Concerns(bb: BbApi, store: Store, machines: Machines, commits: Commi
                 case Vector(only) => only
                 case _            => throw Refused(s"which part of it? Give a line in one of these: ${blocks.map(named).mkString("; ")}")
               (block.key, named(block))
-      save(place.repo, sha, key, text, fromAgent)
+      save(place.repo, sha, concern(key))
       s"The page shows it beside $about."
 
-  private def save(repo: Repo, sha: String, key: String, text: String, fromAgent: Boolean): Unit =
-    store.save(repo, Concern(key, text, js.Date.now(), fromAgent))
-    saved(repo, sha, key)
+  private def save(repo: Repo, sha: String, concern: Concern): Unit =
+    store.save(repo, concern)
+    saved(repo, sha, concern.key)
 
   private def named(block: Block) = block.path + lineRange(block).fold("")((from, to) => s", lines $from to $to")
 

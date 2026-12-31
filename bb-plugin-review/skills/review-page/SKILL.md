@@ -54,12 +54,21 @@ When an answer you give the user would help anyone who reviews the commit, put i
 Each block, and the message, is approved, or the user has a concern with it, or it hasn't been reviewed. The user can write a concern on the
 page, which sends it to you. Or they tell you while they read, mostly by voice. Then the first thing to do is to call `review_concern` with the
 commit, the file, a line of the part they mean, and what they said, so that they see it appear where it belongs. If you can't tell which part
-they mean, ask. Then act on it: change the commit, or answer. `bb review concern` does the same.
+they mean, ask. Then act on it: change the commit, or answer. `bb review concern` does the same, and takes a file for one of your own.
 
-Put your own concerns there too, with `own`: a decision in the code that you aren't sure of, or a problem you see and can't settle yourself.
-Say what the user has to decide, what speaks for each way, and what you would do, so that they can answer without the chat. Each goes beside
-the code it is about, right after you commit. What the user only has to know is a note, not a concern. When you hand over the page, say how
-many concerns of yours are waiting there.
+Put your own concerns there too, with `own`, right after you commit, each beside the code it is about, so that the user can answer without the
+chat. In `text`, say how it is now and what is wrong with that or has to be decided. Then give one of these, or both:
+
+- **`bug`, for something that goes wrong:** the exact steps that show it, what happens then, and what should happen. Try the steps if you can,
+  and say whether you did. The steps let the user judge whether anyone would ever do that. "This could fail if two requests overlap" isn't
+  enough: find out how to make it happen. If you can't, or only something absurd would, don't raise it. A bug that this commit makes and that
+  you can fix, you just fix.
+- **`decision`, when the user has to choose:** the choices, and for each who would notice what if it is that one. Name real people, such as a
+  role among those who use the software, and what is different for them. "A clerk can't see what another clerk sent" is something to decide on;
+  "one more query" is not, until you can say who waits, and how long. If nobody would notice, decide it yourself. Say which one you would take
+  and why. The user may answer with only a number.
+
+What the user only has to know is a note, not a concern. When you hand over the page, say how many concerns of yours are waiting there.
 
 A concern is settled when the user approves the part as it is, or when the part changes. A part that changed is without its concerns, and the
 user reviews it anew.

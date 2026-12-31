@@ -141,8 +141,7 @@ def plugin(bb: BbApi): Unit =
         text("commit").getOrElse(throw Refused("which commit is it about?")),
         text("path"),
         input.obj.get("line").flatMap(l => l.numOpt.map(_.toInt).orElse(l.strOpt.flatMap(_.toIntOption))),
-        text("text").getOrElse(throw Refused("what is the concern?")),
-        fromAgent = input.obj.get("own").flatMap(_.boolOpt).getOrElse(false)
+        Tools.concern(input, js.Date.now())
       )
     )
   }
@@ -179,9 +178,10 @@ def plugin(bb: BbApi): Unit =
     """bb review list [--amend COMMIT | --commit COMMIT] [--folder PATH]
       |bb review commit FILE   (the input of review_commit, as JSON)
       |bb review amend FILE    (the input of review_amend, as JSON)
-      |bb review concern COMMIT TEXT [--path FILE] [--line NUMBER] [--own] [--folder PATH]  (puts on the page what the user said, or with --own what you have a doubt about)
+      |bb review concern COMMIT TEXT [--path FILE] [--line NUMBER] [--folder PATH]  (puts on the page what the user said)
+      |bb review concern FILE.json    (the same as the tool review_concern, for a concern of your own)
       |bb review land [--check] [--prepared] [--folder PATH]
-      |bb review schema        (what the JSON of commit and amend has to be)
+      |bb review schema        (what the JSON of commit, amend and concern has to be)
       |bb review build COMMIT [--folder PATH]  (compiles it again)
       |bb review check COMMIT [--folder PATH]  (asks the checks' questions about it that have no answer yet)
       |bb review page          (the address of this thread's page)""".stripMargin
@@ -205,10 +205,13 @@ def plugin(bb: BbApi): Unit =
             option("--commit", rest).foreach(input("commit") = _)
             option("--folder", rest).foreach(input("folder") = _)
             listChanges(thread, input)
-          case (command @ ("commit" | "amend")) :: file :: Nil =>
+          case (command @ ("commit" | "amend" | "concern")) :: file :: Nil =>
             val path = if file.startsWith("/") then file else s"${Dyn.str(context.cwd)}/$file"
             commits.machineOf(thread).flatMap(machines.textOf(_, path)).map(ujson.read(_)).transformWith {
-              case Success(input) => if command == "amend" then amend(input) else commit(input)
+              case Success(input) => command match
+                case "commit" => commit(input)
+                case "amend"  => amend(input)
+                case _        => recordConcern(thread, input)
               case Failure(e)     => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}"))
             }
           case "concern" :: commit :: text :: rest =>
@@ -219,7 +222,7 @@ def plugin(bb: BbApi): Unit =
             val input = ujson.Obj("check" -> rest.contains("--check"), "prepared" -> rest.contains("--prepared"))
             option("--folder", rest).foreach(input("folder") = _)
             land(thread, input)
-          case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema), indent = 2)))
+          case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema, "concern" -> Tools.ConcernSchema), indent = 2)))
           case "build" :: revision :: rest =>
             answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
               machines.git(place).resolve(revision).flatMap {

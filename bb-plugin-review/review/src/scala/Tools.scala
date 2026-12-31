@@ -28,8 +28,8 @@ object Tools:
 
   val ConcernDescription =
     "Writes a concern with a commit on the review page, beside the code it is about, where the user sees it appear. When the user tells you " +
-      "one, call this as soon as they have said it, before you act on it, in their words without the filler. With own, it is a concern of yours: a doubt or " +
-      "a decision in the code that you need the user's answer to."
+      "one, call this as soon as they have said it, before you act on it, in their words without the filler. With own, it is a concern of yours, which " +
+      "needs a bug, a decision, or both. If you can't give the steps that show a bug, or nobody would notice which choice it is, there is nothing to ask."
 
   val LandDescription =
     "Moves the branch that this one goes to, such as master, forward over this branch's commits, from the first one on, as far as the user has " +
@@ -53,12 +53,39 @@ object Tools:
     "commit" -> typed("string", "Show this existing commit as it is, whatever is staged. Only to explain one that has no explanation.")
   )
 
+  private val bugSchema = obj("steps", "happens", "expected", "tried")(
+    "steps"    -> listOf(ujson.Obj("type" -> "string"), "Exactly what to do to see it, one action each, from a state that anyone can get to: which page, which button, what to type, or which call with which values."),
+    "happens"  -> typed("string", "What is seen after the last step."),
+    "expected" -> typed("string", "What should be seen instead."),
+    "tried"    -> typed("boolean", "True only if you did these steps and saw it happen. False if you know it from reading the code.")
+  )
+
+  private val decisionSchema = obj("choices", "pick", "why")(
+    "choices" -> listOf(
+      obj("title", "noticed")(
+        "title" -> typed("string", "What would be done, in a few words."),
+        "noticed" -> listOf(
+          obj("who", "what")(
+            "who"  -> typed("string", "Who would notice: people who use the software, by their role; the user; or whoever works on this code next."),
+            "what" -> typed("string", "What is different for them, in their own terms: what they see, can or can't do, have to do, wait for or pay.")
+          ),
+          "What would be different for someone if it is this one, whether good or bad. Say each difference once, with the choice that makes it. May be empty."
+        )
+      ),
+      "The ways to settle it, two or more."
+    ),
+    "pick" -> typed("integer", "The number of the choice that you would make. The first is 1."),
+    "why"  -> typed("string", "Why you would make it, in a sentence.")
+  )
+
   val ConcernSchema: ujson.Value = obj("commit", "text")(
     "commit" -> typed("string", "The commit it is about."),
     "path"   -> typed("string", "The file it is about, from the repository's top folder. Leave it out if it is about the commit as a whole."),
     "line"   -> typed("integer", "A line of that file it is about, counted in the file as the commit leaves it. Needed when the commit changes the file in several places."),
-    "text"   -> typed("string", "The concern. For one of your own: what the user has to decide, what speaks for each way, and what you would do."),
+    "text"   -> typed("string", "The concern. For one of your own: how it is now, and what is wrong with that or has to be decided. Steps go in bug, choices in decision."),
     "own"    -> typed("boolean", "True when it is your concern, not the user's."),
+    "bug"      -> bugSchema,
+    "decision" -> decisionSchema,
     "folder" -> typed("string", "The worktree of the commit, as an absolute path. Only needed when it isn't the thread's own.")
   )
 
@@ -150,11 +177,33 @@ object Tools:
   def commitRequest(input: ujson.Value): Request[ExplanationInput]  = read(input)
   def amendRequest(input: ujson.Value): Request[ExplanationUpdate] = read(input)
 
+  /** Some models send a nested structure as a string of JSON. */
+  private def parsedIfText(json: ujson.Value): ujson.Value = json.strOpt.fold(json)(ujson.read(_))
+
+  /** Makes the concern that the input describes, given the key of what it is about. */
+  def concern(input: ujson.Value, at: Double): String => Concern =
+    def field[A: upickle.default.Reader](name: String): Option[A] = input.obj.get(name).filterNot(_.isNull).map { json =>
+      Try(upickle.default.read[A](parsedIfText(json))).getOrElse(throw Refused(s"$name doesn't have the fields that the schema gives it"))
+    }
+    val text     = input.obj.get("text").flatMap(_.strOpt).filterNot(_.isBlank).getOrElse(throw Refused("what is the concern?"))
+    val own      = input.obj.get("own").flatMap(_.boolOpt).getOrElse(false)
+    val bug      = field[Concern.Bug]("bug")
+    val decision = field[Concern.Decision]("decision")
+    if own && bug.isEmpty && decision.isEmpty then
+      throw Refused("a concern of your own needs a bug, with the steps that show it, or a decision, with who would notice what. On the command line it takes a file, see bb review schema. If you have neither, it is nothing to ask the user")
+    if !own && (bug.nonEmpty || decision.nonEmpty) then throw Refused("only a concern of your own has a bug or a decision: set own, or give only the user's words")
+    if bug.exists(b => b.steps.isEmpty || b.happens.isBlank || b.expected.isBlank) then throw Refused("a bug needs the exact steps that show it, what happens then, and what should happen")
+    decision.foreach { d =>
+      if d.choices.length < 2 then throw Refused("a decision needs at least two choices")
+      if !d.choices.indices.contains(d.pick - 1) then throw Refused(s"pick has to be the number of a choice, from 1 to ${d.choices.length}")
+      if d.choices.forall(_.noticed.isEmpty) then throw Refused("nobody would notice which choice it is, so there is nothing to ask the user: decide it yourself, or say who would notice what")
+    }
+    Concern(_, text, at, own, bug, decision)
+
   private def read[A: upickle.default.Reader](input: ujson.Value): Request[A] =
     Try {
       val fields = input.obj
-      // Some models send a nested structure as a string of JSON.
-      List("ideas", "disagree").foreach(name => fields.get(name).flatMap(_.strOpt).foreach(text => fields.put(name, ujson.read(text))))
+      List("ideas", "disagree").foreach(name => fields.get(name).foreach(json => fields.put(name, parsedIfText(json))))
       val id = fields.remove("id").map(_.str).getOrElse(throw Refused(s"id is missing: $ListName gives it"))
       val trailers = fields.remove("trailers").map(_.arr.map(_.str).toVector)
       val disagree = fields.remove("disagree").fold(Vector.empty)(upickle.default.read[Vector[Disagreement]](_))

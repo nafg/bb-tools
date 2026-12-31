@@ -80,7 +80,7 @@ a.y:hover { color: var(--accent); text-decoration-color: var(--accent) }
 .say { padding: 3px 10px; border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; font-size: 14px } .say:hover { border-color: var(--look) } .message .say { padding: 5px 12px }
 nav .open { color: var(--look) }
 .concern .say { border-color: var(--look); color: var(--look) }
-.said, .writing { max-width: 76ch; padding: 10px 16px; border-left: 2px solid var(--look); font: 15px/1.55 system-ui, sans-serif; white-space: normal } .said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.said, .writing { max-width: 76ch; padding: 10px 16px; border-left: 2px solid var(--look); font: 15px/1.55 system-ui, sans-serif; white-space: normal } .said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere } .said ol { margin: 10px 0 0; padding-left: 22px } .said ol > li { margin: 6px 0 } .said ul { margin: 2px 0; padding-left: 18px } .said .then { margin-top: 8px } .said .pick { margin-top: 4px; color: var(--accent) }
 .code > .said, .code > .writing { margin: 0 16px 12px } .message > .said, .message > .writing { margin: 0 0 14px }
 .writing textarea { display: block; width: 100%; min-height: 5.5em; padding: 8px 10px; font: 16px/1.5 system-ui, sans-serif; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; resize: vertical }
 .writing div { display: flex; gap: 12px; align-items: center; margin-top: 8px } .writing button { padding: 8px 16px; border: 1px solid var(--line); border-radius: 8px } .writing .send { border-color: var(--look); color: var(--look) } .writing :disabled { opacity: .5; cursor: default }
@@ -264,11 +264,13 @@ function spotFor({key}) {
   const hunk = $(`.hunk[data-key="${key}"]`);
   return hunk && {parent: $('.code', hunk), before: $('.rows', hunk)};
 }
+const bugHtml = b => `<ol>${b.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol><p class="then"><b>Then:</b> ${esc(b.happens)}</p><p><b>It should be:</b> ${esc(b.expected)}</p><p class="meta">${b.tried ? 'The agent tried this and saw it happen.' : 'The agent has not tried this. It is from reading the code.'}</p>`;
+const decisionHtml = d => `<ol>${d.choices.map((x, i) => `<li><b>${esc(x.title)}</b>${x.noticed.length ? `<ul>${x.noticed.map(n => `<li><span class="meta">${esc(n.who)}:</span> ${esc(n.what)}</li>`).join('')}</ul>` : ''}${i + 1 === d.pick ? `<p class="pick"><b>The agent would do this.</b> ${esc(d.why)}</p>` : ''}</li>`).join('')}</ol>`;
 function drawConcerns() {
   const typing = document.activeElement?.closest?.('.writing'), i = typing && writings.findIndex(w => w.element === typing), selection = typing && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   $$('.said, .writing').forEach(e => e.remove());
   const add = (what, name, html) => { const spot = spotFor(what); if (!spot) return null; const e = document.createElement('div'); e.className = name; e.innerHTML = html; spot.parent.insertBefore(e, spot.before); return e };
-  for (const c of C.concerns) add(c, 'said', `<div class="meta">${c.fromAgent ? 'The agent asks' : 'You said'}, ${new Date(c.at).toLocaleString()}</div><p>${esc(c.text)}</p>`);
+  for (const c of C.concerns) add(c, 'said', `<div class="meta">${c.fromAgent ? 'The agent asks' : 'You said'}, ${new Date(c.at).toLocaleString()}</div><p>${esc(c.text)}</p>${c.bug ? bugHtml(c.bug) : ''}${c.decision ? decisionHtml(c.decision) : ''}`);
   for (const w of writings) if (w.repo === at.repo) {
     w.element = add(w, 'writing', `<textarea aria-label="Concern" placeholder="What is your concern with ${w.key === C.messageKey ? 'this commit' : 'this'}?"></textarea><div><button class="send">Send</button><button class="cancel">Cancel</button><span class="meta">${esc(w.problem ?? '')}</span></div>`);
     if (!w.element) continue;
