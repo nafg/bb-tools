@@ -8,9 +8,9 @@ import scala.meta.internal.semanticdb.{SymbolInformation, SymbolOccurrence, Text
 import scala.meta.internal.semanticdb.SymbolInformation.{Kind, Property}
 
 object SemanticDb:
-  /** What the compiler wrote under the class folders about sources that are in `root` and still as it read them. */
-  def read(root: Path, classFolders: List[Path]): Vector[IndexedFile] =
-    val documents = classFolders.distinct.map(_.resolve("META-INF/semanticdb")).filter(Files.isDirectory(_)).flatMap { folder =>
+  /** What the compiler wrote under the folders about sources that are in `root` and still as it read them. */
+  def read(root: Path, folders: List[Path]): Vector[IndexedFile] =
+    val documents = folders.distinct.map(_.resolve("META-INF/semanticdb")).filter(Files.isDirectory(_)).flatMap { folder =>
       val walk = Files.walk(folder)
       try walk.iterator.asScala.filter(_.toString.endsWith(".semanticdb")).toList.flatMap(f => TextDocuments.parseFrom(Files.readAllBytes(f)).documents)
       finally walk.close()

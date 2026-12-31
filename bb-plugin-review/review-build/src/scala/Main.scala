@@ -21,7 +21,7 @@ import java.nio.file.{Files, Path}
   val exit =
     try
       val outcome = BuildServer.compile(root, if command.isEmpty then BuildServer.find(root) else command.toList, emit)
-      val files   = SemanticDb.read(root, outcome.classFolders)
+      val files   = SemanticDb.read(root, outcome.semanticDbFolders)
       val out     = Files.newBufferedWriter(Path.of(index))
       try files.foreach { f => out.write(upickle.default.write(f)); out.newLine() }
       finally out.close()

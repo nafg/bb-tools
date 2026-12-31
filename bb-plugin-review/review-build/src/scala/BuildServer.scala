@@ -13,8 +13,8 @@ import scala.jdk.CollectionConverters.*
 
 private trait Server extends bsp4j.BuildServer, ScalaBuildServer
 
-/** @param classFolders where each module's compiled classes went */
-final case class Compiled(ok: Boolean, classFolders: List[Path])
+/** @param semanticDbFolders where the compiler may have put each module's SemanticDB */
+final case class Compiled(ok: Boolean, semanticDbFolders: List[Path])
 
 object BuildServer:
   /** What turns SemanticDB on in the build servers that support being asked. */
@@ -23,6 +23,8 @@ object BuildServer:
   /** The versions Bloop may use the SemanticDB compiler plugin with: it wants to be told, and leaves the others without SemanticDB. */
   private val ScalaVersions =
     (0 to 30).toList.flatMap(n => List(s"2.12.$n", s"2.13.$n")) ++ (0 to 9).flatMap(minor => (0 to 9).map(patch => s"3.$minor.$patch"))
+
+  private val ScalaTwoTarget = "-P:semanticdb:targetroot:"
 
   /** The command that starts the build server of the project in `root`. */
   def find(root: Path): List[String] =
@@ -64,8 +66,8 @@ object BuildServer:
       catch case e: java.util.concurrent.ExecutionException => throw RuntimeException(e.getCause.getMessage, e.getCause)
 
     try
-      // Bloop turns SemanticDB on only for a client with "Metals" in its name.
-      val hello = InitializeBuildParams("bb-plugin-review, asking as Metals does", "0.1.0", "2.1.1", root.toUri.toString, BuildClientCapabilities(List("scala", "java").asJava))
+      // Bloop, and Bleep's own compile server, turn SemanticDB on only for clients they know by name.
+      val hello = InitializeBuildParams("Metals", "0.1.0", "2.1.1", root.toUri.toString, BuildClientCapabilities(List("scala", "java").asJava))
       hello.setData(java.util.Map.of("semanticdbVersion", SemanticDbVersion, "supportedScalaVersions", ScalaVersions.asJava))
       val _ = await(server.buildInitialize(hello))
       server.onBuildInitialized()
@@ -75,7 +77,12 @@ object BuildServer:
       client.names = targets.map(t => t.getId -> Option(t.getDisplayName).getOrElse(t.getId.getUri)).toMap
       val ids     = targets.map(_.getId).asJava
       val result  = await(server.buildTargetCompile(CompileParams(ids)))
-      val folders = await(server.buildTargetScalacOptions(ScalacOptionsParams(ids))).getItems.asScala.toList.map(i => Path.of(URI(i.getClassDirectory)))
+      val folders = await(server.buildTargetScalacOptions(ScalacOptionsParams(ids))).getItems.asScala.toList.flatMap { item =>
+        val options = item.getOptions.asScala.toList
+        Path.of(URI(item.getClassDirectory)) ::
+          options.zip(options.drop(1)).collect { case ("-semanticdb-target", folder) => Path.of(folder) } :::
+          options.filter(_.startsWith(ScalaTwoTarget)).map(o => Path.of(o.stripPrefix(ScalaTwoTarget)))
+      }
       if !stopsSharedServer then
         // Some servers end without answering this.
         val _ = server.buildShutdown().handle((_, _) => server.onBuildExit())
