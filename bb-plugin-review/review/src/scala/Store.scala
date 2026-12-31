@@ -2,7 +2,7 @@ package review
 
 import bbplugin.{BbApi, SqliteDb}
 import reviewcore.*
-import upickle.default.{read, write}
+import upickle.default.{ReadWriter, read, write}
 
 import scala.scalajs.js
 
@@ -30,6 +30,12 @@ enum BuildState(val name: String):
 
 /** @param why what went wrong when there is no result */
 final case class Build(state: BuildState, why: String, diagnostics: Vector[Diagnostic])
+
+/** Something the user isn't happy with.
+  *
+  * @param key the block it is about, or the commit's message, as ticks name them
+  */
+final case class Concern(key: String, text: String, at: Double) derives ReadWriter
 
 /** A place in the code where a symbol is written; `line` counts from 0. */
 final case class Mention(path: String, occurrence: Occurrence)
@@ -66,7 +72,9 @@ final class Store(bb: BbApi):
       """ALTER TABLE checkout RENAME TO checkout_by_folder""",
       """CREATE TABLE checkout (folder TEXT NOT NULL, repo TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (repo, folder))""",
       """INSERT INTO checkout SELECT folder, repo, used FROM checkout_by_folder""",
-      """DROP TABLE checkout_by_folder"""
+      """DROP TABLE checkout_by_folder""",
+      """CREATE TABLE concern (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL)""",
+      """CREATE INDEX concern_key ON concern (repo, key)"""
     )
   )
 
@@ -151,6 +159,16 @@ final class Store(bb: BbApi):
   def tick(repo: Repo, keys: Iterable[String], on: Boolean): Unit = together {
     keys.foreach(k => if on then run("INSERT OR IGNORE INTO tick VALUES (?, ?, ?)", repo.id, k, now) else run("DELETE FROM tick WHERE repo = ? AND key = ?", repo.id, k))
   }
+
+  // Concerns
+
+  def concerns(repo: Repo, keys: Iterable[String]): Vector[Concern] =
+    keys.toVector.distinct.flatMap(k => all("SELECT json FROM concern WHERE repo = ? AND key = ? ORDER BY id", repo.id, k)).map(r => read[Concern](text(r.json)))
+
+  /** What there is a concern with isn't ticked any more. */
+  def save(repo: Repo, concern: Concern): Unit =
+    run("INSERT INTO concern (repo, key, json) VALUES (?, ?, ?)", repo.id, concern.key, write(concern))
+    tick(repo, List(concern.key), on = false)
 
   // Checks
 

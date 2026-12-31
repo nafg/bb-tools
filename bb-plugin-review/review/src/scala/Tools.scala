@@ -10,6 +10,7 @@ object Tools:
   val CommitName = "review_commit"
   val AmendName  = "review_amend"
   val LandName   = "review_land"
+  val ConcernName = "review_concern"
 
   val ListDescription =
     "Shows the changes staged in git as a numbered list, with the id review_commit needs. Stage the changes of exactly one commit first " +
@@ -25,9 +26,14 @@ object Tools:
       "changes only those parts of its explanation that you give. Ideas and notes that still apply stay. The commit message follows the " +
       "explanation. The files in the worktree aren't touched. Every change has to be in an idea at the end; the list says which aren't yet."
 
+  val ConcernDescription =
+    "Writes down, on the review page, a concern that the user tells you about a commit, beside the code it is about. The user may be talking " +
+      "while reading the page, and sees it appear there. Call it as soon as the user has said it, before you act on it, in the user's words " +
+      "without the filler. Never for a concern of your own."
+
   val LandDescription =
     "Moves the branch that this one goes to, such as master, forward over this branch's commits, from the first one on, as far as the user has " +
-      "ticked all of each on the review page. Only when the user asks to land, integrate or merge what they have reviewed. It pushes nothing, and " +
+      "approved all of each on the review page. Only when the user asks to land, integrate or merge what they have reviewed. It pushes nothing, and " +
       "refuses if the branch has to be rebased first or a commit doesn't compile."
 
   val Instructions =
@@ -45,6 +51,14 @@ object Tools:
     "folder" -> typed("string", "The worktree to look in, as an absolute path. Only needed when it isn't the thread's own."),
     "amend"  -> typed("string", "HEAD or another commit of the branch: show it with what is staged, if anything, folded in."),
     "commit" -> typed("string", "Show this existing commit as it is, whatever is staged. Only to explain one that has no explanation.")
+  )
+
+  val ConcernSchema: ujson.Value = obj("commit", "text")(
+    "commit" -> typed("string", "The commit it is about."),
+    "path"   -> typed("string", "The file it is about, from the repository's top folder. Leave it out if it is about the commit as a whole."),
+    "line"   -> typed("integer", "A line of that file it is about, counted in the file as the commit leaves it. Needed when the commit changes the file in several places."),
+    "text"   -> typed("string", "The concern."),
+    "folder" -> typed("string", "The worktree of the commit, as an absolute path. Only needed when it isn't the thread's own.")
   )
 
   val LandSchema: ujson.Value = obj()(

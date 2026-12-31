@@ -478,6 +478,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "releaseNotes"  -> explanation.flatMap(_.releaseNotes).getOrElse(""),
         "trailers"      -> trailers.filterNot(_.toLowerCase.startsWith("co-authored-by:")),
         "page"          -> writeJs(page),
+        "concerns"      -> store.concerns(repo, key +: page.tickKeys).map(writeJs(_)),
         "names"         -> namesOf(sha, _.now),
         // A removed line is code of the commit before.
         "parent"      -> info.parents.headOption.fold(ujson.Null)(ujson.Str(_)),

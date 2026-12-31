@@ -18,7 +18,7 @@ Tools around [bb](https://github.com/get-bb/bb).
 - `bb-plugin-review/` — bb plugin (written in Scala.js) that makes reviewing a
   thread's commits quick: agents commit through a tool that divides the change
   into ideas, other models check each commit before it is made, and each commit
-  gets a page with linked code, notes and ticks.
+  gets a page with linked code and notes, on which each part is approved or gets a concern.
 - `bb-plugin-subscriptions/` — bb plugin (written in Scala.js) that lets a
   thread subscribe to event types of one subject, such as CI failing on a pull
   request, optionally filtered, and get a message when they happen. It stores

@@ -36,7 +36,7 @@ last. Don't add one that fixes it.
 3. Call `review_amend` with the id and only what is different: a note, an idea's text, the reason, or a place for the new changes. If
    nothing else is different, the id is enough.
 
-It works for any commit of the branch and leaves your worktree alone. The commits after it get new ids. The user's ticks stay on everything
+It works for any commit of the branch and leaves your worktree alone. The commits after it get new ids. The user's approvals stay on everything
 that didn't change, and an open page moves on to the new commit.
 
 If the fix can't be folded in without a conflict, nothing is changed. Then use `git commit --fixup` and `git rebase --autosquash`, and list
@@ -48,6 +48,15 @@ they have to say about them. Pass it on to that thread with `bb thread tell`. If
 to `review_list_changes`.
 
 When an answer you give the user would help anyone who reviews the commit, put it on the page as a note as well.
+
+## The user's concerns
+
+Each block, and the message, is approved, or the user has a concern with it, or it hasn't been reviewed. The user can write a concern on the
+page, which sends it to you. Or they tell you while they read, mostly by voice. Then the first thing to do is to call `review_concern` with the
+commit, the file, a line of the part they mean, and what they said, so that they see it appear where it belongs. If you can't tell which part
+they mean, ask. Then act on it: change the commit, or answer. `bb review concern` does the same.
+
+Once the part has changed, its concern is gone from the page, and the user reviews it anew.
 
 ## The checks
 
@@ -67,11 +76,11 @@ user to find costs them more than it costs you. An answer is kept as long as wha
 
 ## Land what was reviewed
 
-The user ticks each block and message on the page. When they ask to land, integrate or merge what they reviewed, or a message says they
+The user approves each block and message on the page. When they ask to land, integrate or merge what they reviewed, or a message says they
 pressed Land:
 
 1. Call `review_land` with `check` (`bb review land --check`). It lists what would land, where it stops and why, and what has to happen first.
-2. If the branch it goes to has moved on, rebase onto the local branch, not `origin/…`. Ticks stay on what the rebase doesn't change; if
+2. If the branch it goes to has moved on, rebase onto the local branch, not `origin/…`. Approvals stay on what the rebase doesn't change; if
    some are lost, tell the user what there is to look at again.
 3. Make sure each of those commits passes the checks the repository requires. The plugin compiles them, but runs no tests.
 4. Call `review_land`, with `prepared` once everything that has to happen first has happened. If that is something only the user can do, ask.

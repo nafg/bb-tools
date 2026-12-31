@@ -77,6 +77,12 @@ a.y:hover { color: var(--accent); text-decoration-color: var(--accent) }
 .notes { position: relative }
 .note { position: absolute; left: 0; right: 0; font-size: 15px; line-height: 1.55; padding: 0 0 0 18px; border-left: 2px solid var(--accent) }
 .note.look { border-color: var(--look); background: var(--lookbg); padding: 12px 16px 12px 18px; border-radius: 0 8px 8px 0 }
+.say { padding: 3px 10px; border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; font-size: 14px } .say:hover { border-color: var(--look) } .message .say { padding: 5px 12px }
+.concern .say { border-color: var(--look); color: var(--look) }
+.said, .writing { max-width: 76ch; padding: 10px 16px; border-left: 2px solid var(--look); font: 15px/1.55 system-ui, sans-serif; white-space: normal } .said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.code > .said, .code > .writing { margin: 0 16px 12px } .message > .said, .message > .writing { margin: 0 0 14px }
+.writing textarea { display: block; width: 100%; min-height: 5.5em; padding: 8px 10px; font: 16px/1.5 system-ui, sans-serif; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; resize: vertical }
+.writing div { display: flex; gap: 12px; align-items: center; margin-top: 8px } .writing button { padding: 8px 16px; border: 1px solid var(--line); border-radius: 8px } .writing .send { border-color: var(--look); color: var(--look) } .writing :disabled { opacity: .5; cursor: default }
 .r.noted .n { color: var(--accent); opacity: 1; font-weight: 700 } .hunk.done .note { display: none }
 .next { display: flex; gap: 16px; margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line) } .next button { padding: 10px 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--card) } .next button:hover { border-color: var(--accent) } .next .on { margin-left: auto } .next small { display: block; color: var(--dim) }
 #peek { position: fixed; inset: 0 0 0 auto; width: min(54vw, 980px); background: var(--bg); border-left: 1px solid var(--line); box-shadow: -8px 0 30px #0003; display: none; flex-direction: column; z-index: 5 }
@@ -91,6 +97,7 @@ a.y:hover { color: var(--accent); text-decoration-color: var(--accent) }
 .chip { font: 600 11px system-ui; color: var(--accent); border: 1px solid; border-radius: 9px; padding: 0 7px; margin-left: 8px }
 @media (max-width: 1050px) {
   .layout { display: block } nav { position: static; height: auto; padding: 16px 16px 0 } main { padding: 20px 18px 50vh }
+  .fname { flex-wrap: wrap } .fname .path { flex-basis: 100% } .message header { flex-wrap: wrap; gap: 8px 20px } .message h1 { flex-basis: 100% }
   .hunk { display: block } .notes { display: none } #peek { width: 100% }
   .map { flex-direction: column; align-items: flex-start } .arrow { align-self: flex-start; text-align: left } .arrow i { display: none } .arrow::before { content: "↓ " }
   .inline { position: static; white-space: normal; font-family: system-ui, sans-serif; margin: 12px 16px 16px; max-width: calc(100vw - 92px) }
@@ -174,6 +181,8 @@ function wordMarks(rows) {
 
 const tickBox = (keys, label) => `<label class="tick"><input type="checkbox" data-keys="${keys.join(' ')}"><span>${label}</span></label>`;
 
+const sayButton = key => `<button class="say" data-say="${key}">Concern</button>`;
+
 function blockHtml(b, notes, index) {
   const lang = language(b.path), scala = lang === 'scala', marks = wordMarks(b.rows), left = new Set(notes.filter(n => b.pieces.includes(n.change)));
   const placed = [], deleted = b.facts.includes('deleted');
@@ -186,7 +195,7 @@ function blockHtml(b, notes, index) {
       + on.map(n => `<div class="note inline ${n.look ? 'look' : ''}">${prose(n.text)}</div>`).join('');
   }).join('');
   const first = b.rows.find(r => r.mine && r.row.kind === 'Added')?.row.now ?? b.rows.find(r => r.row.now)?.row.now;
-  return `<div class="hunk" data-key="${b.key}"><div class="code"><div class="fname"><span class="path">${pathHtml(b.path)}</span>${b.facts.length ? `<span class="meta">${esc(b.facts.join(', '))}</span>` : ''}${first && !deleted ? `<button class="whole" data-path="${esc(b.path)}" data-line="${first - 1}">Whole file</button>` : ''}${tickBox([b.key], 'Viewed')}</div>${b.rows.length ? `<div class="rows ${scala ? '' : 'wrap'}"><div>${rows}</div></div>` : ''}</div>
+  return `<div class="hunk" data-key="${b.key}"><div class="code"><div class="fname"><span class="path">${pathHtml(b.path)}</span>${b.facts.length ? `<span class="meta">${esc(b.facts.join(', '))}</span>` : ''}${first && !deleted ? `<button class="whole" data-path="${esc(b.path)}" data-line="${first - 1}">Whole file</button>` : ''}${sayButton(b.key)}${tickBox([b.key], '')}</div>${b.rows.length ? `<div class="rows ${scala ? '' : 'wrap'}"><div>${rows}</div></div>` : ''}</div>
     <div class="notes">${placed.map((n, i) => `<div class="note ${n.look ? 'look' : ''}" data-i="${i}">${prose(n.text)}</div>`).join('')}</div></div>`;
 }
 
@@ -239,12 +248,55 @@ function drawCommit() {
   const [subject] = C.message.split('\n'), before = stepped(-1), after = stepped(1);
   document.title = subject;
   $('main').innerHTML = `<div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div>
-    <div class="message"><header><h1>${esc(subject)}</h1>${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div>${mapHtml(C.page.ideas)}`
+    <div class="message"><header><h1>${esc(subject)}</h1>${sayButton(C.messageKey)}${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div>${mapHtml(C.page.ideas)}`
     + C.page.ideas.map((x, i) => `<section id="s${i}"><header><h2>${C.page.explained ? `${i + 1}. ${esc(x.title)}` : pathHtml(x.title)}</h2>${tickBox(x.blocks.map(b => b.key), '')}</header>${x.short ? `<p class="short">${prose(x.short)}</p>` : ''}${x.blocks.map(b => blockHtml(b, x.notes)).join('')}</section>`).join('')
     + `<div class="next">${before ? `<button data-commit="${before.sha}"><small>Previous commit</small>${esc(before.subject)}</button>` : ''}${after ? `<button class="on" data-commit="${after.sha}"><small>Next commit</small>${esc(after.subject)}</button>` : ''}</div>`;
   $$('main details').forEach(d => d.addEventListener('toggle', place));
-  drawTicks(); place(); spy();
+  drawConcerns(); drawTicks(); place(); spy();
 }
+
+// The concerns that are still being written. Like a tick, one is about the block with that key, so it outlives the commit's becoming another one.
+const writings = [];      // {repo, key, text, sending, problem}
+function spotFor({key}) {
+  if (key === C.messageKey) return {parent: $('.message'), before: null};
+  const hunk = $(`.hunk[data-key="${key}"]`);
+  return hunk && {parent: $('.code', hunk), before: $('.rows', hunk)};
+}
+function drawConcerns() {
+  const typing = document.activeElement?.closest?.('.writing'), i = typing && writings.findIndex(w => w.element === typing), selection = typing && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+  $$('.said, .writing').forEach(e => e.remove());
+  const add = (what, name, html) => { const spot = spotFor(what); if (!spot) return null; const e = document.createElement('div'); e.className = name; e.innerHTML = html; spot.parent.insertBefore(e, spot.before); return e };
+  for (const c of C.concerns) add(c, 'said', `<div class="meta">You said, ${new Date(c.at).toLocaleString()}</div><p>${esc(c.text)}</p>`);
+  for (const w of writings) if (w.repo === at.repo) {
+    w.element = add(w, 'writing', `<textarea aria-label="Concern" placeholder="What is your concern with ${w.key === C.messageKey ? 'this commit' : 'this'}?"></textarea><div><button class="send">Send</button><button class="cancel">Cancel</button><span class="meta">${esc(w.problem ?? '')}</span></div>`);
+    if (!w.element) continue;
+    const text = $('textarea', w.element), send = $('.send', w.element), draw = () => { send.disabled = w.sending || !w.text.trim(); text.disabled = !!w.sending; send.textContent = w.sending ? 'Sending…' : 'Send' };
+    text.value = w.text; draw();
+    text.oninput = () => { w.text = text.value; draw() };
+    text.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendConcern(w); e.stopPropagation() };
+    send.onclick = () => sendConcern(w);
+    $('.cancel', w.element).onclick = () => { writings.splice(writings.indexOf(w), 1); drawConcerns(); place() };
+  }
+  const again = i >= 0 && writings[i]?.element && $('textarea', writings[i].element);
+  if (again) { again.focus({preventScroll: true}); again.setSelectionRange(...selection) }
+}
+function openWriting(key) {
+  let w = writings.find(w => w.repo === at.repo && w.key === key);
+  if (!w) { w = {repo: at.repo, key, text: ''}; writings.push(w); drawConcerns(); place() }
+  $('textarea', w.element).focus();
+}
+async function sendConcern(w) {
+  if (w.sending || !w.text.trim()) return;
+  w.sending = true; w.problem = ''; drawConcerns();
+  const body = {thread: T.thread, ...here(), key: w.key, text: w.text.trim()};
+  const r = await fetch('concern', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)}).catch(() => null);
+  w.sending = false;
+  if (r?.ok) { writings.splice(writings.indexOf(w), 1); setTicks(w.repo, [w.key], false); await drawWhatChanged() } else w.problem = `Not sent: ${(await r?.json().catch(() => null))?.error ?? 'there is no connection'}`;
+  if (C) { drawConcerns(); place() }
+}
+$('main').addEventListener('click', e => {
+  const button = e.target.closest('.say'); if (button) openWriting(button.dataset.say);
+});
 
 // The same rule as in Landing.scala, which has the last word
 const askedUpTo = {};     // the last commit the thread was asked to land, by folder
@@ -270,18 +322,20 @@ function drawNav() {
   // Work can be spread over several repositories, each with commits that land by themselves.
   const folders = [...Map.groupBy(T.commits, c => c.folder)];
   const commits = folders.map(([folder, list]) => (folders.length > 1 ? `<h3>${esc(list[0].repoName)}</h3>` : '') + `<ol>${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
-  const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length;
-    return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
+  const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length, concerns = x.blocks.filter(b => hasConcern(b.key)).length;
+    return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${concerns ? `${concerns} concern${concerns === 1 ? '' : 's'}` : left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
   const top = $('nav').scrollTop;
   $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}<p class="others"><a href="?">Other threads</a></p>`;
   $('nav').scrollTop = top;
 }
 
+const hasConcern = key => !ticked.has(key) && C.concerns.some(c => c.key === key);
 function drawTicks() {
   $$('main .tick input').forEach(t => { const keys = t.dataset.keys.split(' ').filter(Boolean), on = keys.filter(k => ticked.has(k)).length, whole = t.closest('header');
     t.checked = on === keys.length; t.indeterminate = on > 0 && on < keys.length;
-    if (whole) $('span', t.parentNode).textContent = on && on < keys.length ? `${keys.length - on} of ${keys.length} left` : 'Viewed' });
-  $$('.hunk').forEach(h => h.classList.toggle('done', ticked.has(h.dataset.key)));
+    $('span', t.parentNode).textContent = whole && on && on < keys.length ? `${keys.length - on} of ${keys.length} left` : t.checked ? 'Approved' : 'Approve' });
+  $('.message').classList.toggle('concern', hasConcern(C.messageKey));
+  $$('.hunk').forEach(h => { h.classList.toggle('done', ticked.has(h.dataset.key)); h.classList.toggle('concern', hasConcern(h.dataset.key)) });
   $$('.box').forEach(b => b.classList.toggle('done', C.page.ideas[b.dataset.go].blocks.every(x => ticked.has(x.key))));
   drawNav(); spy();
 }
@@ -368,9 +422,11 @@ document.addEventListener('click', e => {
 $('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
 $('main').addEventListener('click', async e => { const b = e.target.closest('.ask'); if (!b) return;
   b.replaceWith('Asking, which takes a minute or two…');
-  await fetch('check?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); drawChecks() });
-async function drawChecks() { if (!at) return; const {repo, commit} = here(), c = await get('commit', {repo, commit}).catch(() => null);
-  if (c && C && at.sha === c.sha) { C.checks = c.checks; $('#checks').innerHTML = checksHtml(c.checks); place() } }
+  await fetch('check?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); drawWhatChanged() });
+async function drawWhatChanged() { if (!at) return; const {repo, commit} = here(), c = await get('commit', {repo, commit}).catch(() => null);
+  if (!c || !C || at.sha !== c.sha) return;
+  const content = x => JSON.stringify([x.page, x.problem, x.solution, x.beforeLanding, x.releaseNotes, x.concerns]), y = scrollY;
+  if (content(c) !== content(C)) { C = c; drawCommit(); scrollTo(0, y) } else { C.checks = c.checks; $('#checks').innerHTML = checksHtml(c.checks); place() } }
 $('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.forward(); $('#close').onclick = closePanel;
 addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); if (e.key === 'Enter' && e.target.matches('a.y')) e.target.click() });
 
@@ -391,7 +447,7 @@ function listen(again) {
     // The commit on the page has become another one: go on with that, at the same place.
     else if (m.replaced) { const next = at && at.repo === m.repo && m.replaced[at.sha];
       if (!next) reload().catch(() => {}); else reload(next).catch(() => {}) }
-    else if (m.commit) { reload().catch(() => {}); if (at?.repo === m.repo && at.sha === m.commit) drawChecks() }
+    else if (m.commit) { reload().catch(() => {}); if (at?.repo === m.repo && at.sha === m.commit) drawWhatChanged() }
     else if (m.build) { const c = T.commits.find(x => x.repo === m.repo && x.sha === m.sha), was = c?.build; if (c) c.build = m.build.state;
       if (C && at.repo === m.repo && at.sha === m.sha) { C.build = m.build; $('#build').innerHTML = buildHtml(m.build);
         // Its links are there now.

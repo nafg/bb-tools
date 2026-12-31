@@ -96,11 +96,21 @@ def plugin(bb: BbApi): Unit =
     replaced = (repo, successors) => tell(ujson.Obj("repo" -> repo.id, "replaced" -> ujson.Obj.from(successors.view.mapValues(ujson.Str(_)))))
   )
   lazy val landing = Landing(bb, store, builds, machines, commits, landed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
+  lazy val concerns = Concerns(
+    bb,
+    store,
+    machines,
+    commits,
+    saved = { (repo, sha, key) =>
+      tell(ujson.Obj("repo" -> repo.id, "ticks" -> List(key), "on" -> false))
+      tell(ujson.Obj("repo" -> repo.id, "commit" -> sha))
+    }
+  )
   store.abandonBuilds()
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
-      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.LandName), "skills" -> js.Array("review-page"), "instructions" -> Tools.Instructions)
+      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.ConcernName, Tools.LandName), "skills" -> js.Array("review-page"), "instructions" -> Tools.Instructions)
     else js.Dynamic.literal("tools" -> js.Array[String](), "skills" -> js.Array[String]())
   }
 
@@ -114,8 +124,10 @@ def plugin(bb: BbApi): Unit =
         Left(e.toString)
     }
 
+  def textIn(input: ujson.Value)(field: String) = input.obj.get(field).flatMap(_.strOpt).filter(_.nonEmpty)
+
   def listChanges(thread: String, input: ujson.Value) =
-    def text(field: String) = input.obj.get(field).flatMap(_.strOpt).filter(_.nonEmpty)
+    val text = textIn(input)
     answer(commits.list(thread, text("folder"), text("amend"), text("commit")))
 
   def commit(input: ujson.Value) = answer {
@@ -130,7 +142,20 @@ def plugin(bb: BbApi): Unit =
 
   def land(thread: String, input: ujson.Value) =
     def flag(field: String) = input.obj.get(field).flatMap(_.boolOpt).getOrElse(false)
-    answer(landing.land(thread, input.obj.get("folder").flatMap(_.strOpt).filter(_.nonEmpty), prepared = flag("prepared"), checkOnly = flag("check")))
+    answer(landing.land(thread, textIn(input)("folder"), prepared = flag("prepared"), checkOnly = flag("check")))
+
+  def recordConcern(thread: String, input: ujson.Value) = answer {
+    val text = textIn(input)
+    commits.placeOf(thread, text("folder")).flatMap(place =>
+      concerns.record(
+        place,
+        text("commit").getOrElse(throw Refused("which commit is it about?")),
+        text("path"),
+        input.obj.get("line").flatMap(l => l.numOpt.map(_.toInt).orElse(l.strOpt.flatMap(_.toIntOption))),
+        text("text").getOrElse(throw Refused("what is the concern?"))
+      )
+    )
+  }
 
   def tool(name: String, description: String, pending: String, completed: String, schema: ujson.Value)(
       run: (String, ujson.Value) => Future[Either[String, String]]
@@ -155,6 +180,7 @@ def plugin(bb: BbApi): Unit =
   tool(Tools.CommitName, Tools.CommitDescription, "Committing", "Committed", Tools.CommitSchema)((_, input) => commit(input))
 
   tool(Tools.AmendName, Tools.AmendDescription, "Amending a commit", "Amended a commit", Tools.AmendSchema)((_, input) => amend(input))
+  tool(Tools.ConcernName, Tools.ConcernDescription, "Noting a concern", "Noted a concern", Tools.ConcernSchema)(recordConcern)
   tool(Tools.LandName, Tools.LandDescription, "Landing commits", "Landed commits", Tools.LandSchema)(land)
 
   // The same from a shell, for an agent whose session began without the tools
@@ -163,6 +189,7 @@ def plugin(bb: BbApi): Unit =
     """bb review list [--amend COMMIT | --commit COMMIT] [--folder PATH]
       |bb review commit FILE   (the input of review_commit, as JSON)
       |bb review amend FILE    (the input of review_amend, as JSON)
+      |bb review concern COMMIT TEXT [--path FILE] [--line NUMBER] [--folder PATH]  (puts what the user said on the page)
       |bb review land [--check] [--prepared] [--folder PATH]
       |bb review schema        (what the JSON of commit and amend has to be)
       |bb review build COMMIT [--folder PATH]  (compiles it again)
@@ -194,6 +221,10 @@ def plugin(bb: BbApi): Unit =
               case Success(input) => if command == "amend" then amend(input) else commit(input)
               case Failure(e)     => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}"))
             }
+          case "concern" :: commit :: text :: rest =>
+            val input = ujson.Obj("commit" -> commit, "text" -> text)
+            List("path", "line", "folder").foreach(name => option(s"--$name", rest).foreach(input(name) = _))
+            recordConcern(thread, input)
           case "land" :: rest =>
             val input = ujson.Obj("check" -> rest.contains("--check"), "prepared" -> rest.contains("--prepared"))
             option("--folder", rest).foreach(input("folder") = _)
@@ -269,6 +300,12 @@ def plugin(bb: BbApi): Unit =
   )
   route("POST", "/land")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture.flatMap(body => landing.ask(Dyn.str(body.thread), Dyn.str(body.folder))).map(_ => ujson.Obj())
+  )
+  route("POST", "/concern")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap { body =>
+      val input = json(body)
+      concerns.send(input("thread").str, repo(input("repo").str), sha(input("commit").str), input("key").str, input("text").str)
+    }.map(_ => ujson.Obj())
   )
   route("POST", "/tick")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.map { body =>

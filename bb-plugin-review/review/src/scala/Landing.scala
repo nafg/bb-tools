@@ -5,12 +5,12 @@ import bbplugin.BbApi
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.scalajs.js
 
-/** Moves the branch that commits go to over those the user has ticked on the page.
+/** Moves the branch that commits go to over those the user has approved on the page.
   *
   * @param landed called with the last commit that has landed
   */
 final class Landing(bb: BbApi, store: Store, builds: Builds, machines: Machines, commits: Commits, landed: (Repo, String) => Unit)(using ExecutionContext):
-  /** Lands the branch's commits from the first one on, as far as all of each is ticked, and says how that went.
+  /** Lands the branch's commits from the first one on, as far as all of each is approved, and says how that went.
     *
     * @param prepared  whether what the commits say has to happen before they land has happened
     * @param checkOnly whether to only say what would land
@@ -26,12 +26,12 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, machines: Machines,
       (ready, rest) = left.span((_, why) => why.isEmpty)
       stop          = rest.headOption.fold("")((c, why) => s"\nIt stops at ${named(c)}: ${why.mkString}.")
       after         = rest.drop(1).collect { case (c, None) => named(c) }
-      report        = stop + (if after.isEmpty then "" else s"\nFully ticked, but after that one: ${after.mkString(", ")}.")
+      report        = stop + (if after.isEmpty then "" else s"\nFully approved, but after that one: ${after.mkString(", ")}.")
       _      <- refuseUnless(ready.nonEmpty, if open.isEmpty then s"${place.base} has all the commits already" else s"nothing can land yet.$report")
       behind <- git("rev-list", "--count", s"HEAD..${place.base}").map(_.trim)
       _ <- refuseUnless(
         behind == "0",
-        s"${place.base} has $behind commits that this branch doesn't. Rebase onto ${place.base}, then call this again. Ticks stay on everything the rebase doesn't change."
+        s"${place.base} has $behind commits that this branch doesn't. Rebase onto ${place.base}, then call this again. Approvals stay on everything the rebase doesn't change."
       )
       landing = ready.map(_._1)
       list    = landing.map(c => s"\n- ${named(c)}").mkString
@@ -52,7 +52,7 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, machines: Machines,
   /** Asks the thread to land its commits: a rebase, and the checks a project wants first, are for it to do. */
   def ask(thread: String, folder: String): Future[Unit] =
     val text =
-      s"""The user pressed Land on the review page: land the commits in $folder that are fully ticked.
+      s"""The user pressed Land on the review page: land the commits in $folder that are fully approved.
          |
          |Bring the branch up to date with the branch it goes to if that has moved on, make sure that each commit passes the checks this project
          |requires, and then call ${Tools.LandName} with that folder (or run `bb review land --folder $folder`).""".stripMargin
@@ -74,7 +74,7 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, machines: Machines,
         val files   = blocks.filterNot(b => ticked(b.key)).map(_.path).distinct
         val message = reviewcore.CommitPage.messageKey(commit.message)
         val left    = Option.when(store.ticked(repo, List(message)).isEmpty)("its message") ++ files
-        Option.when(left.nonEmpty)(s"not ticked yet: ${left.mkString(", ")}")
+        Option.when(left.nonEmpty)(s"not approved yet: ${left.mkString(", ")}")
       }
 
   /** Compiles those of the commits that haven't been, and waits for it. Refuses if one doesn't compile. Returns a remark on those for which
