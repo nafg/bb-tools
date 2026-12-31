@@ -20,8 +20,14 @@ npm run build
 bb plugin install .
 ```
 
-It needs git 2.40 or later, a JVM, and [Bleep](https://bleep.build) to build it. For the checks it uses the `claude`, `codex` and `agy`
-command line programs, whichever are there and signed in.
+It needs [Bleep](https://bleep.build) to build it, and git 2.40 or later on each machine that threads work on. For the checks it uses the
+`claude`, `codex` and `agy` command line programs, whichever are there and signed in.
+
+## Several machines
+
+Commits, checks and compiling happen on the machine that the thread works on. bb's server only keeps the results and shows the pages, so the
+page of a thread can't show its commits while that machine isn't connected. bb puts the plugin's part on each machine by itself. For
+compiling, a machine needs Java 17 or later, or [mise](https://mise.jdx.dev) to install it.
 
 ## Settings
 
@@ -58,6 +64,8 @@ themselves.
 
 - `review-core`: diffs, ideas, messages, blocks and questions, without any input or output
 - `review-build`: a JVM program that compiles over BSP and reads the SemanticDB files
-- `review`: the plugin
+- `review`: the plugin's part in bb's server
+- `review-host`: its part on each machine, which runs git, the models and `review-build` there
+- `review-machine`: what those two have in common, such as the calls from one to the other
 - `page/index.html`: the page, read from disk at each request
 - `skills/review-page`: what agents are told

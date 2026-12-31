@@ -4,7 +4,7 @@
   "type": "module",
   "engines": { "bbPluginSdk": "^0.6.0" },
   "scripts": {
-    "build": "bleep --directory .. link review && cp ../.bleep/projects/review/builds/normal/link-output/debug/js/main.js server.js && rm -rf build-program && bleep --directory .. dist review-build \"$PWD/build-program\"",
+    "build": "bleep --directory .. link review review-host && cp ../.bleep/projects/review/builds/normal/link-output/debug/js/main.js server.js && cp ../.bleep/projects/review-host/builds/normal/link-output/debug/js/main.js host-main.js && rm -rf build-program && bleep --directory .. dist review-build \"$PWD/build-program\"",
     "test": "bleep --directory .. test review-core-test",
     "reload": "npm run build && bb plugin reload review"
   },
@@ -13,6 +13,7 @@
     "description": "Makes reviewing a thread's commits quick: agents commit through a tool that takes the change apart into ideas, and each commit gets a page with linked code, side notes and a tick on every block.",
     "branding": { "icon": "GitCommit" },
     "server": "./server.js",
+    "host": "./host.js",
     "skills": ["skills"]
   }
 }

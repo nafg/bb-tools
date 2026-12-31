@@ -6,8 +6,11 @@ import upickle.default.{read, write}
 
 import scala.scalajs.js
 
-/** A repository's common git folder, named in addresses by a short id. */
-final case class Repo(id: String, folder: String):
+/** A repository's common git folder, named in addresses by a short id.
+  *
+  * @param machine where it is, as [[Machines]] names it
+  */
+final case class Repo(id: String, folder: String, machine: Option[String]):
   def name: String = folder.stripSuffix("/.git").split('/').last
 
 /** Where a thread commits.
@@ -57,7 +60,13 @@ final class Store(bb: BbApi):
       """CREATE TABLE warned (repo TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, diagnostics TEXT NOT NULL,
         |PRIMARY KEY (repo, path, content)) WITHOUT ROWID""".stripMargin,
       """CREATE TABLE answer (repo TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, key))""",
-      """CREATE TABLE problem (repo TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, id))"""
+      """CREATE TABLE problem (repo TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, id))""",
+      """ALTER TABLE repo ADD COLUMN machine TEXT""",
+      // Two machines can have checkouts in folders of the same name.
+      """ALTER TABLE checkout RENAME TO checkout_by_folder""",
+      """CREATE TABLE checkout (folder TEXT NOT NULL, repo TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (repo, folder))""",
+      """INSERT INTO checkout SELECT folder, repo, used FROM checkout_by_folder""",
+      """DROP TABLE checkout_by_folder"""
     )
   )
 
@@ -79,12 +88,13 @@ final class Store(bb: BbApi):
 
   // Repositories and places
 
-  def repoOf(folder: String): Repo =
-    val repo = Repo(Hash.of(folder).take(10), folder)
-    run("INSERT OR IGNORE INTO repo VALUES (?, ?)", repo.id, repo.folder)
+  def repoOf(folder: String, machine: Option[String]): Repo =
+    val repo = Repo(Hash.of(machine.fold("")(_ + ":") + folder).take(10), folder, machine)
+    run("INSERT OR IGNORE INTO repo VALUES (?, ?, ?)", repo.id, repo.folder, machine.orNull)
     repo
 
-  def repo(id: String): Option[Repo] = one("SELECT folder FROM repo WHERE id = ?", id).map(r => Repo(id, text(r.folder)))
+  private def repoIn(r: js.Dynamic)     = Repo(text(r.id), text(r.folder), Option(text(r.machine)))
+  def repo(id: String): Option[Repo] = one("SELECT * FROM repo WHERE id = ?", id).map(repoIn)
 
   def save(place: Place): Unit =
     run(
@@ -92,8 +102,8 @@ final class Store(bb: BbApi):
       place.thread, place.folder, place.repo.id, place.base, now
     )
 
-  private def placeOf(r: js.Dynamic) = Place(text(r.thread), Repo(text(r.repo), text(r.common)), text(r.folder), text(r.base))
-  private val Places = "SELECT place.*, repo.folder AS common FROM place JOIN repo ON repo.id = place.repo"
+  private def placeOf(r: js.Dynamic) = Place(text(r.thread), Repo(text(r.repo), text(r.common), Option(text(r.machine))), text(r.folder), text(r.base))
+  private val Places = "SELECT place.*, repo.folder AS common, repo.machine FROM place JOIN repo ON repo.id = place.repo"
 
   /** In the order in which the thread first used them. */
   def places(thread: String): Vector[Place] = all(s"$Places WHERE thread = ? ORDER BY place.rowid", thread).map(placeOf)
@@ -104,12 +114,12 @@ final class Store(bb: BbApi):
   // Side checkouts
 
   def useCheckout(folder: String, repo: Repo): Unit = run("INSERT OR REPLACE INTO checkout VALUES (?, ?, ?)", folder, repo.id, now)
-  def forgetCheckout(folder: String): Unit          = run("DELETE FROM checkout WHERE folder = ?", folder)
+  def forgetCheckout(repo: Repo, folder: String): Unit = run("DELETE FROM checkout WHERE repo = ? AND folder = ?", repo.id, folder)
 
   /** Each side checkout with its repository and when it was last used. */
   def checkouts: Vector[(String, Repo, Double)] =
-    all("SELECT checkout.folder, used, repo.id, repo.folder AS common FROM checkout JOIN repo ON repo.id = checkout.repo")
-      .map(r => (text(r.folder), Repo(text(r.id), text(r.common)), r.used.asInstanceOf[Double]))
+    all("SELECT checkout.folder, used, repo.id, repo.folder AS common, machine FROM checkout JOIN repo ON repo.id = checkout.repo")
+      .map(r => (text(r.folder), Repo(text(r.id), text(r.common), Option(text(r.machine))), r.used.asInstanceOf[Double]))
 
   // Explanations
 

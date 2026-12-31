@@ -391,14 +391,28 @@ projects:
     dependsOn: review-core
     extends: template-core-test
     folder: ./bb-plugin-review/review-core-test
-  review:
+  # What the server's part and the part on each machine have in common.
+  review-machine:
     dependsOn:
     - bb-plugin-facades
     - review-core
     extends:
     - template-common
     - template-js
+    folder: ./bb-plugin-review/review-machine
+  review:
+    dependsOn: review-machine
+    extends:
+    - template-common
+    - template-js
     folder: ./bb-plugin-review/review
+  # The part that bb runs on each machine that has threads.
+  review-host:
+    dependsOn: review-machine
+    extends:
+    - template-common
+    - template-js
+    folder: ./bb-plugin-review/review-host
   # Speaks BSP to a project's build tool and reads the SemanticDB files it writes. The plugin runs it as a program.
   review-build:
     dependsOn: review-core

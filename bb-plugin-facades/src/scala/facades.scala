@@ -21,8 +21,21 @@ trait BbApi extends js.Object:
   val rpc: BbRpcArea                = js.native
   val http: BbHttpArea              = js.native
   val sdk: BbSdk                    = js.native
+  val hosts: BbHosts                = js.native
   val server: BbServer              = js.native
   def onDispose(hook: js.Function0[js.Any]): Unit = js.native
+
+@js.native
+trait BbHosts extends js.Object:
+  /** args: { contract, experimental_signals? }; calls the plugin's `bb.host` entry. */
+  def experimental_client(args: js.Any): BbHostClient = js.native
+
+@js.native
+trait BbHostClient extends js.Object:
+  /** options: { hostId, signal?, timeoutMs? }. */
+  def call(method: String, input: js.Any, options: js.Any): js.Promise[js.Dynamic] = js.native
+  /** The handler gets { hostId, payload }. Returns the unsubscribe function. */
+  def experimental_onSignal(signal: String, handler: js.Function1[js.Dynamic, Unit]): js.Function0[Unit] = js.native
 
 @js.native
 trait BbServer extends js.Object:

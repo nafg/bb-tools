@@ -7,13 +7,18 @@ import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
-import scala.scalajs.js.annotation.JSExportTopLevel
-import scala.util.Try
+import scala.scalajs.js.annotation.{JSExportTopLevel, JSImport}
+import scala.util.{Failure, Success, Try}
 
 given ExecutionContext = ExecutionContext.parasitic
 
 private def json(value: js.Any): ujson.Value  = ujson.read(js.JSON.stringify(value))
 private def native(value: ujson.Value): js.Any = js.JSON.parse(ujson.write(value))
+
+@js.native
+@JSImport("node:url", JSImport.Namespace)
+private object Url extends js.Object:
+  def fileURLToPath(url: js.Any): String = js.native
 
 @JSExportTopLevel("default")
 def plugin(bb: BbApi): Unit =
@@ -21,7 +26,8 @@ def plugin(bb: BbApi): Unit =
   val folder  = Url.fileURLToPath(js.Dynamic.newInstance(js.Dynamic.global.URL)(".", js.`import`.meta.url))
   val store   = Store(bb)
   val sockets = mutable.Set.empty[js.Dynamic]
-  val checkouts = SideCheckouts(store)
+  val machines  = Machines(bb, s"${folder}build-program")
+  val checkouts = SideCheckouts(store, machines)
   def tell(message: ujson.Value): Unit =
     val text = ujson.write(message)
     sockets.foreach(s => Try(s.send(text)))
@@ -64,7 +70,7 @@ def plugin(bb: BbApi): Unit =
 
   val checks = Checks(
     store,
-    Models(atOnce = 8),
+    Models(machines, atOnce = 8),
     () =>
       if !checking then Vector.empty
       else
@@ -75,23 +81,22 @@ def plugin(bb: BbApi): Unit =
   )
 
   lazy val builds: Builds = Builds(
-    bb,
     store,
     checkouts,
-    s"${folder}build-program/bin/review-build",
+    machines,
     (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "sha" -> sha, "build" -> commits.buildJson(repo, sha)))
   )
   lazy val commits: Commits = Commits(
     bb,
     store,
+    machines,
     builds,
     checks,
     changed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)),
     replaced = (repo, successors) => tell(ujson.Obj("repo" -> repo.id, "replaced" -> ujson.Obj.from(successors.view.mapValues(ujson.Str(_)))))
   )
-  lazy val landing = Landing(bb, store, builds, commits, landed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
+  lazy val landing = Landing(bb, store, builds, machines, commits, landed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
   store.abandonBuilds()
-  bb.onDispose(() => builds.stop())
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
@@ -103,6 +108,7 @@ def plugin(bb: BbApi): Unit =
     Future.unit.flatMap(_ => work).map(Right(_)).recover {
       case e: Refused   => Left(e.getMessage)
       case e: GitFailed => Left(e.getMessage)
+      case e: MachineFailed => Left(e.getMessage)
       case e            =>
         bb.log.error(s"${e.getMessage}\n${e.getStackTrace.take(12).mkString("\n")}")
         Left(e.toString)
@@ -184,7 +190,10 @@ def plugin(bb: BbApi): Unit =
             listChanges(thread, input)
           case (command @ ("commit" | "amend")) :: file :: Nil =>
             val path = if file.startsWith("/") then file else s"${Dyn.str(context.cwd)}/$file"
-            Try(ujson.read(Fs.readFileSync(path, "utf8"))).fold(e => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}")), if command == "amend" then amend else commit)
+            commits.machineOf(thread).flatMap(machines.textOf(_, path)).map(ujson.read(_)).transformWith {
+              case Success(input) => if command == "amend" then amend(input) else commit(input)
+              case Failure(e)     => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}"))
+            }
           case "land" :: rest =>
             val input = ujson.Obj("check" -> rest.contains("--check"), "prepared" -> rest.contains("--prepared"))
             option("--folder", rest).foreach(input("folder") = _)
@@ -192,7 +201,7 @@ def plugin(bb: BbApi): Unit =
           case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema), indent = 2)))
           case "build" :: revision :: rest =>
             answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
-              Git(place.folder).resolve(revision).flatMap {
+              machines.git(place).resolve(revision).flatMap {
                 case Some(sha) =>
                   builds.request(place, sha)
                   commits.pageAddress(place, sha).map(page => s"Compiling ${sha.take(10)}: $page")
@@ -201,7 +210,7 @@ def plugin(bb: BbApi): Unit =
             })
           case "check" :: revision :: rest =>
             answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
-              Git(place.folder).resolve(revision).map(_.getOrElse(throw Refused(s"there is no commit $revision"))).flatMap(sha =>
+              machines.git(place).resolve(revision).map(_.getOrElse(throw Refused(s"there is no commit $revision"))).flatMap(sha =>
                 for
                   problems <- commits.check(place, sha)
                   page     <- commits.pageAddress(place, sha)
@@ -234,7 +243,7 @@ def plugin(bb: BbApi): Unit =
       { (context: js.Dynamic) =>
         val query = (name: String) => Dyn.str(context.req.query(name))
         Future.unit.flatMap(_ => work(query)(context)).map(value => respond(200, "application/json", ujson.write(value))).recover {
-          case e @ (_: Refused | _: GitFailed) => respond(404, "application/json", ujson.write(ujson.Obj("error" -> e.getMessage)))
+          case e @ (_: Refused | _: GitFailed | _: MachineFailed) => respond(404, "application/json", ujson.write(ujson.Obj("error" -> e.getMessage)))
           case e =>
             bb.log.error(s"$path: ${e.getMessage}\n${e.getStackTrace.take(12).mkString("\n")}")
             respond(500, "application/json", ujson.write(ujson.Obj("error" -> e.toString)))

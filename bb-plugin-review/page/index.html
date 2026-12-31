@@ -272,7 +272,7 @@ function drawNav() {
   const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length;
     return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
   const top = $('nav').scrollTop;
-  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || '<p class="meta">None yet</p>'}<h2><button data-threads>Other threads</button></h2>`;
+  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}<h2><button data-threads>Other threads</button></h2>`;
   $('nav').scrollTop = top;
 }
 
@@ -409,7 +409,7 @@ async function start() {
   T = await get('thread', {thread: query.get('thread')});
   const wanted = query.get('commit'), first = T.commits.find(c => c.sha === wanted) ?? (wanted ? {repo: query.get('repo'), sha: wanted} : T.commits.find(c => c.keys.some(k => !c.ticked.includes(k))) ?? T.commits.at(-1));
   listen(false);
-  if (!first) { drawNav(); $('main').innerHTML = `<h1>${esc(T.title)}</h1><p>This thread has no commits yet. They show up here as it makes them.</p>`; return }
+  if (!first) { drawNav(); $('main').innerHTML = `<h1>${esc(T.title)}</h1>${T.missing.length ? '' : '<p>This thread has no commits yet. They show up here as it makes them.</p>'}`; return }
   if (!history.state?.sha) history.replaceState({sha: first.sha}, '', address(first));
   render();
 }

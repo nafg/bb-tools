@@ -29,7 +29,7 @@ enum Listed:
   * @param changed  called with a commit that has become another on the page
   * @param replaced called with the commits that others have taken the place of, each with its successor
   */
-final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
+final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds, checks: Checks, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
   import Commits.inTurn
 
   /** The lists shown, by the id each was given. */
@@ -63,16 +63,23 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   def placeOf(thread: String, folder: Option[String]): Future[Place] =
     for
       environment <- environmentOf(thread)
+      machine     <- machineOf(environment)
       start = folder.orElse(environment.map(e => Dyn.str(e.path)).filter(_.nonEmpty)).getOrElse(throw Refused(s"thread $thread has no folder"))
-      git   = Git(start)
+      git   = machines.git(machine, start)
       top    <- git.topFolder
       common <- git.commonFolder
       named = environment.filter(e => Dyn.str(e.path) == top).map(e => Dyn.str(e.mergeBaseBranch)).filter(_.nonEmpty)
-      base <- firstBranch(Git(top), named.toList ++ List("master", "main"))
+      base <- git.first(named.toList ++ List("master", "main"))
     yield
-      val place = Place(thread, store.repoOf(common), top, base)
+      val place = Place(thread, store.repoOf(common, machine), top, base)
       store.save(place)
       place
+
+  /** The machine a thread works on. */
+  def machineOf(thread: String): Future[Option[String]] = environmentOf(thread).flatMap(machineOf)
+
+  private def machineOf(environment: Option[js.Dynamic]): Future[Option[String]] =
+    environment.fold(Future.successful(None))(e => machines.named(Dyn.str(e.hostId)))
 
   private def environmentOf(thread: String): Future[Option[js.Dynamic]] =
     bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture.flatMap { t =>
@@ -80,10 +87,6 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
         case "" => Future.successful(None)
         case id => bb.sdk.environments.get(js.Dynamic.literal("environmentId" -> id)).toFuture.map(Some(_))
     }
-
-  private def firstBranch(git: Git, names: List[String]): Future[String] = names match
-    case Nil          => Future.successful("HEAD")
-    case name :: more => git.resolve(name).flatMap(found => if found.isDefined then Future.successful(name) else firstBranch(git, more))
 
   // Committing
 
@@ -95,7 +98,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   def list(thread: String, folder: Option[String], amend: Option[String], commit: Option[String]): Future[String] =
     placeOf(thread, folder).flatMap { place =>
       amend.orElse(commit) match
-        case Some(revision) => Rewrite.plan(Git(place.folder), place.base, revision, fold = amend.isDefined).flatMap(r => showExisting(Listed.Existing(place, amend.isDefined, r)))
+        case Some(revision) => Rewrite.plan(machines.git(place), place.base, revision, fold = amend.isDefined).flatMap(r => showExisting(Listed.Existing(place, amend.isDefined, r)))
         case None =>
           staged(place).flatMap((now, files) =>
             if files.isEmpty then Future.failed(Refused("nothing is staged: stage the changes of one commit with git add, then call this again"))
@@ -108,7 +111,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
     }
 
   private def staged(place: Place): Future[(Listed.Staged, Vector[FileDiff])] =
-    val git = Git(place.folder)
+    val git = machines.git(place)
     for
       base  <- git.resolve("HEAD").map(_.getOrElse(Git.EmptyTree))
       tree  <- git.stagedTree
@@ -128,7 +131,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
 
   private def showExisting(what: Listed.Existing): Future[String] =
     for
-      files   <- Rewrite.changes(Git(what.place.folder), what.rewrite)
+      files   <- Rewrite.changes(machines.git(what.place), what.rewrite)
       carried <- carriedOver(what, files)
     yield
       val target = what.rewrite.target
@@ -166,7 +169,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       disagree: Vector[Disagreement]
   ): Future[String] =
     val Listed.Staged(place, base, tree) = shown
-    val git                              = Git(place.folder)
+    val git                              = machines.git(place)
     def stagedFiles = staged(place).map { (now, files) =>
       if now == shown then files else throw Refused(s"nothing was committed, because what is staged has changed since that list. It is now:\n\n${show(now, files)}")
     }
@@ -176,7 +179,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       draft  = Draft(explained(input(files), files), files, trailers(files))
       _      = drafts(place.folder) = (draft :: drafts.getOrElse(place.folder, Nil)).take(3)
       explanation = draft.explanation
-      problems <- checks.ask(place.repo, place.folder, draft.candidate, before, onlyChanged = false, disagree)(
+      problems <- checks.ask(place, draft.candidate, before, onlyChanged = false, disagree)(
         git.commitTree(tree, if base == Git.EmptyTree then Nil else List(base), draft.candidate.message, None)
       )
       _ = if problems.nonEmpty then throw Refused(
@@ -222,7 +225,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   private def change(shown: Listed.Existing, trailers: Option[Vector[String]], touchesMessage: Boolean, disagree: Vector[Disagreement])(next: Option[Carried] => ExplanationInput): Future[String] =
     val Listed.Existing(place, fold, rewrite) = shown
     val target                                = rewrite.target
-    val git                                   = Git(place.folder)
+    val git                                   = machines.git(place)
     def unchanged: Future[Unit] = Rewrite.plan(git, place.base, target.sha, fold).flatMap(now =>
       if now == rewrite then Future.unit
       else showExisting(Listed.Existing(place, fold, now)).map(list => throw Refused(s"nothing was changed, because the branch or what is staged has changed since that list. It is now:\n\n$list"))
@@ -243,7 +246,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       // The first time a commit is explained, what is found in it doesn't stop the author from explaining it.
       earlier = carried.map(_ => Candidate(target.message, before))
       problems <- if landed then Future.successful(Vector.empty) else
-        checks.ask(place.repo, place.folder, Candidate(message, files), earlier, onlyChanged = true, disagree)(
+        checks.ask(place, Candidate(message, files), earlier, onlyChanged = true, disagree)(
           if stays then Future.successful(target.sha) else git.commitTree(rewrite.tree, target.parents, message, None)
         )
       _ = if problems.nonEmpty && earlier.isDefined then throw Refused(
@@ -279,7 +282,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
     changes.get(sha) match
       case Some(files) => Future.successful(files)
       case None =>
-        Git(repo.folder).changes(sha).map { files =>
+        machines.git(repo).changes(sha).map { files =>
           changes(sha) = files
           if changes.size > 300 then changes -= changes.head._1
           files
@@ -287,9 +290,9 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
 
   /** The thread's commits in one place, the oldest first: those not yet on the base branch, after those it explained that already are. */
   def commitsIn(place: Place): Future[Vector[(CommitInfo, Boolean)]] =
-    val common = Git(place.repo.folder)
+    val common = machines.git(place.repo)
     for
-      head <- if Fs.existsSync(place.folder) then Git(place.folder).resolve("HEAD") else Future.successful(None)
+      head <- machines.git(place).resolve("HEAD")
       open <- head.fold(Future.successful(Vector.empty[CommitInfo]))(h => common.infos("--reverse", "--max-count=300", s"${place.base}..$h"))
       made = store.explainedBy(place.thread, place.repo).filterNot(open.map(_.sha).toSet)
       landed <- if made.isEmpty then Future.successful(Vector.empty) else
@@ -337,7 +340,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       case false => placeOf(thread, None).map(Vector(_)).recover { case _: GitFailed | _: Refused => Vector.empty }
     }
     ownPlace.flatMap { own =>
-      val others = store.places(thread).filter(p => !own.exists(_.folder == p.folder) && Fs.existsSync(p.folder))
+      val others = store.places(thread).filter(p => !own.exists(_.folder == p.folder))
       inTurn(own ++ others)(turnEndedIn(_, since)).map(_ => ())
     }
 
@@ -354,7 +357,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       open = commits.collect { case (c, false) => c }
       left <- reconcile(place, open)
       _    <- open.lastOption.filter(c => store.explanation(place.repo, c.sha).isDefined && !hasResult(place.repo, c.sha)) match
-        case Some(last) => Git(place.folder).isAt(last.sha).map(at => if at then builds.request(place, last.sha))
+        case Some(last) => machines.git(place).isAt(last.sha).map(at => if at then builds.request(place, last.sha))
         case None       => Future.unit
       ask = left.filter(c => js.Date.parse(c.at) >= since).filter(c => store.ask(place.repo, c.sha))
       _ <- if ask.isEmpty then Future.unit else
@@ -376,9 +379,9 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   /** Asks the questions that have no answer yet about a commit there already is. */
   def check(place: Place, sha: String): Future[Vector[Problem]] =
     for
-      info     <- Git(place.folder).info(sha)
+      info     <- machines.git(place).info(sha)
       files    <- changesOf(place.repo, sha)
-      problems <- checks.ask(place.repo, place.folder, Candidate(info.message, files), None, onlyChanged = false, Vector.empty)(Future.successful(sha))
+      problems <- checks.ask(place, Candidate(info.message, files), None, onlyChanged = false, Vector.empty)(Future.successful(sha))
     yield
       changed(place.repo, sha)
       problems
@@ -390,14 +393,14 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       _        <- if store.places(thread).isEmpty then placeOf(thread, None).map(_ => ()).recover { case _: GitFailed | _: Refused => () } else Future.unit
       children <- subThreads(thread)
       _        <- inTurn(children)(placeOwnWorktree)
-      places = (thread +: children.map(t => Dyn.str(t.id))).flatMap(store.places).distinctBy(_.folder)
+      places = (thread +: children.map(t => Dyn.str(t.id))).flatMap(store.places).distinctBy(p => (p.repo, p.folder))
       title <- bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture.map(t => Dyn.str(t.title)).recover { case _ => thread }
       lists <- inTurn(places) { place =>
         commitsIn(place).flatMap { commits =>
           reconcile(place, commits.collect { case (c, false) => c }).flatMap(_ => inTurn(commits)((commit, landed) => entry(place, commit, landed)))
-        }
+        }.map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
       }
-    yield ujson.Obj("thread" -> thread, "title" -> title, "commits" -> lists.flatten)
+    yield ujson.Obj("thread" -> thread, "title" -> title, "commits" -> lists.collect { case Right(l) => l }.flatten, "missing" -> lists.collect { case Left(why) => why })
 
   def pageOf(repo: Repo, sha: String): Future[CommitPage] = changesOf(repo, sha).map(CommitPage.of(_, store.explanation(repo, sha)))
 
@@ -413,7 +416,12 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   private def placeOwnWorktree(thread: js.Dynamic): Future[Unit] =
     val id = Dyn.str(thread.id)
     environmentOf(id).flatMap {
-      case Some(e) if js.DynamicImplicits.truthValue(e.isWorktree) && Fs.existsSync(Dyn.str(e.path)) && !store.allPlaces.exists(_.folder == Dyn.str(e.path)) => placeOf(id, None).map(_ => ())
+      case Some(e) if js.DynamicImplicits.truthValue(e.isWorktree) =>
+        machineOf(Some(e)).flatMap { machine =>
+          if store.allPlaces.exists(p => p.repo.machine == machine && p.folder == Dyn.str(e.path)) then Future.unit
+          // Its folder can be gone, and its machine away.
+          else placeOf(id, None).map(_ => ()).recover { case _: GitFailed | _: MachineFailed => () }
+        }
       case _ => Future.unit
     }
 
@@ -438,8 +446,8 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
 
   def commitJson(repo: Repo, sha: String): Future[ujson.Value] =
     for
-      info     <- Git(repo.folder).info(sha)
-      trailers <- Git(repo.folder).trailers(sha)
+      info     <- machines.git(repo).info(sha)
+      trailers <- machines.git(repo).trailers(sha)
       files    <- changesOf(repo, sha)
     yield
       val explanation = store.explanation(repo, sha)
@@ -505,12 +513,12 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
     ujson.Obj("path" -> path, "lines" -> ujson.Arr.from(lines), "names" -> ujson.Arr.from(lines.indices.map(i => links(byLine.getOrElse(i, Vector.empty)))))
 
   def fileJson(repo: Repo, sha: String, path: String): Future[ujson.Value] =
-    Git(repo.folder).texts(sha, List(path)).map(_.get(path).fold(throw Refused(s"$path isn't in the commit"))(fileJson(repo, sha, path, _)))
+    machines.git(repo).texts(sha, List(path)).map(_.get(path).fold(throw Refused(s"$path isn't in the commit"))(fileJson(repo, sha, path, _)))
 
   def symbolJson(repo: Repo, sha: String, symbol: String): Future[ujson.Value] =
     val mentions        = store.mentions(repo, sha, symbol)
     val (defined, uses) = mentions.partition(_.occurrence.defines)
-    Git(repo.folder).texts(sha, mentions.map(_.path).distinct).map { texts =>
+    machines.git(repo).texts(sha, mentions.map(_.path).distinct).map { texts =>
       val lines = texts.view.mapValues(_.split("\n", -1)).toMap
       ujson.Obj(
         "symbol" -> symbol,

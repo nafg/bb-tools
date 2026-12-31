@@ -2,59 +2,15 @@ package review
 
 import scala.concurrent.{Future, Promise}
 import scala.scalajs.js
-import scala.scalajs.js.annotation.JSImport
-
-@js.native
-@JSImport("node:child_process", JSImport.Namespace)
-private object ChildProcess extends js.Object:
-  def spawn(file: String, args: js.Array[String], options: js.Any): Child = js.native
-
-@js.native
-trait Emitter extends js.Object:
-  def on(event: String, listener: js.Function1[js.Dynamic, Unit]): Unit = js.native
-
-@js.native
-trait Stream extends Emitter:
-  def setEncoding(name: String): Unit = js.native
-  def end(text: String): Unit         = js.native
-
-@js.native
-trait Child extends Emitter:
-  val stdin: Stream              = js.native
-  val stdout: Stream             = js.native
-  val stderr: Stream             = js.native
-  def kill(signal: String): Unit = js.native
-
-@js.native
-@JSImport("node:fs", JSImport.Namespace)
-object Fs extends js.Object:
-  def existsSync(path: String): Boolean                     = js.native
-  def readFileSync(path: String, encoding: String): String  = js.native
-  def writeFileSync(path: String, text: String): Unit       = js.native
-  def mkdirSync(path: String, options: js.Any): Unit        = js.native
-  def symlinkSync(target: String, path: String): Unit       = js.native
-  def mkdtempSync(prefix: String): String                   = js.native
-  def rmSync(path: String, options: js.Any): Unit           = js.native
-
-@js.native
-@JSImport("node:os", JSImport.Namespace)
-object Os extends js.Object:
-  def tmpdir(): String  = js.native
-  def homedir(): String = js.native
-
-@js.native
-@JSImport("node:url", JSImport.Namespace)
-object Url extends js.Object:
-  def fileURLToPath(url: js.Any): String = js.native
-
-@js.native
-@JSImport("node:buffer", "Buffer")
-object Buffer extends js.Object:
-  def concat(parts: js.Array[js.Dynamic]): js.Dynamic = js.native
 
 /** A finished program. `out` is a Node Buffer. */
 final case class Ran(code: Int, out: js.Dynamic, err: String):
   def text: String = out.applyDynamic("toString")("utf8").asInstanceOf[String]
+
+/** Runs programs on one machine. */
+trait Runner:
+  /** Runs a program to its end. Fails when it couldn't be started or followed to its end; one that a signal ended has the exit code -1. */
+  def run(program: String, args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran]
 
 object Programs:
   /** The exit code; -1 when a signal ended the program. */
@@ -68,7 +24,13 @@ object Programs:
 
   private def decoded(chunks: js.Array[js.Dynamic]): String = Buffer.concat(chunks).applyDynamic("toString")("utf8").asInstanceOf[String]
 
-  /** Runs a program to its end. Fails only when it can't be started; one that is stopped has the exit code -1.
+  /** The machine this code runs on.
+    *
+    * @param stop an AbortSignal that stops the programs
+    */
+  def here(stop: js.Any): Runner = (program, args, stdin, env) => run(program, args, stop, stdin, env)
+
+  /** Runs a program to its end. Fails when it can't be started or `stop` is aborted; one that is otherwise stopped has the exit code -1.
     *
     * @param without which of bb's own environment variables it doesn't get
     * @param seconds after how long it is stopped
@@ -76,6 +38,7 @@ object Programs:
   def run(
       program: String,
       args: Seq[String],
+      stop: js.Any,
       stdin: String = "",
       env: Map[String, String] = Map.empty,
       folder: Option[String] = None,
@@ -83,7 +46,7 @@ object Programs:
       seconds: Option[Int] = None
   ): Future[Ran] =
     val done    = Promise[Ran]()
-    val options = js.Dynamic.literal("env" -> ownEnvAnd(env, without))
+    val options = js.Dynamic.literal("env" -> ownEnvAnd(env, without), "signal" -> stop)
     folder.foreach(options.updateDynamic("cwd")(_))
     seconds.foreach(s => options.updateDynamic("timeout")(s * 1000))
     val child = ChildProcess.spawn(program, js.Array(args*), options)
@@ -99,8 +62,8 @@ object Programs:
     done.future
 
   /** Starts a program that prints lines. `ended` gets the exit code, or -1 when a signal ended it or it couldn't start. */
-  def lines(program: String, args: Seq[String], folder: String, env: Map[String, String], line: String => Unit)(ended: (Int, String) => Unit): Child =
-    val child   = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal("cwd" -> folder, "env" -> ownEnvAnd(env)))
+  def lines(program: String, args: Seq[String], stop: js.Any, folder: String, env: Map[String, String], line: String => Unit)(ended: (Int, String) => Unit): Unit =
+    val child   = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal("cwd" -> folder, "env" -> ownEnvAnd(env), "signal" -> stop))
     var partial = ""
     var err     = ""
     var over    = false
@@ -119,4 +82,3 @@ object Programs:
     child.on("error", e => end(-1, e.message.toString))
     child.on("close", code => end(codeOf(code), err))
     child.stdin.end("")
-    child

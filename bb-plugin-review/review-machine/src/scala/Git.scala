@@ -14,9 +14,9 @@ final case class CommitInfo(sha: String, author: String, at: String, parents: Li
 final case class Author(name: String, email: String, date: String)
 
 /** Git in one folder: a worktree, or a repository's common git folder for what needs no worktree. */
-final class Git(val folder: String)(using ExecutionContext):
+final class Git(machine: Runner, val folder: String)(using ExecutionContext):
   private def run(args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran] =
-    Programs.run("git", Seq("-C", folder) ++ args, stdin, env)
+    machine.run("git", Seq("-C", folder) ++ args, stdin, env)
 
   def succeeds(args: String*): Future[Boolean] = run(args).map(_.code == 0)
 
@@ -30,6 +30,11 @@ final class Git(val folder: String)(using ExecutionContext):
   def topFolder: Future[String]                    = apply("rev-parse", "--show-toplevel").map(_.trim)
   def resolve(revision: String): Future[Option[String]] =
     run(Seq("rev-parse", "--verify", "--quiet", s"$revision^{commit}")).map(r => Option.when(r.code == 0)(r.text.trim))
+
+  /** The first of the names that is a commit here; HEAD if none is. */
+  def first(names: List[String]): Future[String] = names match
+    case Nil          => Future.successful("HEAD")
+    case name :: more => resolve(name).flatMap(found => if found.isDefined then Future.successful(name) else first(more))
 
   /** The tree the index would commit. */
   def stagedTree: Future[String] = apply("write-tree").map(_.trim)

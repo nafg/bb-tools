@@ -9,7 +9,7 @@ import scala.scalajs.js
   *
   * @param landed called with the last commit that has landed
   */
-final class Landing(bb: BbApi, store: Store, builds: Builds, commits: Commits, landed: (Repo, String) => Unit)(using ExecutionContext):
+final class Landing(bb: BbApi, store: Store, builds: Builds, machines: Machines, commits: Commits, landed: (Repo, String) => Unit)(using ExecutionContext):
   /** Lands the branch's commits from the first one on, as far as all of each is ticked, and says how that went.
     *
     * @param prepared  whether what the commits say has to happen before they land has happened
@@ -18,7 +18,7 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, commits: Commits, l
   def land(thread: String, folder: Option[String], prepared: Boolean, checkOnly: Boolean): Future[String] =
     for
       place <- commits.placeOf(thread, folder)
-      git = Git(place.folder)
+      git = machines.git(place)
       _    <- git.succeeds("show-ref", "--verify", "--quiet", s"refs/heads/${place.base}").flatMap(refuseUnless(_, s"${place.base} isn't a local branch, so nothing can land on it"))
       open <- commits.commitsIn(place).map(_.collect { case (c, false) => c })
       _    <- commits.reconcile(place, open)
@@ -43,7 +43,7 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, commits: Commits, l
           for
             _        <- refuseUnless(prepared || before.isEmpty, s"nothing has landed, because this has to happen first:$before\nOnce it has, call this again with prepared.")
             unknown  <- compileAll(place, landing)
-            _        <- fastForward(git, place.base, landing.last.sha)
+            _        <- fastForward(place, git, place.base, landing.last.sha)
           yield
             landed(place.repo, landing.last.sha)
             s"${place.base} is now at ${landing.last.sha.take(10)}. Landed:$list$report$unknown"
@@ -99,8 +99,8 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, commits: Commits, l
     }
 
   /** Git refuses this unless it is a fast-forward. */
-  private def fastForward(git: Git, branch: String, to: String): Future[Unit] =
+  private def fastForward(place: Place, git: Git, branch: String, to: String): Future[Unit] =
     git("for-each-ref", "--format=%(worktreepath)", s"refs/heads/$branch").map(_.trim).flatMap { checkout =>
       // A branch that is checked out has to be moved from the worktree that has it, which updates the files there too.
-      if checkout.nonEmpty then Git(checkout)("merge", "--ff-only", "--quiet", to) else git("push", "--quiet", ".", s"$to:refs/heads/$branch")
+      if checkout.nonEmpty then machines.git(place.repo.machine, checkout)("merge", "--ff-only", "--quiet", to) else git("push", "--quiet", ".", s"$to:refs/heads/$branch")
     }.map(_ => ())
