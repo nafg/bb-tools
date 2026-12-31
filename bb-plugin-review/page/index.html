@@ -22,7 +22,7 @@ code { font-family: var(--mono); font-size: .88em }
 nav { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 32px 12px 40px 24px }
 nav h2 { font-size: 12px; font-weight: 600; color: var(--dim); margin: 0 0 8px } 
 .others { margin: 0 0 24px; font-size: 14px } .others a, .threads a { color: var(--accent) } .threads { padding-left: 22px } .threads li { margin: 6px 0 }
-nav h3 { font-size: 14px; margin: 20px 0 4px 10px } nav h3 small { font-weight: 400; color: var(--dim) }
+nav h3 { font-size: 14px; margin: 20px 0 4px 10px } nav h3 small { display: block; font-weight: 400; color: var(--dim); overflow-wrap: anywhere }
 nav ol { list-style: none; margin: 0; padding: 0 } nav ol.ideas { margin: 4px 0 12px 16px; padding-left: 6px; border-left: 1px solid var(--line) }
 nav li button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
 nav li button:hover { background: var(--card) } nav li.here > button { background: var(--card); box-shadow: 0 0 0 1px var(--line) }
@@ -327,7 +327,8 @@ function drawNav() {
     return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="mark">${done ? '✓' : ''}</span><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : concernCountHtml(c.concerns.filter(k => !c.ticked.includes(k)).length) || (done ? '' : `${left} left`)}</small></button>${c === at ? ideasHtml : ''}</li>` };
   // Work can be spread over several repositories, each with commits that land by themselves.
   const folders = [...Map.groupBy(T.commits, c => c.folder)];
-  const commits = folders.map(([folder, list]) => (folders.length > 1 ? `<h3>${esc(list[0].repoName)}${T.subThreads[list[0].thread] ? `<br><small>${esc(T.subThreads[list[0].thread])}</small>` : ''}</h3>` : '') + `<ol>${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
+  const heading = ({repoName, branch, thread}) => `<h3>${esc(repoName)}<small>${esc(branch || 'no branch')}</small>${T.subThreads[thread] ? `<small>by ${esc(T.subThreads[thread])}</small>` : ''}</h3>`;
+  const commits = folders.map(([folder, list]) => `${heading(list[0])}<ol>${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
   const top = $('nav').scrollTop;
   // An address can name a commit that isn't in the list, such as one from before an amend, which gives it a new id.
   $('nav').innerHTML = `<p class="others"><a href="?">Other threads</a></p>${T.commits.includes(at) ? '' : ideasHtml}<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}`;

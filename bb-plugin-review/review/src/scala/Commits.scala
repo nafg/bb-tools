@@ -409,9 +409,13 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       places = (thread +: children.map(t => Dyn.str(t.id))).flatMap(store.places).distinctBy(p => (p.repo, p.folder))
       title <- bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture.map(t => Dyn.str(t.title)).recover { case _ => thread }
       lists <- inTurn(places) { place =>
-        commitsIn(place).flatMap { commits =>
-          reconcile(place, commits.collect { case (c, false) => c }).flatMap(_ => inTurn(commits)((commit, landed) => entry(place, commit, landed)))
-        }.map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
+        (for
+          commits <- commitsIn(place)
+          _       <- reconcile(place, commits.collect { case (c, false) => c })
+          // The worktree can be gone.
+          branch  <- machines.git(place)("branch", "--show-current").map(_.trim).recover { case _: GitFailed => "" }
+          entries <- inTurn(commits)((commit, landed) => entry(place, branch, commit, landed))
+        yield entries).map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
       }
     yield ujson.Obj("thread" -> thread, "title" -> title, "subThreads" -> ujson.Obj.from(children.map(t => Dyn.str(t.id) -> ujson.Str(Dyn.str(t.title)))), "commits" -> lists.collect { case Right(l) => l }.flatten, "missing" -> lists.collect { case Left(why) => why })
 
@@ -439,13 +443,14 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       case _ => Future.unit
     }
 
-  private def entry(place: Place, commit: CommitInfo, landed: Boolean): Future[ujson.Value] =
+  private def entry(place: Place, branch: String, commit: CommitInfo, landed: Boolean): Future[ujson.Value] =
     pageOf(place.repo, commit.sha).map { page =>
       val keys = CommitPage.messageKey(commit.message) +: page.tickKeys
       ujson.Obj(
         "repo"      -> place.repo.id,
         "repoName"  -> place.repo.name,
         "folder"    -> place.folder,
+        "branch"    -> branch,
         "thread"    -> place.thread,
         "sha"       -> commit.sha,
         "subject"   -> commit.subject,
