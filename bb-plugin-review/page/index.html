@@ -41,11 +41,14 @@ h1 { font-size: 28px; line-height: 1.25; margin: 0 0 8px; text-wrap: balance }
 .message > :not(header) { max-width: 76ch } .message header { display: flex; gap: 14px; align-items: flex-start; margin: 0 0 18px } .message h1 { flex: 1; margin: 0 } .message p { margin: 0 0 16px } .message pre { font: inherit; white-space: pre-wrap; margin: 0 0 12px }
 .message ul { margin: 0 0 16px; padding-left: 22px } .message li { margin: 0 0 8px } .message li button { vertical-align: top } .message li button:hover { color: var(--accent) }
 .also { font-weight: 600 }
-.build { margin: 20px var(--margin) 0 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 14px }
-.build .compile { color: var(--accent); margin-left: 6px } .build.failed { border-color: var(--look) } .build progress { width: 160px; height: 8px; accent-color: var(--accent); margin: 0 10px; vertical-align: middle }
-.build details { margin-top: 6px } .build summary { cursor: pointer } .problem { margin: 10px 0 0 } .problem button { color: var(--accent); font: 13px var(--mono); overflow-wrap: anywhere } .problem pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono) } .problem.error pre { color: var(--look) }
-.build .ask { color: var(--accent) } .check { margin: 14px 0 0; max-width: 76ch } .check p { margin: 4px 0 } .found { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid var(--look) }
-.found > button { color: var(--accent); overflow-wrap: anywhere } .found details { color: var(--dim); margin: 0 }
+.results { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 14px var(--margin) 0 0; padding: 0 18px; font-size: 14px } .results > :has(details[open]) { flex-basis: 100% }
+.results summary { cursor: pointer } .results summary:hover { color: var(--accent) } .good { color: var(--ok) } .bad { color: var(--look) } .results .compile, .ask { color: var(--accent) }
+.results progress { width: 160px; height: 8px; accent-color: var(--accent); margin: 0 10px; vertical-align: middle }
+.listed { padding: 10px 18px 14px; margin: 8px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); max-width: 84ch } .listed h4 { font-size: 13px; font-weight: 600; color: var(--dim); margin: 10px 0 4px } .listed ul { margin: 0; padding-left: 18px } .listed li { margin: 3px 0 } .listed li button { vertical-align: top } .listed li button:hover { color: var(--accent) }
+.problem { margin: 10px 0 0 } .problem button { color: var(--accent); font: 13px var(--mono); overflow-wrap: anywhere } .problem pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono) } .problem.error pre { color: var(--look) }
+.finding { max-width: 76ch; padding: 10px 16px; border-left: 2px solid var(--look); font: 15px/1.55 system-ui, sans-serif; white-space: normal; overflow-wrap: anywhere } .finding p { margin: 4px 0 } .finding summary { cursor: pointer } .finding details { color: var(--dim); font-size: 13px } .finding button { color: var(--accent) } .finding pre { margin: 2px 0 0; white-space: pre-wrap; font: 13px/1.5 var(--mono) }
+.notes > [data-line] { position: absolute; left: 0; right: 0; margin: 0 } .rows .finding { margin: 12px 16px 16px; max-width: calc(100vw - 92px) } .finding .one { margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line) }
+.finding.minor { border-color: var(--line); font-size: 14px } .code > .finding { margin: 0 16px 12px } .message > .finding { margin: 0 0 14px } .notes > .finding:not([data-line]) { margin: 0 0 16px } .notes > .finding:not(.minor) { background: var(--lookbg); border-radius: 0 8px 8px 0 } .done .finding { opacity: .7 }
 .map { display: flex; align-items: stretch; margin: 28px 0 0 }
 .group { display: flex; flex-direction: column; justify-content: center; gap: 8px }
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; max-width: 260px; font-size: 14px; font-weight: 600 }
@@ -224,56 +227,89 @@ function messageHtml() {
 }
 
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+// The place in the commit that `text` names: the block that shows the line, or the only one of the file, or else the message
+function placeOf(text) {
+  const blocks = C.page.ideas.flatMap(i => i.blocks);
+  for (const [, path, line] of text.matchAll(/([\w./@+-]+\.\w+)(?::(\d+))?/g)) {
+    const inFile = blocks.filter(b => b.path === path || b.path.endsWith('/' + path)), shown = line && inFile.find(b => b.rows.some(r => r.row.now === +line));
+    if (shown) return {key: shown.key, line};
+    if (inFile.length === 1) return {key: inFile[0].key};
+  }
+  return {key: C.messageKey};
+}
+const isLineShown = d => !!placeOf(`${d.path}:${d.line}`).line;
 function buildHtml(b) {
   const compile = '<button class="compile">Compile it</button>';
-  if (!b) return `<div class="build">Not compiled yet, so the code has no links. ${compile}</div>`;
-  const inCommit = new Set(C.page.ideas.flatMap(i => i.blocks.map(x => x.path)));
-  const problem = d => `<div class="problem ${esc(d.severity)}"><button data-path="${esc(d.path)}" data-line="${d.line - 1}">${esc(d.path)}:${d.line}</button><pre>${esc(d.message)}</pre></div>`;
-  const mine = b.diagnostics.filter(d => inCommit.has(d.path)), others = b.diagnostics.filter(d => !inCommit.has(d.path));
+  if (!b) return `Not compiled yet, so the code has no links. ${compile}`;
+  if (b.state === 'queued') return 'Waiting to be compiled';
+  if (b.state === 'unknown') return `Not compiled: ${esc(b.why)}. ${compile}`;
   if (b.state === 'running') {
     const now = b.progress?.modules.filter(m => m[1] !== 100) ?? [], last = now.at(-1);
-    return `<div class="build">Compiling${last ? ` ${esc(last[0])}<progress max="100" ${last[1] == null ? '' : `value="${last[1]}"`}></progress>` : '…'}${b.progress?.modules.length ? `<span class="meta">${count(b.progress.modules.length - now.length, 'module')} done${b.progress.problems ? `, ${count(b.progress.problems, 'warning or error')} so far` : ''}</span>` : ''}</div>`;
+    return `Compiling${last ? ` ${esc(last[0])}<progress max="100" ${last[1] == null ? '' : `value="${last[1]}"`}></progress>` : '…'}${b.progress?.modules.length ? `<span class="meta">${count(b.progress.modules.length - now.length, 'module')} done${b.progress.problems ? `, ${count(b.progress.problems, 'warning or error')} so far` : ''}</span>` : ''}`;
   }
-  const unlinked = b.state === 'passed' && Object.entries(C.names).some(([p, n]) => /\.scala$/.test(p) && !Object.keys(n).length) && !Object.values(C.names).some(n => Object.keys(n).length);
-  const errors = b.diagnostics.filter(d => d.severity === 'error').length, warnings = b.diagnostics.length - errors;
-  const text = {queued: 'Waiting to be compiled', passed: 'Compiles', failed: 'Does not compile', unknown: `Not compiled: ${esc(b.why)}. ${compile}`}[b.state];
-  return `<div class="build ${b.state}">${text}${b.state === 'passed' && !warnings ? ', without warnings' : ''}${errors ? `, ${count(errors, 'error')}` : ''}${warnings ? `, ${count(warnings, 'warning')}` : ''}${unlinked ? `, but the compiler gave no links. ${compile}` : ''}
-    ${mine.length ? `<details open><summary>In files of this commit: ${mine.length}</summary>${mine.map(problem).join('')}</details>` : ''}${others.length ? `<details><summary>In other files: ${others.length}</summary>${others.map(problem).join('')}</details>` : ''}</div>`;
+  const failed = b.state === 'failed', beside = b.diagnostics.filter(isLineShown), others = b.diagnostics.filter(d => !isLineShown(d));
+  const counts = ds => { const errors = ds.filter(d => d.severity === 'error').length; return [errors && count(errors, 'error'), ds.length > errors && count(ds.length - errors, 'warning')].filter(Boolean).join(' and ') };
+  const unlinked = !failed && Object.entries(C.names).some(([p, n]) => /\.scala$/.test(p) && !Object.keys(n).length) && !Object.values(C.names).some(n => Object.keys(n).length);
+  const state = `<span class="${failed ? 'bad' : 'good'}">${failed ? 'Does not compile' : '✓ Compiles'}</span>${beside.length ? `, <span class="bad">${counts(beside)} beside the code</span>` : ''}`;
+  return (others.length ? `<details ${failed && !beside.length ? 'open' : ''}><summary>${state}<span class="meta">, ${counts(others)} elsewhere</span></summary><div class="listed">${others.map(d =>
+    `<div class="problem ${esc(d.severity)}"><button data-path="${esc(d.path)}" data-line="${d.line - 1}">${esc(d.path)}:${d.line}</button><pre>${esc(d.message)}</pre></div>`).join('')}</div></details>` : state) + (unlinked ? ` The compiler gave no links. ${compile}` : '');
 }
 
-// What other models answered when they were asked about the commit, or about the commits of the branch in `folder` together
+// What other models found when they were asked about the commit, or about the commits of a branch together
+const problemsOf = checks => checks.filter(c => c.verdict === 'fail').flatMap(c => c.problems.map(p => ({title: c.title, ...p}))).sort((a, b) => !!a.disagree - !!b.disagree);
+const findingHtml = (p, where) => `<div class="meta">${p.disagree ? esc(p.title) : `A check found this: ${esc(p.title)}`}</div>${where}<p>${prose(p.problem)}</p>${p.disagree ? `<p><b>The agent:</b> ${prose(p.disagree)}</p>` : ''}<details><summary>Evidence</summary><p>${prose(p.evidence)}</p></details>`;
+const answeredHtml = (n, html) => `<details class="finding minor"><summary>The checks found ${n === 1 ? 'something' : `${n} things`} here that the agent answered</summary>${html}</details>`;
 function checksHtml(checks, folder) {
   if (!checks.length) return '';
-  const of = v => checks.filter(c => c.verdict === v), disputed = c => c.problems.every(p => p.disagree), failed = of('fail'), none = of('none');
-  const groups = [['found something', failed.filter(c => !disputed(c)), true], ['the author disagrees with', failed.filter(disputed)], ['could not tell', of('unsure')], ['passed', of('pass')], ['not answered', none]].filter(g => g[1].length);
-  // `where` is the model's own words, but mostly begins with a path and a line, or has the first line of a commit's message.
-  const where = p => { const about = folder ? T.commits.filter(c => c.folder === folder && p.where.includes(c.subject)) : []; if (about.length) return about.map(c => `<button data-commit="${c.sha}">${esc(c.subject)}</button>`).join('<br>'); const m = /^`?([\w./@+-]+\.\w+):(\d+)/.exec(p.where); return m ? `<button data-path="${esc(m[1])}" data-line="${m[2] - 1}">${prose(p.where)}</button>` : `<span class="meta">${prose(p.where)}</span>` };
-  const finding = p => `<div class="found">${where(p)}<p>${prose(p.problem)}</p><details><summary>Evidence</summary><p>${prose(p.evidence)}</p></details>${p.disagree ? `<p><b>The author:</b> ${prose(p.disagree)}</p>` : ''}</div>`;
-  const check = c => `<div class="check"><b>${esc(c.title)}</b> <span class="meta">${esc(c.name)}${c.by ? `, ${esc(c.by)}` : ''}</span>${c.why ? `<p class="meta">${esc(c.why)}</p>` : ''}${(c.problems ?? []).map(finding).join('')}</div>`;
-  return `<div class="build">Checks: ${groups.map(([name, list]) => `${list.length} ${name}`).join(', ')}${none.length ? `. <button class="ask" ${folder ? `data-folder="${esc(folder)}"` : ''}>Ask ${none.length === checks.length ? 'them' : 'the rest'}</button>` : ''}
-    ${groups.filter(g => g[0] !== 'not answered' || none.some(c => c.why)).map(([name, list, open]) => `<details ${open ? 'open' : ''}><summary>${name[0].toUpperCase()}${name.slice(1)}: ${list.length}</summary>${list.map(check).join('')}</details>`).join('')}</div>`;
+  const of = v => checks.filter(c => c.verdict === v), problems = problemsOf(checks), open = problems.filter(p => !p.disagree).length, none = of('none');
+  const ask = `<button class="ask" ${folder ? `data-folder="${esc(folder)}"` : ''}>Ask ${none.length === checks.length ? 'them' : 'the rest'}</button>`;
+  const reasons = [...new Set(none.map(c => c.why).filter(Boolean))].map(w => `<p class="meta">${esc(w)}</p>`).join('');
+  if (none.length === checks.length) return `The ${count(none.length, 'check')} ${none.length === 1 ? 'has' : 'have'} not been made. ${ask}${reasons}`;
+  const summary = [open && `<span class="bad">${count(open, 'problem')} found by the checks</span>`, problems.length > open && `${problems.length - open} answered by the agent`,
+    of('unsure').length && `${of('unsure').length} could not tell`, `<span class="${open ? '' : 'good'}">${open ? '' : '✓ '}${count(of('pass').length, 'check')} passed</span>`, none.length && `${none.length} not made`].filter(Boolean).join(', ');
+  const list = (title, items) => items.length ? `${title && `<h4>${title}</h4>`}<ul>${items.map(i => `<li>${i}</li>`).join('')}</ul>` : '';
+  const others = list('Could not tell', of('unsure').map(c => `${esc(c.title)}${c.problems.map(p => ` <span class="meta">${prose(p.problem)}</span>`).join('')}`)) + (of('pass').length ? `<details><summary>Passed</summary>${list('', of('pass').map(c => esc(c.title)))}</details>` : '')
+    + (none.length ? list('Not made', none.map(c => esc(c.title))) + reasons + ask : '');
+  // Only the titles for a commit, because `drawFindings` puts its problems beside the code.
+  if (!folder) return `<details><summary>${summary}</summary><div class="listed">${list('Problems', problems.map((p, i) => `<button data-finding="${i}">${esc(p.title)}</button> <span class="meta">${p.disagree ? 'answered by the agent' : ''}</span>`))}${others}</div></details>`;
+  // A problem of a branch names the commits it is about by their messages' first lines.
+  const html = p => findingHtml(p, T.commits.filter(c => c.folder === folder && p.where.includes(c.subject)).map(c => `<div><button data-commit="${c.sha}">${esc(c.subject)}</button></div>`).join('') || `<div class="meta">${prose(p.where)}</div>`);
+  return `<p>${summary}</p>${problems.filter(p => !p.disagree).map(p => `<div class="finding">${html(p)}</div>`).join('')}${problems.length > open ? answeredHtml(problems.length - open, problems.filter(p => p.disagree).map(p => `<div class="one">${html(p)}</div>`).join('')) : ''}<div class="listed">${others}</div>`;
 }
+function drawFindings() {
+  $$('main .finding').forEach(e => e.remove());
+  // One about a line goes beside that line, as a note does: `place` sees to it in the margin.
+  const add = (key, html, line) => { const spot = spotFor({key}, '.note'); if (!spot) return; const e = document.createElement('div'); e.innerHTML = html; const finding = e.firstElementChild, row = line && rowOf(key, line);
+    if (row) finding.dataset.line = line;
+    if (row && !MARGIN_SHOWN.matches) row.after(finding); else spot.parent.insertBefore(finding, spot.before) };
+  if (C.build?.state !== 'running') for (const d of C.build?.diagnostics ?? []) if (isLineShown(d)) add(placeOf(`${d.path}:${d.line}`).key, `<div class="finding ${d.severity === 'error' ? '' : 'minor'}"><div class="meta">The compiler</div><pre>${esc(d.message)}</pre></div>`, d.line);
+  const answered = new Map();
+  problemsOf(C.checks).forEach((p, i) => { const {key, line} = placeOf(p.where), html = findingHtml(p, line && !p.disagree ? '' : `<div class="meta">${line ? `Line ${line}` : prose(p.where)}</div>`);
+    if (p.disagree) answered.set(key, [...answered.get(key) ?? [], `<div class="one" data-is="${i}">${html}</div>`]); else add(key, `<div class="finding" data-is="${i}">${html}</div>`, line) });
+  for (const [key, all] of answered) add(key, answeredHtml(all.length, all.join('')));
+}
+// Skips removed lines: they are numbered as in the commit before this one, so another line can have the same number.
+const rowOf = (key, line) => $$(`.hunk[data-key="${key}"] .r:not(.del)`).find(r => $('.n', r).textContent === String(line));
 
 const stepped = n => { const i = T.commits.indexOf(at); return i < 0 ? null : T.commits[i + n] };
 function drawCommit() {
   const [subject] = C.message.split('\n'), before = stepped(-1), after = stepped(1);
   document.title = subject;
   $('main').innerHTML = `<div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div>
-    <div class="beside"><div class="message"><header><h1>${esc(subject)}</h1>${sayButton(C.messageKey)}${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div class="notes"></div></div><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div>${mapHtml(C.page.ideas)}`
+    <div class="beside"><div class="message"><header><h1>${esc(subject)}</h1>${sayButton(C.messageKey)}${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div class="notes"></div></div><div class="results"><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div></div>${mapHtml(C.page.ideas)}`
     + C.page.ideas.map((x, i) => `<section id="s${i}"><header><h2>${C.page.explained ? `${i + 1}. ${esc(x.title)}` : pathHtml(x.title)}</h2>${tickBox(x.blocks.map(b => b.key), '')}</header>${x.short ? `<p class="short">${prose(x.short)}</p>` : ''}${x.blocks.map(b => blockHtml(b, x.notes)).join('')}</section>`).join('')
     + `<div class="next">${before ? `<button data-commit="${before.sha}"><small>Previous commit</small>${esc(before.subject)}</button>` : ''}${after ? `<button class="on" data-commit="${after.sha}"><small>Next commit</small>${esc(after.subject)}</button>` : ''}</div>`;
-  $$('main details').forEach(d => d.addEventListener('toggle', place));
-  drawConcerns(); drawTicks(); place(); spy();
+  drawFindings(); drawConcerns(); drawTicks(); place(); spy();
 }
 
 // The concerns that are still being written. Like a tick, one is about the block with that key, so it outlives the commit's becoming another one.
 const writings = [];      // {repo, key, text, sending, problem}
-function spotFor({key}) {
+function spotFor({key}, next = '.finding, .note') {
   const isMessage = key === C.messageKey, about = isMessage ? $('.message') : $(`.hunk[data-key="${key}"] .code`);
   if (!about) return null;
-  // A note's place depends on the concerns above it, so they come first.
-  if (MARGIN_SHOWN.matches) { const margin = about.nextElementSibling; return {parent: margin, before: $('.note', margin)} }
-  return {parent: about, before: isMessage ? null : $('.rows', about)};
+  // A note's place depends on what is above it, so the notes come last.
+  if (MARGIN_SHOWN.matches) { const margin = about.nextElementSibling; return {parent: margin, before: $(next, margin)} }
+  return {parent: about, before: $(next + ', .rows', about)};
 }
 const bugHtml = b => `<ol>${b.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol><p class="then"><b>Then:</b> ${esc(b.happens)}</p><p><b>It should be:</b> ${esc(b.expected)}</p><p class="meta">${b.tried ? 'The agent tried this and saw it happen.' : 'The agent has not tried this. It is from reading the code.'}</p>`;
 const decisionHtml = (d, answer) => `<ol>${d.choices.map((x, i) => `<li ${answer?.choice === i + 1 ? 'class="taken"' : ''}><b>${esc(x.title)}</b>${x.noticed.length ? `<ul>${x.noticed.map(n => `<li><span class="meta">${esc(n.who)}:</span> ${esc(n.what)}</li>`).join('')}</ul>` : ''}${i + 1 === d.pick ? `<p class="pick"><b>The agent would do this.</b> ${esc(d.why)}</p>` : ''}${answer ? '' : `<button class="take" data-choice="${i + 1}">Choose ${i + 1}</button>`}</li>`).join('')}</ol>`;
@@ -398,10 +434,13 @@ addEventListener('scroll', spy, {passive: true});
 
 function place() {
   const map = $('.map.low'); document.documentElement.style.setProperty('--bar', map && MARGIN_SHOWN.matches ? map.offsetHeight + 'px' : '0px');
-  $$('.hunk').forEach(h => { const box = $('.notes', h); h.style.minHeight = ''; if (!box.offsetParent || h.classList.contains('done')) return; const last = $$(':scope > .said, :scope > .writing', box).at(-1); let y = last ? last.offsetTop + last.offsetHeight + 24 : 0;
-    $$('.r[data-note]', h).forEach(r => r.dataset.note.split(',').forEach(i => { const n = $(`.note[data-i="${i}"]`, box); y = Math.max(y, r.getBoundingClientRect().top - h.getBoundingClientRect().top); n.style.top = y + 'px'; y += n.offsetHeight + 24 }));
-    h.style.minHeight = y + 'px' }) }
-MARGIN_SHOWN.addEventListener('change', () => { if (C) { drawConcerns(); place() } }); addEventListener('resize', place); document.fonts?.ready.then(place);
+  $$('.hunk').forEach(h => { const box = $('.notes', h), top = h.getBoundingClientRect().top; h.style.minHeight = ''; if (!box.offsetParent) return;
+    const last = $$(':scope > :not(.note, [data-line])', box).at(-1); let y = last ? last.offsetTop + last.offsetHeight + 24 : 0;
+    const beside = [...$$('.r[data-note]', h).flatMap(r => r.dataset.note.split(',').map(i => [r, $(`.note[data-i="${i}"]`, box)])), ...$$(':scope > [data-line]', box).map(e => [rowOf(h.dataset.key, e.dataset.line), e])]
+      .filter(([, e]) => e.offsetParent).map(([r, e]) => [r.offsetParent ? r.getBoundingClientRect().top - top : 0, e]).sort((a, b) => a[0] - b[0]);
+    for (const [at, e] of beside) { y = Math.max(y, at); e.style.top = y + 'px'; y += e.offsetHeight + 24 }
+    if (beside.length) h.style.minHeight = y + 'px' }) }
+MARGIN_SHOWN.addEventListener('change', () => { if (C) { drawFindings(); drawConcerns(); place() } }); addEventListener('resize', place); $('main').addEventListener('toggle', place, true); document.fonts?.ready.then(place);
 
 // The panel with code from the rest of the project
 const addedLines = path => new Set(C.page.ideas.flatMap(i => i.blocks).filter(b => b.path === path).flatMap(b => b.rows).filter(r => r.row.kind === 'Added').map(r => r.row.now - 1));
@@ -465,6 +504,8 @@ document.addEventListener('click', e => {
   else if (t.dataset.branch) goPanel({branch: t.dataset.branch});
   else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });
+$('main').addEventListener('click', e => { const b = e.target.closest('[data-finding]'), finding = b && $(`main [data-is="${b.dataset.finding}"]`); if (!finding) return;
+  const fold = finding.closest('details'); if (fold) fold.open = true; finding.scrollIntoView({block: 'center'}) });
 $('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
 document.addEventListener('click', async e => { const b = e.target.closest('.ask'); if (!b) return;
   b.replaceWith('Asking, which takes a minute or two…');
@@ -473,7 +514,7 @@ document.addEventListener('click', async e => { const b = e.target.closest('.ask
 async function drawWhatChanged() { if (!at) return; const {repo, commit} = here(), c = await get('commit', {repo, commit}).catch(() => null);
   if (!c || !C || at.sha !== c.sha) return;
   const content = x => JSON.stringify([x.page, x.problem, x.solution, x.beforeLanding, x.releaseNotes, x.concerns, x.questions]), y = scrollY;
-  if (content(c) !== content(C)) { C = c; drawCommit(); scrollTo(0, y) } else { C.checks = c.checks; $('#checks').innerHTML = checksHtml(c.checks); place() } }
+  if (content(c) !== content(C)) { C = c; drawCommit(); scrollTo(0, y) } else { C.checks = c.checks; $('#checks').innerHTML = checksHtml(c.checks); drawFindings(); place() } }
 $('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.forward(); $('#close').onclick = closePanel;
 addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); if (e.key === 'Enter' && e.target.matches('a.y')) e.target.click() });
 
@@ -497,7 +538,7 @@ function listen(again) {
       if (!next) reload().catch(() => {}); else reload(next).catch(() => {}) }
     else if (m.commit) { reload().catch(() => {}); if (at?.repo === m.repo && at.sha === m.commit) drawWhatChanged() }
     else if (m.build) { const c = T.commits.find(x => x.repo === m.repo && x.sha === m.sha), was = c?.build; if (c) c.build = m.build.state;
-      if (C && at.repo === m.repo && at.sha === m.sha) { C.build = m.build; $('#build').innerHTML = buildHtml(m.build);
+      if (C && at.repo === m.repo && at.sha === m.sha) { C.build = m.build; $('#build').innerHTML = buildHtml(m.build); drawFindings(); place();
         // Its links are there now.
         if (m.build.state === 'passed') get('commit', here()).then(x => { if (x.sha !== at.sha) return; const y = scrollY; C = x; answers.clear(); drawCommit(); scrollTo(0, y) }) }
       if (was !== m.build.state) drawNav() } };
