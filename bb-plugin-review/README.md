@@ -98,7 +98,7 @@ A commit isn't made while a problem is open. The author fixes it or says why not
 commit goes ahead, and the page says which questions weren't answered.
 
 Questions about the branch, such as whether its commits are in the easiest order, are asked when a turn ends that changed it, and there are
-two commits or more. The thread is sent what they find. In the sidebar, "How they go together" shows the answers.
+two commits or more. The thread is sent what they find. In the sidebar, a click on the branch shows the answers.
 
 The defaults ask for everything that can be seen in a commit of what these skills say: `writing-code`, `writing-comments`, `writing-tests`,
 `naming-type-hierarchies`, `writing-commit-messages` and `dividing-commits`. When one of those changes, the questions have to follow.
