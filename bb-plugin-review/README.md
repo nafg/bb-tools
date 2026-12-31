@@ -40,9 +40,10 @@ commit goes ahead, and the page says which questions weren't answered.
 
 ## Compiling
 
-After each commit the plugin compiles the project through its build server (BSP): Bleep, Mill or sbt. Only Bleep has been tried so far. It uses the
-worktree while that is exactly at the commit, and otherwise a checkout of its own in `~/.cache/bb-plugin-review`. That is removed when the
-thread is archived, or after three days without use.
+After each commit the plugin compiles the project through its build server (BSP): Bleep, Mill or sbt. sbt compiles
+but gives no links yet. It uses the worktree while that is exactly at the commit, and otherwise a checkout of its own in
+`~/.cache/bb-plugin-review`. That is removed when the thread is archived, or after three days without use. The files that `.worktreeinclude`
+names are linked into it from the worktree.
 
 ## Commands
 

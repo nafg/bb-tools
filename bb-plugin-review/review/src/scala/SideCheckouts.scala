@@ -21,7 +21,21 @@ final class SideCheckouts(store: Store)(using ExecutionContext):
     val folder = folderFor(place)
     store.useCheckout(folder, place.repo)
     (if Fs.existsSync(s"$folder/.git") then Git(folder)("checkout", "--quiet", "--force", "--detach", sha)
-     else Git(place.repo.folder)("worktree", "add", "--quiet", "--force", "--detach", folder, sha)).map(_ => folder)
+     else Git(place.repo.folder)("worktree", "add", "--quiet", "--force", "--detach", folder, sha)).flatMap(_ => linkIncluded(place.folder, folder)).map(_ => folder)
+
+  /** Gives the checkout the files that git doesn't track but `.worktreeinclude` says every worktree needs, such as a build's settings. They
+    * are linked, since they can hold passwords, which shouldn't be in one more place.
+    */
+  private def linkIncluded(from: String, to: String): Future[Unit] =
+    if !Fs.existsSync(s"$from/.worktreeinclude") then Future.unit
+    else
+      Git(from)("ls-files", "--others", "--ignored", "--exclude-from=.worktreeinclude", "-z").map(_.split('\u0000').filter(_.nonEmpty)).map(_.foreach { file =>
+        if !Fs.existsSync(s"$to/$file") then
+          Fs.mkdirSync(s"$to/${file.split('/').init.mkString("/")}", js.Dynamic.literal("recursive" -> true))
+          // A link left from before may point to a file that is gone, which existsSync doesn't see.
+          Fs.rmSync(s"$to/$file", js.Dynamic.literal("force" -> true))
+          Fs.symlinkSync(s"$from/$file", s"$to/$file")
+      })
 
   /** Removes the checkouts beside the thread's worktrees, unless another thread commits in the same one. */
   def threadEnded(thread: String): Future[Unit] =

@@ -31,6 +31,8 @@ object Fs extends js.Object:
   def existsSync(path: String): Boolean                     = js.native
   def readFileSync(path: String, encoding: String): String  = js.native
   def writeFileSync(path: String, text: String): Unit       = js.native
+  def mkdirSync(path: String, options: js.Any): Unit        = js.native
+  def symlinkSync(target: String, path: String): Unit       = js.native
   def mkdtempSync(prefix: String): String                   = js.native
   def rmSync(path: String, options: js.Any): Unit           = js.native
 
