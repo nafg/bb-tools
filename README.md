@@ -15,6 +15,10 @@ Tools around [bb](https://github.com/get-bb/bb).
 - `bb-plugin-converse/` — bb plugin (written in Scala.js) for two-way voice
   conversations with agent threads: continuous listening with VAD,
   transcription into the thread, and spoken replies with barge-in.
+- `bb-plugin-review/` — bb plugin (written in Scala.js) that makes reviewing a
+  thread's commits quick: agents commit through a tool that divides the change
+  into ideas, other models check each commit before it is made, and each commit
+  gets a page with linked code, notes and ticks.
 - `bb-plugin-subscriptions/` — bb plugin (written in Scala.js) that lets a
   thread subscribe to event types of one subject, such as CI failing on a pull
   request, optionally filtered, and get a message when they happen. It stores
