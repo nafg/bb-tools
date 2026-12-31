@@ -79,6 +79,7 @@ def plugin(bb: BbApi): Unit =
     store,
     machines,
     builds,
+    projectSettings,
     checks,
     changed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)),
     replaced = (repo, successors) => tell(ujson.Obj("repo" -> repo.id, "replaced" -> ujson.Obj.from(successors.view.mapValues(ujson.Str(_)))))

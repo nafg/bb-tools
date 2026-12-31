@@ -166,6 +166,12 @@ class ReviewCoreTest extends munit.FunSuite:
   private def added(path: String, lines: String*) =
     FileDiff(path, Vector("new file"), Vector(Hunk("", lines.zipWithIndex.map((l, i) => Row(RowKind.Added, None, Some(i + 1), l)).toVector)))
 
+  test("release notes are only taken where the project has them"):
+    def refused(notes: ReleaseNotes) = List("", "None.", "A new button").filter(notes.problemWith(_).isDefined)
+    assertEquals(refused(ReleaseNotes.Nowhere), List("A new button"))
+    assertEquals(refused(ReleaseNotes.Trailers), List("A new button"))
+    assertEquals(refused(ReleaseNotes.Paragraph), List(""))
+
   test("a question is asked about what the diff adds of its kind"):
     val code = added("src/A.scala", "/** One", "  * comment. */", "final case class A(x: Int):", "  private val top = 1", "  def f =", "    val local = 2 // why", "    local * 3")
     assertEquals(Item.of(Subject.Definitions, Vector(code)).map(_.line), Vector(3, 4, 5))

@@ -29,7 +29,7 @@ enum Listed:
   * @param changed  called with a commit that has become another on the page
   * @param replaced called with the commits that others have taken the place of, each with its successor
   */
-final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds, checks: Checks, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
+final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds, settings: SettingsByProject, checks: Checks, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
   import Commits.inTurn
 
   /** The lists shown, by the id each was given. */
@@ -106,7 +106,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
               val kept = draftFor(place, files).fold("")((_, carried) =>
                 s"\n\nThe explanation you gave before is kept. To commit, call ${Tools.AmendName} with only what is different:\n\n${ExplanationUpdate.listing(carried, Pieces.of(files))}"
               )
-              Future.successful(show(now, files) + kept)
+              settings.of(place.repo, place.base).map(s => show(now, files) + s.releaseNotes.instruction.fold("")("\n\n" + _) + kept)
           )
     }
 
@@ -133,12 +133,13 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
     for
       files   <- Rewrite.changes(machines.git(what.place), what.rewrite)
       carried <- carriedOver(what, files)
+      project <- settings.of(what.place.repo, what.place.base)
     yield
       val target = what.rewrite.target
       val fold   = if what.rewrite.changesCode then ", with what is staged folded in" else ""
       val explanation = carried match
         case Some(c) => s"Its explanation, of which ${Tools.AmendName} changes only what you give it:\n\n${ExplanationUpdate.listing(c, Pieces.of(files))}"
-        case None    => s"It has no explanation yet. Give it one with ${Tools.CommitName}, which leaves the commit's message as it is."
+        case None    => s"It has no explanation yet. Give it one with ${Tools.CommitName}, which leaves the commit's message as it is.${project.releaseNotes.instruction.fold("")("\n\n" + _)}"
       s"Commit ${target.sha.take(10)}, \"${target.subject}\"$fold.\n${show(what, files)}\n\n$explanation"
 
   /** The commit's explanation, taken over to what the commit has become. */
@@ -148,12 +149,18 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       case Some(explanation) =>
         changesOf(what.place.repo, what.rewrite.target.sha).map(before => Some(ExplanationUpdate.carry(explanation, Pieces.of(before), Pieces.of(files))))
 
-  private def listedAs(id: String): Future[Listed] =
-    listed.get(id).fold(Future.failed(Refused(s"there is no list of changes with the id $id: list them again")))(Future.successful)
+  /** What the list `id` showed. Refuses release notes, if there are any to look at, that aren't as the project wants them. */
+  private def listedIfNotesFit(id: String, releaseNotes: Option[String]): Future[Listed] =
+    listed.get(id).fold(Future.failed(Refused(s"there is no list of changes with the id $id: list them again"))) { shown =>
+      settings.of(shown.place.repo, shown.place.base).map { project =>
+        releaseNotes.flatMap(project.releaseNotes.problemWith).foreach(problem => throw Refused(refusal(Vector(problem))))
+        shown
+      }
+    }
 
   /** Commits what the list `id` showed, or explains the commit it showed anew, and says how that went. */
   def commit(id: String, input: ExplanationInput, trailers: Vector[String], disagree: Vector[Disagreement]): Future[String] =
-    listedAs(id).flatMap {
+    listedIfNotesFit(id, Some(input.releaseNotes)).flatMap {
       case shown: Listed.Existing => change(shown, Option.when(trailers.nonEmpty)(trailers), touchesMessage = false, disagree)(_ => input)
       case shown: Listed.Staged   => commitStaged(id, shown, _ => input, _ => trailers, disagree)
     }
@@ -205,7 +212,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
   /** Changes parts of the explanation of the commit the list `id` showed, and the commit itself where it has to. */
   def amend(id: String, update: ExplanationUpdate, trailers: Option[Vector[String]], disagree: Vector[Disagreement]): Future[String] =
     def updated(carried: Carried) = ExplanationUpdate(carried.explanation, update).fold(problems => throw Refused(refusal(problems)), identity)
-    listedAs(id).flatMap {
+    listedIfNotesFit(id, update.releaseNotes).flatMap {
       case shown: Listed.Staged =>
         def draft(files: Vector[FileDiff]) = draftFor(shown.place, files).getOrElse(
           throw Refused(s"that list is of a new commit: make it with ${Tools.CommitName}, or list an existing one with amend")

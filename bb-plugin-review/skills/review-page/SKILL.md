@@ -75,7 +75,8 @@ user to find costs them more than it costs you. An answer is kept as long as wha
 `bb review check <commit>` asks the questions about a commit that was made without them.
 
 The questions come from the plugin's defaults, or from `bb-review.conf` in the repository's top folder on the branch the commits go to. When
-the user wants a project to have other questions or models, change that file. The plugin's README says how.
+the user wants a project to have other questions or models, or another place for its release notes, change that file. The plugin's README says
+how.
 
 ## Land what was reviewed
 

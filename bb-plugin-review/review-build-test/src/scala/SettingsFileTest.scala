@@ -6,7 +6,8 @@ import java.nio.file.{Files, Path}
 
 class SettingsFileTest extends munit.FunSuite:
   private val defaults =
-    """models { quick = [{ model = small, effort = low }], careful = [{ model = large, effort = low }] }
+    """releaseNotes = none
+      |models { quick = [{ model = small, effort = low }], careful = [{ model = large, effort = low }] }
       |questions {
       |  one { about = commit, title = One, models = ${models.quick}, ask = "Is it one?" }
       |  two { about = tests, title = Two, models = ${models.quick}, ask = "Are they two?" }
@@ -21,8 +22,8 @@ class SettingsFileTest extends munit.FunSuite:
   private val three = Question("three", Subject.Tests, "Three", Vector(Model("large", "low")), "Are they three?")
 
   test("a project changes only what it names"):
-    val changed = settings("questions.two.enabled = false\nquestions.one.models = ${models.careful}")
-    assertEquals(changed, ProjectSettings(Vector(one.copy(models = Vector(Model("large", "low"))), three)))
+    val changed = settings("releaseNotes = trailers\nquestions.two.enabled = false\nquestions.one.models = ${models.careful}")
+    assertEquals(changed, ProjectSettings(ReleaseNotes.Trailers, Vector(one.copy(models = Vector(Model("large", "low"))), three)))
 
   test("other models under a name go to every question that refers to it"):
     assertEquals(settings("models.quick = [{ model = other, effort = high }]").questions.filterNot(_ == three).map(_.models), Vector.fill(2)(Vector(Model("other", "high"))))
@@ -36,7 +37,8 @@ class SettingsFileTest extends munit.FunSuite:
     assertEquals(problem("questions.tow.enabled = false").contains(s"${ProjectSettings.FileName}: $line"), true)
     assert(problem("questions.tow.enabled = false").contains("one, three, two"))
     assert(problem("questions.one.enable = false").contains("\"enable\""))
-    assert(problem("question.one.enabled = false").contains("models, questions"))
+    assert(problem("releaseNote = none").contains("releaseNote"))
+    assert(problem("releaseNotes = trailer").contains("paragraph"))
 
   test("the defaults that come with the plugin can be read"):
     val text = Files.readString(Path.of("bb-plugin-review/review-defaults.conf"))

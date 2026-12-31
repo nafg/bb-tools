@@ -48,11 +48,14 @@ final case class ExplanationInput(
     solution: String,
     ideas: Vector[IdeaInput],
     beforeLanding: String,
-    releaseNotes: String
+    releaseNotes: String = ""
 ) derives Reader
 
 object ExplanationInput:
   private val LongestSummary = 100
+
+  /** Whether the text of a field that can be "none" says something else. */
+  def isGiven(text: String): Boolean = !text.isBlank && !text.trim.stripSuffix(".").equalsIgnoreCase("none")
 
   /** The explanation, or everything that is wrong with it. */
   def resolve(input: ExplanationInput, pieces: Vector[Piece]): Either[Vector[String], Explanation] =
@@ -88,7 +91,7 @@ object ExplanationInput:
 
     if problems.nonEmpty then Left(problems)
     else
-      def given_(text: String) = Option(text.trim).filterNot(t => t.isEmpty || t.stripSuffix(".").equalsIgnoreCase("none"))
+      def given_(text: String) = Option(text.trim).filter(isGiven)
       Right(
         Explanation(
           input.summary.trim,

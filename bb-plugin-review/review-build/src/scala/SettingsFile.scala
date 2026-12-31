@@ -19,11 +19,11 @@ object SettingsFile:
     try
       val options = ConfigParseOptions.defaults.setOriginDescription(ProjectSettings.FileName).setClassLoader(getClass.getClassLoader)
       val config  = ConfigFactory.parseString(text, options).resolve()
-      onlyHas(config, "models", "questions")
+      onlyHas(config, "releaseNotes", "models", "questions")
       val questions = config.getConfig("questions")
       // HOCON doesn't keep the order in which the questions are written, and it has to be the same each time.
       val asked = questions.root.keySet.asScala.toVector.sorted.flatMap(name => question(name, questions))
-      Right(ProjectSettings(asked))
+      Right(ProjectSettings(oneOf(config, "releaseNotes", ReleaseNotes.values.toVector)(_.name), asked))
     catch case e: (ConfigException | Wrong) => Left(e.getMessage)
 
   /** The question with that name, unless it is turned off. */

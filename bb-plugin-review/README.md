@@ -46,6 +46,9 @@ can include the defaults and say only what is different:
 ```
 include required(classpath("review-defaults.conf"))
 
+# This project has its release notes in trailers.
+releaseNotes = trailers
+
 questions {
   # Leave a question out
   commit-is-worth-making.enabled = false
