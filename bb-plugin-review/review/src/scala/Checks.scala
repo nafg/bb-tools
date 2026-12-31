@@ -67,11 +67,7 @@ final class Checks(store: Store, models: Models, questions: (Repo, String) => Fu
     yield problem
     val disputed                      = (answered ++ earlier).distinctBy(_.id)
     def disputedIn(q: Question)       = disputed.filter(_.questionName == q.name)
-    def save(q: Question, a: Answer) =
-      val against = disputedIn(q)
-      val kept    = a.problems.map(p => against.find(_.id == p.id).getOrElse(p))
-      val merged  = kept ++ against.filterNot(p => kept.exists(_.id == p.id))
-      store.saveAnswer(repo, commit.key(q), if against.isEmpty then a else a.copy(verdict = Verdict.Fail, problems = merged))
+    def save(q: Question, a: Answer) = store.saveAnswer(repo, commit.key(q), a.withDisputed(disputedIn(q)))
 
     all.foreach(q => if disputedIn(q).nonEmpty then store.answer(repo, commit.key(q)).foreach(save(q, _)))
     val concerned = all.filterNot(q => onlyChanged && before.exists(_.key(q) == commit.key(q)))
@@ -96,7 +92,7 @@ final class Checks(store: Store, models: Models, questions: (Repo, String) => Fu
     from match
       case Nil => Future.successful(Left(problems.reverse.mkString("; ")))
       case model :: others =>
-        Future.unit.flatMap(_ => models.ask(model, prompt, Candidate.schema(asked), place)).map(Candidate.answers(asked, _, model.toString)).transformWith {
+        Future.unit.flatMap(_ => models.ask(model, prompt, Prompt.schema(asked), place)).map(Prompt.answers(asked, _, model.toString)).transformWith {
           case Success(answers) => Future.successful(Right(answers))
           case Failure(e) =>
             log(s"$model gave no answer to ${asked.map(_.name).mkString(", ")}: ${e.getMessage}")
