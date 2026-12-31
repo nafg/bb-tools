@@ -359,6 +359,7 @@ def plugin(bb: BbApi): Unit =
     }
   )
 
+  bb.http.route("GET", "/shared.js", (_: js.Dynamic) => respond(200, "text/javascript", Fs.readFileSync(s"${folder}page/shared.js", "utf8")))
   bb.http.route("GET", "/highlight.js", (_: js.Dynamic) => respond(200, "text/javascript", Fs.readFileSync(s"${folder}node_modules/@highlightjs/cdn-assets/highlight.min.js", "utf8")))
   val workload = Workload(bb)
   bb.http.route("GET", "/work", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/work.html", "utf8")))

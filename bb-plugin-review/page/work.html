@@ -53,6 +53,7 @@ footer { height: 48px; }
   <footer></footer>
 </div>
 <script type="module">
+import { ask, esc, isSensitive } from './shared.js';
 // The address says what is shown: ?group= one group of projects, ?from= only emails from that domain, ?show=1 as others may see it.
 const asked = new URLSearchParams(location.search);
 const forOthers = asked.has('show');
@@ -61,14 +62,7 @@ let open = [], emails = [], leftOut = new Set(), closed = null, commits = null, 
 const $ = id => document.getElementById(id);
 // In bb the page is in an iframe.
 $('own-window').hidden = window === top;
-const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const count = (n, word) => `${n.toLocaleString()} ${n === 1 ? word : word === 'piece of work' ? 'pieces of work' : word + 's'}`;
-const ask = async (path, body) => {
-  const answer = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const value = await answer.json();
-  if (!answer.ok) throw new Error(value.error);
-  return value;
-};
 const ago = at => {
   const days = Math.floor((Date.now() - at) / 864e5);
   return days < 1 ? 'today' : days < 14 ? count(days, 'day') : days < 60 ? count(Math.round(days / 7), 'week') : count(Math.round(days / 30), 'month');
@@ -80,7 +74,6 @@ const markdown = s => s.split('\n').map(l => l.trim()).filter(Boolean).map(l => 
 }).join('').replace(/<\/ul><ul>/g, '');
 
 const groupOf = t => t.project.split(' - ')[0];
-const isSensitive = words => /secur|\bCVE\b|\btokens?\b|\bXSS\b|password|credential|vulnerab|break out of|escape data/i.test(words);
 // Threads that only check or serve another one aren't work of their own.
 const isHelper = t => /^(skills reviewer|recap worker|release )/i.test(t.title) || !t.title;
 const threadOf = id => open.find(t => t.id === id) ?? closed?.find(t => t.id === id);
