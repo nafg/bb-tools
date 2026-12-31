@@ -29,9 +29,9 @@ Threads that only serve another one, such as reviewers and releases, aren't show
 
 Emails come from the AgentMail plugin, briefs from Thread Summaries and steps from Plan Progress. Without one of them, that part is missing.
 
-"Show to others" opens it by itself, narrowed to the chosen projects and to emails from the chosen domain. It leaves out briefs, notes on emails,
-threads whose title says that they are about security, and those that you chose to leave out, with everything under them. Look it over first:
-titles are shown as they are.
+In bb it is a panel, and "Open in its own window" opens it in the browser. "Show to others" does that too, narrowed to the chosen projects
+and to emails from the chosen domain. It leaves out briefs, notes on emails, threads whose title says that they are about security, and
+those that you chose to leave out, with everything under them. Look it over first: titles are shown as they are.
 
 ## Install
 

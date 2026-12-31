@@ -14,6 +14,7 @@ a { color: inherit; } button, select, input { font: inherit; color: inherit; }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
 header { background: var(--head); color: #fff; padding: 28px 0 72px; }
 h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 6px; font-weight: 650; }
+#own-window { float: right; margin: 4px 0 0 16px; border: 1px solid #ffffff66; border-radius: 8px; padding: 5px 12px; font-size: 14px; text-decoration: none } #own-window[hidden] { display: none } #own-window:hover { background: #ffffff1f }
 header p { margin: 0; color: #cfdae6; font-size: 16px; }
 .numbers { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px #0f192614; margin-top: -48px; }
 .numbers div { padding: 18px 22px; border-left: 1px solid var(--line); } .numbers div:first-child { border: 0; }
@@ -44,7 +45,7 @@ h2 { font-size: 19px; letter-spacing: -.01em; margin: 34px 0 10px; font-weight: 
 footer { height: 48px; }
 @media (max-width: 700px) { .wrap { padding: 0 14px; } .numbers { grid-template-columns: 1fr 1fr; } .numbers div { padding: 12px 16px; border: 0; } h1 { font-size: 24px; } .row { grid-template-columns: 22px minmax(0, 1fr); padding-right: 12px; padding-left: calc(6px + var(--depth, 0) * 14px); } .facts { grid-column: 2; text-align: left; } .facts > * { margin: 0 12px 0 0; } .under { grid-column: 2; } .more { padding-left: 34px; } }
 </style>
-<header><div class="wrap"><h1 id="heading"></h1><p id="lead">Reading your threads…</p></div></header>
+<header><div class="wrap"><a id="own-window" href="work" target="_blank" hidden>Open in its own window</a><h1 id="heading"></h1><p id="lead">Reading your threads…</p></div></header>
 <div class="wrap">
   <div class="numbers" id="numbers"></div>
   <div class="tools" id="tools"></div>
@@ -58,6 +59,8 @@ const forOthers = asked.has('show');
 let group = asked.get('group') ?? '', from = asked.get('from') ?? '', only = '', text = '';
 let open = [], emails = [], leftOut = new Set(), closed = null, commits = null, steps = {}, unfolded = new Set(), opened = new Map();
 const $ = id => document.getElementById(id);
+// In bb the page is in an iframe.
+$('own-window').hidden = window === top;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const count = (n, word) => `${n.toLocaleString()} ${n === 1 ? word : word === 'piece of work' ? 'pieces of work' : word + 's'}`;
 const ask = async (path, body) => {
