@@ -141,7 +141,8 @@ def plugin(bb: BbApi): Unit =
         text("commit").getOrElse(throw Refused("which commit is it about?")),
         text("path"),
         input.obj.get("line").flatMap(l => l.numOpt.map(_.toInt).orElse(l.strOpt.flatMap(_.toIntOption))),
-        text("text").getOrElse(throw Refused("what is the concern?"))
+        text("text").getOrElse(throw Refused("what is the concern?")),
+        fromAgent = input.obj.get("own").flatMap(_.boolOpt).getOrElse(false)
       )
     )
   }
@@ -178,7 +179,7 @@ def plugin(bb: BbApi): Unit =
     """bb review list [--amend COMMIT | --commit COMMIT] [--folder PATH]
       |bb review commit FILE   (the input of review_commit, as JSON)
       |bb review amend FILE    (the input of review_amend, as JSON)
-      |bb review concern COMMIT TEXT [--path FILE] [--line NUMBER] [--folder PATH]  (puts what the user said on the page)
+      |bb review concern COMMIT TEXT [--path FILE] [--line NUMBER] [--own] [--folder PATH]  (puts on the page what the user said, or with --own what you have a doubt about)
       |bb review land [--check] [--prepared] [--folder PATH]
       |bb review schema        (what the JSON of commit and amend has to be)
       |bb review build COMMIT [--folder PATH]  (compiles it again)
@@ -211,7 +212,7 @@ def plugin(bb: BbApi): Unit =
               case Failure(e)     => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}"))
             }
           case "concern" :: commit :: text :: rest =>
-            val input = ujson.Obj("commit" -> commit, "text" -> text)
+            val input = ujson.Obj("commit" -> commit, "text" -> text, "own" -> rest.contains("--own"))
             List("path", "line", "folder").foreach(name => option(s"--$name", rest).foreach(input(name) = _))
             recordConcern(thread, input)
           case "land" :: rest =>

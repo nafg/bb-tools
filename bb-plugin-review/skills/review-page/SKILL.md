@@ -49,14 +49,20 @@ to `review_list_changes`.
 
 When an answer you give the user would help anyone who reviews the commit, put it on the page as a note as well.
 
-## The user's concerns
+## Concerns
 
 Each block, and the message, is approved, or the user has a concern with it, or it hasn't been reviewed. The user can write a concern on the
 page, which sends it to you. Or they tell you while they read, mostly by voice. Then the first thing to do is to call `review_concern` with the
 commit, the file, a line of the part they mean, and what they said, so that they see it appear where it belongs. If you can't tell which part
 they mean, ask. Then act on it: change the commit, or answer. `bb review concern` does the same.
 
-Once the part has changed, its concern is gone from the page, and the user reviews it anew.
+Put your own concerns there too, with `own`: a decision in the code that you aren't sure of, or a problem you see and can't settle yourself.
+Say what the user has to decide, what speaks for each way, and what you would do, so that they can answer without the chat. Each goes beside
+the code it is about, right after you commit. What the user only has to know is a note, not a concern. When you hand over the page, say how
+many concerns of yours are waiting there.
+
+A concern is settled when the user approves the part as it is, or when the part changes. A part that changed is without its concerns, and the
+user reviews it anew.
 
 ## The checks
 

@@ -78,6 +78,7 @@ a.y:hover { color: var(--accent); text-decoration-color: var(--accent) }
 .note { position: absolute; left: 0; right: 0; font-size: 15px; line-height: 1.55; padding: 0 0 0 18px; border-left: 2px solid var(--accent) }
 .note.look { border-color: var(--look); background: var(--lookbg); padding: 12px 16px 12px 18px; border-radius: 0 8px 8px 0 }
 .say { padding: 3px 10px; border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; font-size: 14px } .say:hover { border-color: var(--look) } .message .say { padding: 5px 12px }
+nav .open { color: var(--look) }
 .concern .say { border-color: var(--look); color: var(--look) }
 .said, .writing { max-width: 76ch; padding: 10px 16px; border-left: 2px solid var(--look); font: 15px/1.55 system-ui, sans-serif; white-space: normal } .said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
 .code > .said, .code > .writing { margin: 0 16px 12px } .message > .said, .message > .writing { margin: 0 0 14px }
@@ -213,10 +214,11 @@ function messageHtml() {
     + (C.beforeLanding ? `<p><span class="also">Before this lands:</span> ${prose(C.beforeLanding)}</p>` : '') + (C.releaseNotes ? `<p><span class="also">Release notes:</span> ${prose(C.releaseNotes)}</p>` : '') + (C.trailers.length ? `<p>${C.trailers.map(prose).join('<br>')}</p>` : '');
 }
 
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 function buildHtml(b) {
   const compile = '<button class="compile">Compile it</button>';
   if (!b) return `<div class="build">Not compiled yet, so the code has no links. ${compile}</div>`;
-  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`, inCommit = new Set(C.page.ideas.flatMap(i => i.blocks.map(x => x.path)));
+  const inCommit = new Set(C.page.ideas.flatMap(i => i.blocks.map(x => x.path)));
   const problem = d => `<div class="problem ${esc(d.severity)}"><button data-path="${esc(d.path)}" data-line="${d.line - 1}">${esc(d.path)}:${d.line}</button><pre>${esc(d.message)}</pre></div>`;
   const mine = b.diagnostics.filter(d => inCommit.has(d.path)), others = b.diagnostics.filter(d => !inCommit.has(d.path));
   if (b.state === 'running') {
@@ -266,7 +268,7 @@ function drawConcerns() {
   const typing = document.activeElement?.closest?.('.writing'), i = typing && writings.findIndex(w => w.element === typing), selection = typing && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   $$('.said, .writing').forEach(e => e.remove());
   const add = (what, name, html) => { const spot = spotFor(what); if (!spot) return null; const e = document.createElement('div'); e.className = name; e.innerHTML = html; spot.parent.insertBefore(e, spot.before); return e };
-  for (const c of C.concerns) add(c, 'said', `<div class="meta">You said, ${new Date(c.at).toLocaleString()}</div><p>${esc(c.text)}</p>`);
+  for (const c of C.concerns) add(c, 'said', `<div class="meta">${c.fromAgent ? 'The agent asks' : 'You said'}, ${new Date(c.at).toLocaleString()}</div><p>${esc(c.text)}</p>`);
   for (const w of writings) if (w.repo === at.repo) {
     w.element = add(w, 'writing', `<textarea aria-label="Concern" placeholder="What is your concern with ${w.key === C.messageKey ? 'this commit' : 'this'}?"></textarea><div><button class="send">Send</button><button class="cancel">Cancel</button><span class="meta">${esc(w.problem ?? '')}</span></div>`);
     if (!w.element) continue;
@@ -315,15 +317,16 @@ async function land(folder) {
   if (!r?.ok) { const why = (await r?.json().catch(() => null))?.error; delete askedUpTo[folder]; drawNav(); alert(`The thread could not be asked to land them${why ? `: ${why}` : '.'}`) }
 }
 
+const concernCountHtml = concerns => concerns ? `<span class="open">${count(concerns, 'concern')}</span>` : '';
 function drawNav() {
   const entry = c => { const left = c.keys.filter(k => !c.ticked.includes(k)).length, done = !left;
     const state = {running: 'compiling', queued: 'waiting', failed: 'does not compile'}[c.build];
-    return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="mark">${done ? '✓' : ''}</span><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : done ? '' : `${left} left`}</small></button></li>` };
+    return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="mark">${done ? '✓' : ''}</span><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : concernCountHtml(c.concerns.filter(k => !c.ticked.includes(k)).length) || (done ? '' : `${left} left`)}</small></button></li>` };
   // Work can be spread over several repositories, each with commits that land by themselves.
   const folders = [...Map.groupBy(T.commits, c => c.folder)];
   const commits = folders.map(([folder, list]) => (folders.length > 1 ? `<h3>${esc(list[0].repoName)}</h3>` : '') + `<ol>${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
-  const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length, concerns = x.blocks.filter(b => hasConcern(b.key)).length;
-    return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${concerns ? `${concerns} concern${concerns === 1 ? '' : 's'}` : left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
+  const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length, concerns = C.concerns.filter(c => !ticked.has(c.key) && x.blocks.some(b => b.key === c.key)).length;
+    return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${concernCountHtml(concerns) || (left && left < x.blocks.length ? `${left} left` : '')}</small></button></li>` }).join('') : '';
   const top = $('nav').scrollTop;
   $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}<p class="others"><a href="?">Other threads</a></p>`;
   $('nav').scrollTop = top;
@@ -460,7 +463,7 @@ async function start() {
   if (!query.get('thread')) {
     const {threads, away} = await get('threads', {}); document.title = 'Review'; $('nav').remove(); $('.layout').style.display = 'block';
     const under = above => threads.filter(t => t.above === above).sort((a, b) => b.last - a.last);
-    const list = ts => ts.length ? `<ul class="threads">${ts.map(t => `<li><a href="?thread=${esc(t.thread)}">${esc(t.title || t.thread)}</a> <span class="meta">${t.commits} commit${t.commits === 1 ? '' : 's'}, ${new Date(t.last).toLocaleDateString()}</span>${list(under(t.thread))}</li>`).join('')}</ul>` : '';
+    const list = ts => ts.length ? `<ul class="threads">${ts.map(t => `<li><a href="?thread=${esc(t.thread)}">${esc(t.title || t.thread)}</a> <span class="meta">${count(t.commits, 'commit')}, ${new Date(t.last).toLocaleDateString()}</span>${list(under(t.thread))}</li>`).join('')}</ul>` : '';
     const projects = Object.groupBy(under(null), t => t.project);
     $('main').innerHTML = `<h1>Threads with commits that haven't landed</h1>` + (Object.entries(projects).map(([name, ts]) => `<h2>${esc(name)}</h2>${list(ts)}`).join('') || '<p>None.</p>') + (away.length ? `<p class="meta">Not connected, so its threads are missing here: ${away.map(esc).join(', ')}</p>` : '');
     return;

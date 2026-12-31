@@ -454,6 +454,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "explained" -> page.explained,
         "keys"      -> keys,
         "ticked"    -> store.ticked(place.repo, keys).toVector,
+        "concerns"  -> store.concerns(place.repo, keys).map(_.key),
         "build"     -> store.build(place.repo, commit.sha).fold(ujson.Null)(b => ujson.Str(b.state.name))
       )
     }

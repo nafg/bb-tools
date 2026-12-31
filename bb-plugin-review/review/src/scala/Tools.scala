@@ -27,9 +27,9 @@ object Tools:
       "explanation. The files in the worktree aren't touched. Every change has to be in an idea at the end; the list says which aren't yet."
 
   val ConcernDescription =
-    "Writes down, on the review page, a concern that the user tells you about a commit, beside the code it is about. The user may be talking " +
-      "while reading the page, and sees it appear there. Call it as soon as the user has said it, before you act on it, in the user's words " +
-      "without the filler. Never for a concern of your own."
+    "Writes a concern with a commit on the review page, beside the code it is about, where the user sees it appear. When the user tells you " +
+      "one, call this as soon as they have said it, before you act on it, in their words without the filler. With own, it is a concern of yours: a doubt or " +
+      "a decision in the code that you need the user's answer to."
 
   val LandDescription =
     "Moves the branch that this one goes to, such as master, forward over this branch's commits, from the first one on, as far as the user has " +
@@ -57,7 +57,8 @@ object Tools:
     "commit" -> typed("string", "The commit it is about."),
     "path"   -> typed("string", "The file it is about, from the repository's top folder. Leave it out if it is about the commit as a whole."),
     "line"   -> typed("integer", "A line of that file it is about, counted in the file as the commit leaves it. Needed when the commit changes the file in several places."),
-    "text"   -> typed("string", "The concern."),
+    "text"   -> typed("string", "The concern. For one of your own: what the user has to decide, what speaks for each way, and what you would do."),
+    "own"    -> typed("boolean", "True when it is your concern, not the user's."),
     "folder" -> typed("string", "The worktree of the commit, as an absolute path. Only needed when it isn't the thread's own.")
   )
 

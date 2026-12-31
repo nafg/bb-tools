@@ -31,11 +31,11 @@ enum BuildState(val name: String):
 /** @param why what went wrong when there is no result */
 final case class Build(state: BuildState, why: String, diagnostics: Vector[Diagnostic])
 
-/** Something the user isn't happy with.
+/** Something about a commit that isn't settled: the user isn't happy with it, or the agent that made it has a doubt.
   *
   * @param key the block it is about, or the commit's message, as ticks name them
   */
-final case class Concern(key: String, text: String, at: Double) derives ReadWriter
+final case class Concern(key: String, text: String, at: Double, fromAgent: Boolean = false) derives ReadWriter
 
 /** A place in the code where a symbol is written; `line` counts from 0. */
 final case class Mention(path: String, occurrence: Occurrence)
