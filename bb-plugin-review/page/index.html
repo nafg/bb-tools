@@ -393,7 +393,7 @@ function listen(again) {
 
 async function start() {
   if (!query.get('thread')) {
-    const threads = await get('threads', {}); document.title = 'Review'; $('.layout').style.display = 'block';
+    const threads = await get('threads', {}); document.title = 'Review'; $('nav').remove(); $('.layout').style.display = 'block';
     $('main').innerHTML = `<h1>Threads with commits to review</h1><ul>${threads.map(t => `<li><a style="color:inherit" href="?thread=${esc(t.thread)}">${esc(t.title)}</a> <span class="meta">${esc(t.folder)}</span></li>`).join('')}</ul>`;
     return;
   }
