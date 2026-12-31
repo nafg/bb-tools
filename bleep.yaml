@@ -374,6 +374,43 @@ projects:
     - template-common
     - template-js
     folder: ./bb-plugin-goals/goals-app
+  review-core:
+    cross:
+      jvm3:
+        extends:
+        - template-common
+        - template-jvm
+      js3:
+        extends:
+        - template-common
+        - template-js
+    dependencies:
+    - com.lihaoyi::upickle:4.4.3
+    folder: ./bb-plugin-review/review-core
+  review-core-test:
+    dependsOn: review-core
+    extends: template-core-test
+    folder: ./bb-plugin-review/review-core-test
+  review:
+    dependsOn:
+    - bb-plugin-facades
+    - review-core
+    extends:
+    - template-common
+    - template-js
+    folder: ./bb-plugin-review/review
+  # Speaks BSP to a project's build tool and reads the SemanticDB files it writes. The plugin runs it as a program.
+  review-build:
+    dependsOn: review-core
+    extends:
+    - template-common
+    - template-jvm
+    dependencies:
+    - ch.epfl.scala:bsp4j:2.1.1
+    - org.scalameta::semanticdb-shared:4.17.4
+    folder: ./bb-plugin-review/review-build
+    platform:
+      mainClass: reviewbuild.main
 templates:
   template-jvm:
     platform:
