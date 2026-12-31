@@ -32,8 +32,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
 main { padding: 32px 40px 60vh 36px; min-width: 0 }
 h1 { font-size: 28px; line-height: 1.25; margin: 0 0 8px; text-wrap: balance }
 .meta { color: var(--dim); font-size: 13px }
-.head { display: flex; gap: 24px; align-items: flex-start } .head > div { max-width: 76ch; flex: 1 }
-.message { max-width: 76ch; margin: 24px 0 0; overflow-wrap: anywhere } .message p { margin: 0 0 16px } .message pre { font: inherit; white-space: pre-wrap; margin: 0 }
+.message { max-width: calc(76ch + 50px); margin: 10px 0 0; padding: 20px 24px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow-wrap: anywhere }
+.message header { display: flex; gap: 24px; align-items: flex-start; margin: 0 0 18px } .message h1 { flex: 1; margin: 0 } .message p { margin: 0 0 16px } .message pre { font: inherit; white-space: pre-wrap; margin: 0 0 12px }
 .message ul { margin: 0 0 16px; padding-left: 22px } .message li { margin: 0 0 8px } .message li button { vertical-align: top } .message li button:hover { color: var(--accent) }
 .also { font-weight: 600 }
 .build { margin: 20px 0 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 14px; max-width: 76ch }
@@ -228,8 +228,8 @@ const stepped = n => { const i = T.commits.indexOf(at); return i < 0 ? null : T.
 function drawCommit() {
   const [subject] = C.message.split('\n'), before = stepped(-1), after = stepped(1);
   document.title = subject;
-  $('main').innerHTML = `<div class="head"><div><h1>${esc(subject)}</h1><div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div></div>${tickBox([C.messageKey], 'Message viewed')}</div>
-    <div class="message">${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div>${mapHtml(C.page.ideas)}`
+  $('main').innerHTML = `<div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div>
+    <div class="message"><header><h1>${esc(subject)}</h1>${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div>${mapHtml(C.page.ideas)}`
     + C.page.ideas.map((x, i) => `<section id="s${i}"><header><h2>${C.page.explained ? `${i + 1}. ${esc(x.title)}` : pathHtml(x.title)}</h2>${tickBox(x.blocks.map(b => b.key), '')}</header>${x.short ? `<p class="short">${prose(x.short)}</p>` : ''}${x.blocks.map(b => blockHtml(b, x.notes)).join('')}</section>`).join('')
     + `<div class="next">${before ? `<button data-commit="${before.sha}"><small>Previous commit</small>${esc(before.subject)}</button>` : ''}${after ? `<button class="on" data-commit="${after.sha}"><small>Next commit</small>${esc(after.subject)}</button>` : ''}</div>`;
   $$('main details').forEach(d => d.addEventListener('toggle', place));
