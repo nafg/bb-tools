@@ -154,6 +154,8 @@ trait BbTerminalsArea extends js.Object:
 
 @js.native
 trait BbSystemArea extends js.Object:
+  /** bb's configuration; `serverAccess.providers` are the ways to reach this server from elsewhere, each with its `availability`. */
+  def config(): js.Promise[js.Dynamic] = js.native
   /** args: { file: Blob, prompt?, signal? }; resolves { text }. Files cap at 25 MiB. */
   def transcribeVoice(args: js.Any): js.Promise[js.Dynamic] = js.native
 

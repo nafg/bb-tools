@@ -192,23 +192,24 @@ def plugin(bb: BbApi): Unit =
           case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema), indent = 2)))
           case "build" :: revision :: rest =>
             answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
-              Git(place.folder).resolve(revision).map {
+              Git(place.folder).resolve(revision).flatMap {
                 case Some(sha) =>
                   builds.request(place, sha)
-                  s"Compiling ${sha.take(10)}: ${commits.pageAddress(place, sha)}"
+                  commits.pageAddress(place, sha).map(page => s"Compiling ${sha.take(10)}: $page")
                 case None => throw Refused(s"there is no commit $revision")
               }
             })
           case "check" :: revision :: rest =>
             answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
               Git(place.folder).resolve(revision).map(_.getOrElse(throw Refused(s"there is no commit $revision"))).flatMap(sha =>
-                commits.check(place, sha).map(problems =>
-                  (if problems.isEmpty then "The checks found nothing that is still open." else Checks.listing(problems)) + s"\n\nIts page: ${commits.pageAddress(place, sha)}"
-                )
+                for
+                  problems <- commits.check(place, sha)
+                  page     <- commits.pageAddress(place, sha)
+                yield (if problems.isEmpty then "The checks found nothing that is still open." else Checks.listing(problems)) + s"\n\nIts page: $page"
               )
             })
           case "page" :: Nil =>
-            Future.successful(Right(s"${bb.server.loopbackBaseUrl}/api/v1/plugins/${bb.pluginId}/http/page?thread=$thread"))
+            answer(commits.pageAddress(thread))
           case _ => Future.successful(Left(usage))
         done.map {
           case Right(text)   => js.Dynamic.literal("exitCode" -> 0, "stdout" -> s"$text\n")

@@ -45,8 +45,17 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   /** The files each commit changed, for the commits last shown. */
   private val changes = mutable.LinkedHashMap.empty[String, Vector[FileDiff]]
 
-  def pageAddress(place: Place, sha: String): String =
-    s"${bb.server.loopbackBaseUrl}/api/v1/plugins/${bb.pluginId}/http/page?thread=${place.thread}&repo=${place.repo.id}&commit=$sha"
+  /** The address of a thread's page. It works from anywhere when bb has remote access, and on this machine otherwise. */
+  def pageAddress(thread: String): Future[String] =
+    bb.sdk.system.config().toFuture.map { config =>
+      val public = config.serverAccess.providers.asInstanceOf[js.Array[js.Dynamic]].iterator
+        .filter(p => Dyn.str(p.availability.status) == "available").map(p => Dyn.str(p.availability.serverUrl)).find(_.nonEmpty)
+      s"${public.getOrElse(bb.server.loopbackBaseUrl)}/api/v1/plugins/${bb.pluginId}/http/page?thread=$thread"
+    }
+
+  def pageAddress(place: Place, sha: String): Future[String] = pageAddress(place.thread).map(atCommit(_, place, sha))
+
+  private def atCommit(page: String, place: Place, sha: String) = s"$page&repo=${place.repo.id}&commit=$sha"
 
   // Where a thread commits
 
@@ -175,6 +184,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
           s"then ${Tools.AmendName} with only what is different. If one is wrong, or fixing it isn't worth it, say why in disagree; the user will see that. " +
           s"If nothing has to be fixed, call ${Tools.AmendName} with the id $id and disagree. The rest of your explanation is kept."
       )
+      page <- pageAddress(place.thread)
       _    <- stagedFiles
       _    <- git.commit(draft.candidate.message)
       sha  <- git.resolve("HEAD").map(_.getOrElse(throw Refused("git committed nothing")))
@@ -185,7 +195,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       builds.request(place, sha)
       changed(place.repo, sha)
       val hooks = if made == tree then "" else " A commit hook changed what was committed, so parts of it may show on the page as not explained."
-      s"Committed ${sha.take(10)}, \"${info.subject}\".$hooks Its page: ${pageAddress(place, sha)}"
+      s"Committed ${sha.take(10)}, \"${info.subject}\".$hooks Its page: ${atCommit(page, place, sha)}"
 
   /** Changes parts of the explanation of the commit the list `id` showed, and the commit itself where it has to. */
   def amend(id: String, update: ExplanationUpdate, trailers: Option[Vector[String]], disagree: Vector[Disagreement]): Future[String] =
@@ -240,6 +250,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
         s"nothing was changed, because the checks found this:\n\n${Checks.listing(problems)}\n\nFix what is right, stage it and list the commit again. " +
           "If one is wrong, or fixing it isn't worth it, make the same call again with why in disagree; the user will see that."
       )
+      page <- pageAddress(place.thread)
       _    <- if stays then Future.unit else unchanged
       made <- if stays then Future.successful(Vector.empty) else Rewrite.carryOut(git, rewrite, message)
     yield
@@ -254,7 +265,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
       val after = if made.length > 1 then s" The ${made.length - 1} after it have new ids too; their content and explanations are kept." else ""
       val notes = if lost.isEmpty then "" else s" These notes are gone, because their line is: ${lost.map(n => s"\"${n.line}\"").mkString(", ")}."
       (if made.isEmpty then s"Updated the explanation of ${sha.take(10)}; the commit is as it was." else s"Commit ${target.sha.take(10)} is now ${sha.take(10)}.$after") +
-        s"$notes Its page: ${pageAddress(place, sha)}" +
+        s"$notes Its page: ${atCommit(page, place, sha)}" +
         (if problems.isEmpty then "" else s"\n\nThe checks found this in it. Fix or answer it with ${Tools.AmendName}:\n\n${Checks.listing(problems)}")
 
   private def refusal(problems: Vector[String]) = s"nothing was recorded, because:\n${problems.map(p => s"- $p").mkString("\n")}"
