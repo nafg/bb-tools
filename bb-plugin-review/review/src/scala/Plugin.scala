@@ -1,7 +1,7 @@
 package review
 
 import bbplugin.{BbApi, Dyn}
-import reviewcore.Question
+import reviewcore.ProjectSettings
 
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
@@ -45,38 +45,26 @@ def plugin(bb: BbApi): Unit =
       "checks" -> js.Dynamic.literal(
         "type"        -> "boolean",
         "label"       -> "Check commits",
-        "description" -> "Other models answer questions about each commit before it is made. The questions are in the plugin's questions.md.",
+        "description" -> s"Other models answer questions about each commit before it is made. A project's ${ProjectSettings.FileName} says which; without one, the plugin's ${ProjectSettings.DefaultsFileName}.",
         "default"     -> true
-      ),
-      "off" -> js.Dynamic.literal(
-        "type"        -> "string",
-        "label"       -> "Questions not to ask",
-        "description" -> "Their ids, such as K3, D4.",
-        "default"     -> ""
       )
     )
   )
   var where                          = Set.empty[String]
-  var questionsOff                   = Set.empty[String]
   var checking                       = false
   def names(value: js.Dynamic)       = Dyn.str(value).split(',').map(_.trim).filter(_.nonEmpty).toSet
   def read(values: js.Dynamic): Unit =
     where = names(values.where)
-    questionsOff = names(values.off)
     checking = values.checks.asInstanceOf[Boolean]
   settings.get().toFuture.foreach(read)
   settings.onChange((now, _) => read(now))
   def isOn(thread: String, project: String) = where("*") || where(thread) || where(project)
 
+  val projectSettings = SettingsByProject(machines, folder.stripSuffix("/"))
   val checks = Checks(
     store,
     Models(machines, atOnce = 8),
-    () =>
-      if !checking then Vector.empty
-      else
-        Question.parse(Fs.readFileSync(s"${folder}questions.md", "utf8")) match
-          case Right(questions) => questions.filterNot(q => questionsOff(q.id))
-          case Left(problem)    => throw Refused(s"the checks' questions.md can't be read: $problem"),
+    (repo, base) => if checking then projectSettings.of(repo, base).map(_.questions) else Future.successful(Vector.empty),
     bb.log.warn(_)
   )
 

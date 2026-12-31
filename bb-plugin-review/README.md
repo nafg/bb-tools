@@ -34,14 +34,43 @@ compiling, a machine needs Java 17 or later, or [mise](https://mise.jdx.dev) to 
 ## Settings
 
 - **Where agents commit with the review tools:** project names and thread ids, or `*`. A thread gets the tools when its next session starts.
-- **Check commits:** whether other models check each commit before it is made. The commit's diff goes to the makers of the models that
-  `questions.md` names.
-- **Questions not to ask:** ids from `questions.md`.
+- **Check commits:** whether other models check each commit before it is made. The commit's diff goes to the makers of the models that the
+  project's questions name.
+
+### Per project
+
+A project says how its commits are reviewed in `bb-review.conf`, in the top folder of its repository. Without that file it gets the plugin's
+`review-defaults.conf`, which has all the questions and explains each setting. The file is [HOCON](https://github.com/lightbend/config), so it
+can include the defaults and say only what is different:
+
+```
+include required(classpath("review-defaults.conf"))
+
+questions {
+  # Leave a question out
+  commit-is-worth-making.enabled = false
+  # Ask stronger models, by a name that the defaults have for them
+  comment-is-true.models = ${models.careful}
+  # Ask one of its own
+  sql-is-portable {
+    about = definitions
+    title = "Does the SQL work on every database?"
+    models = ${models.quick}
+    ask = "Does a new query use something that only PostgreSQL has?"
+  }
+}
+
+# Other models for every question that refers to ${models.quick}
+models.quick = [{ model = sonnet, effort = low }]
+```
+
+A file that doesn't include the defaults has only its own questions.
+
+The plugin reads the file from the branch that the commits go to, such as `master`, not from the worktree. So a change applies to every
+branch as soon as it lands, and a commit can't change the questions that it is asked itself. While the file has a mistake, no commit is made,
+and the agent is told the mistake and its line.
 
 ## The checks
-
-`questions.md` has the questions, what each is about, and which model answers it. The plugin reads the file each time, so an edit applies to
-the next commit. A question that is often wrong can be reworded or given a stronger model there.
 
 A commit isn't made while a problem is open. The author fixes it or says why not, and the page shows the reason. When no model answers, the
 commit goes ahead, and the page says which questions weren't answered.
@@ -65,7 +94,7 @@ themselves.
 ## Parts
 
 - `review-core`: diffs, ideas, messages, blocks and questions, without any input or output
-- `review-build`: a JVM program that compiles over BSP and reads the SemanticDB files
+- `review-build`: a JVM program that compiles over BSP and reads the SemanticDB files and the settings of projects
 - `review`: the plugin's part in bb's server
 - `review-host`: its part on each machine, which runs git, the models and `review-build` there
 - `review-machine`: what those two have in common, such as the calls from one to the other

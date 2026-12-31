@@ -14,11 +14,11 @@ final class Models(machines: Machines, atOnce: Int)(using ExecutionContext):
   private var free      = atOnce
   private val waiting   = mutable.Queue.empty[Promise[Unit]]
 
-  /** Asks a model, named with its effort, to answer in the form of the schema. It can read the place's git repository. */
-  def ask(choice: String, prompt: String, schema: ujson.Value, place: Place): Future[ujson.Value] =
+  /** Asks a model to answer in the form of the schema. It can read the place's git repository. */
+  def ask(model: Model, prompt: String, schema: ujson.Value, place: Place): Future[ujson.Value] =
     val turn = Promise[Unit]()
     if free > 0 then { free -= 1; turn.success(()) } else waiting.enqueue(turn)
-    turn.future.flatMap(_ => machines.call(place.repo.machine, Calls.ask, Calls.Ask(choice, prompt, ujson.write(schema), place.folder))).andThen { _ =>
+    turn.future.flatMap(_ => machines.call(place.repo.machine, Calls.ask, Calls.Ask(model, prompt, ujson.write(schema), place.folder))).andThen { _ =>
       if waiting.isEmpty then free += 1 else waiting.dequeue().success(())
     }
 
@@ -27,18 +27,18 @@ final case class Disagreement(problem: String, why: String) derives upickle.defa
 
 /** Has commits judged by models that didn't write them.
   *
-  * @param questions the questions to ask, as they are now
+  * @param questions the questions to ask of a repository's commits that go to a branch
   */
-final class Checks(store: Store, models: Models, questions: () => Vector[Question], log: String => Unit)(using ExecutionContext):
+final class Checks(store: Store, models: Models, questions: (Repo, String) => Future[Vector[Question]], log: String => Unit)(using ExecutionContext):
   /** Why a question has no answer, by what it was asked about. */
   private val unanswered = mutable.Map.empty[String, String]
 
-  /** The questions that apply to a commit, each with its answer if there is one, or else with why there is none if it was asked. */
-  def of(repo: Repo, commit: Candidate): Vector[(Question, Either[Option[String], Answer])] =
-    commit.applicable(questions()).map { q =>
+  /** The questions that apply to a commit that goes to `base`, each with its answer if there is one, or else with why there is none if it was asked. */
+  def of(repo: Repo, base: String, commit: Candidate): Future[Vector[(Question, Either[Option[String], Answer])]] =
+    questions(repo, base).map(commit.applicable(_).map { q =>
       val key = commit.key(q)
       q -> store.answer(repo, key).toRight(unanswered.get(key))
-    }
+    })
 
   /** Asks the questions that have no answer yet. Returns the problems still open in the answers to all but those left out by `onlyChanged`.
     *
@@ -48,8 +48,12 @@ final class Checks(store: Store, models: Models, questions: () => Vector[Questio
     * @param makeCommit  makes the commit in git for the models to read, if there is anything to ask
     */
   def ask(place: Place, commit: Candidate, before: Option[Candidate], onlyChanged: Boolean, disagree: Vector[Disagreement])(makeCommit: => Future[String]): Future[Vector[Problem]] =
+    questions(place.repo, place.base).flatMap(all => askThose(commit.applicable(all), place, commit, before, onlyChanged, disagree)(makeCommit))
+
+  private def askThose(all: Vector[Question], place: Place, commit: Candidate, before: Option[Candidate], onlyChanged: Boolean, disagree: Vector[Disagreement])(
+      makeCommit: => Future[String]
+  ): Future[Vector[Problem]] =
     val repo     = place.repo
-    val all      = commit.applicable(questions())
     val answered = disagree.map(d => store.problem(repo, d.problem).getOrElse(throw Refused(s"no check found a problem ${d.problem}")).copy(disagree = Some(d.why)))
     val earlier = for
       b       <- before.toVector
@@ -62,7 +66,7 @@ final class Checks(store: Store, models: Models, questions: () => Vector[Questio
         case _               => commit.files.exists(f => problem.where.contains(f.path))
     yield problem
     val disputed                      = (answered ++ earlier).distinctBy(_.id)
-    def disputedIn(q: Question)       = disputed.filter(_.id.startsWith(s"${q.id}-"))
+    def disputedIn(q: Question)       = disputed.filter(_.questionName == q.name)
     def save(q: Question, a: Answer) =
       val against = disputedIn(q)
       val kept    = a.problems.map(p => against.find(_.id == p.id).getOrElse(p))
@@ -88,15 +92,15 @@ final class Checks(store: Store, models: Models, questions: () => Vector[Questio
         }
     asked.map(_ => concerned.flatMap(q => store.answer(repo, commit.key(q))).flatMap(_.openProblems))
 
-  private def firstAnswer(asked: Vector[Question], prompt: String, place: Place, from: List[String], problems: List[String]): Future[Either[String, Map[Question, Answer]]] =
+  private def firstAnswer(asked: Vector[Question], prompt: String, place: Place, from: List[Model], problems: List[String]): Future[Either[String, Map[Question, Answer]]] =
     from match
       case Nil => Future.successful(Left(problems.reverse.mkString("; ")))
-      case choice :: others =>
-        Future.unit.flatMap(_ => models.ask(choice, prompt, Candidate.schema(asked), place)).map(Candidate.answers(asked, _, choice)).transformWith {
+      case model :: others =>
+        Future.unit.flatMap(_ => models.ask(model, prompt, Candidate.schema(asked), place)).map(Candidate.answers(asked, _, model.toString)).transformWith {
           case Success(answers) => Future.successful(Right(answers))
           case Failure(e) =>
-            log(s"$choice gave no answer to ${asked.map(_.id).mkString(", ")}: ${e.getMessage}")
-            firstAnswer(asked, prompt, place, others, s"$choice: ${e.getMessage}" :: problems)
+            log(s"$model gave no answer to ${asked.map(_.name).mkString(", ")}: ${e.getMessage}")
+            firstAnswer(asked, prompt, place, others, s"$model: ${e.getMessage}" :: problems)
         }
 
 object Checks:

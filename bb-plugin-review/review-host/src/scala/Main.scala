@@ -34,6 +34,7 @@ val entry: js.Any =
       on(Calls.removeCheckout)((which, context) => SideCheckout.remove(which, Programs.here(context.signal))),
       on(Calls.neededOfBuildProgram)((files, context) => Future.successful(program(context).needed(files))),
       on(Calls.saveOfBuildProgram)((file, context) => Future.successful(program(context).save(file))),
+      on(Calls.readSettings)((from, context) => BuildProgram.readSettings(from, context.signal)),
       on(Calls.compile)((build, context) =>
         program(context).compile(build.folder, context.signal) { progress =>
           val _ = context.experimental_emitSignal(Calls.progressSignal, js.Dynamic.literal("json" -> write(Calls.BuildProgress(build.id, progress))))

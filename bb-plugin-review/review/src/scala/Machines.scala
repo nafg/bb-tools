@@ -1,6 +1,7 @@
 package review
 
 import bbplugin.{BbApi, Dyn}
+import reviewcore.ProjectSettings
 import upickle.default.{read, write}
 
 import scala.collection.mutable
@@ -69,6 +70,9 @@ final class Machines(bb: BbApi, buildProgram: String)(using ExecutionContext):
           call(machine, Calls.saveOfBuildProgram, Calls.ProgramFile(path, content.applyDynamic("toString")("base64").asInstanceOf[String]))
         )
       yield equipped += machine
+
+  def readSettings(text: String, pluginFolder: String): Future[Either[String, ProjectSettings]] =
+    call(None, Calls.readSettings, Calls.ReadSettings(text, pluginFolder))
 
   /** Compiles what is in a folder, with `follow` told how far it is. */
   def compile(machine: Option[String], folder: String)(follow: Progress => Unit): Future[Calls.Compiled] =

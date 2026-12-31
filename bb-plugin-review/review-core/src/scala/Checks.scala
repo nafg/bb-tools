@@ -3,35 +3,18 @@ package reviewcore
 import upickle.default.ReadWriter
 
 /** What a question is asked about. */
-enum Subject(val name: String):
+enum Subject(val name: String) derives ReadWriter:
   case Definitions extends Subject("definitions")
   case Comments    extends Subject("comments")
   case Tests       extends Subject("tests")
   case Commit      extends Subject("commit")
   case Message     extends Subject("message")
 
-/** @param models which model and effort answers it, such as `haiku low`, each to be turned to when the one before it gives no answer */
-final case class Question(id: String, subject: Subject, title: String, models: Vector[String], text: String)
+final case class Model(name: String, effort: String) derives ReadWriter:
+  override def toString: String = s"$name $effort"
 
-object Question:
-  private val Heading = """## (\S+) (.+)""".r
-
-  /** Reads the questions of a file in the form of `questions.md`, or says what is wrong with it. */
-  def parse(markdown: String): Either[String, Vector[Question]] =
-    val lines = markdown.replaceAll("(?s)<!--.*?-->", "").linesIterator.toVector
-    def sections(of: Vector[String], mark: String) =
-      val starts = of.indices.filter(of(_).startsWith(mark))
-      starts.zip(starts.drop(1) :+ of.length).map((from, until) => of(from) -> of.slice(from + 1, until)).toVector
-    val read = for
-      (heading, body) <- sections(lines, "# ")
-      subject = Subject.values.find(_.name == heading.drop(2).trim)
-      (title, rest) <- sections(body, "## ")
-    yield (subject, title, rest.dropWhile(_.isBlank)) match
-      case (None, _, _) => Left(s"\"$heading\" isn't one of ${Subject.values.map(_.name).mkString(", ")}")
-      case (Some(subject), Heading(id, title), models +: text) if models.startsWith("models: ") =>
-        Right(Question(id, subject, title, models.stripPrefix("models: ").split(",").map(_.trim).toVector, text.mkString("\n").trim))
-      case _ => Left(s"\"$title\" has to be `## ID title`, with a line `models: MODEL EFFORT, …` under it")
-    read.collectFirst { case Left(problem) => problem }.toLeft(read.collect { case Right(question) => question })
+/** @param models which can answer it, each to be turned to when the one before it gives no answer */
+final case class Question(name: String, subject: Subject, title: String, models: Vector[Model], text: String) derives ReadWriter
 
 /** Something a question is asked about, at a line of the commit. */
 final case class Item(path: String, line: Int, text: String)
@@ -79,7 +62,9 @@ enum Verdict derives ReadWriter:
   * @param id       what the author calls it by when disagreeing
   * @param disagree why the author left it as it is
   */
-final case class Problem(id: String, where: String, problem: String, evidence: String, disagree: Option[String] = None) derives ReadWriter
+final case class Problem(id: String, where: String, problem: String, evidence: String, disagree: Option[String] = None) derives ReadWriter:
+  /** The name of the question that the check asked. The id is that name, a hyphen and a hash. */
+  def questionName: String = id.take(id.lastIndexOf('-'))
 
 final case class Answer(verdict: Verdict, problems: Vector[Problem], model: String) derives ReadWriter:
   /** The problems that are neither fixed nor disagreed with. */
@@ -99,7 +84,7 @@ final case class Candidate(message: String, files: Vector[FileDiff]):
       case Subject.Message => files
       case other           => val paths = Item.of(other, files).map(_.path).toSet; files.filter(f => paths(f.path))
     val judgedMessage = if question.subject == Subject.Message then message.trim else ""
-    Hash.of((question.id +: question.text +: judgedMessage +: Pieces.of(about).map(_.key.text)).mkString("\n"))
+    Hash.of((question.name +: question.text +: judgedMessage +: Pieces.of(about).map(_.key.text)).mkString("\n"))
 
 object Candidate:
   /** How many characters of a diff go into a prompt. Some programs take the prompt as an argument, which on Linux can't be longer than
@@ -160,7 +145,7 @@ object Candidate:
        |
        |# Questions
        |
-       |${questions.map(q => s"## ${q.id}: ${q.title}\n\n${q.text}").mkString("\n\n")}
+       |${questions.map(q => s"## ${q.name}: ${q.title}\n\n${q.text}").mkString("\n\n")}
        |
        |# How to answer
        |
@@ -212,7 +197,7 @@ object Candidate:
     obj("answers" -> ujson.Obj(
       "type" -> "array",
       "items" -> obj(
-        "question" -> oneOf(questions.map(_.id)),
+        "question" -> oneOf(questions.map(_.name)),
         "answer"   -> oneOf(Seq("pass", "fail", "unsure")),
         "problems" -> ujson.Obj("type" -> "array", "items" -> obj("where" -> text, "problem" -> text, "evidence" -> text))
       )
@@ -220,12 +205,12 @@ object Candidate:
 
   /** Reads what a model answered to the questions, by question. Fails if one has no answer. */
   def answers(questions: Vector[Question], output: ujson.Value, model: String): Map[Question, Answer] =
-    val byId = output("answers").arr.map(a => a("question").str -> a).toMap
+    val byName = output("answers").arr.map(a => a("question").str -> a).toMap
     questions.map { q =>
-      val a = byId.getOrElse(q.id, throw Exception(s"it left out ${q.id}"))
+      val a = byName.getOrElse(q.name, throw Exception(s"it left out ${q.name}"))
       val problems = a("problems").arr.toVector.map { p =>
         val (where, problem) = (p("where").str, p("problem").str)
-        Problem(s"${q.id}-${Hash.of(s"$where\n$problem").take(6)}", where, problem, p("evidence").str)
+        Problem(s"${q.name}-${Hash.of(s"$where\n$problem").take(6)}", where, problem, p("evidence").str)
       }
       val verdict = a("answer").str match
         case "pass" => Verdict.Pass

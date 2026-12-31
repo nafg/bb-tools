@@ -1,7 +1,7 @@
 package review
 
 import bbplugin.StandardSchema
-import reviewcore.Diagnostic
+import reviewcore.{Diagnostic, Model, ProjectSettings}
 import upickle.default.ReadWriter
 
 import scala.scalajs.js
@@ -31,10 +31,9 @@ object Calls:
 
   /** Asks a model to answer in the form of a JSON schema. */
   val ask = Call[Ask, ujson.Value]("ask")
-  /** @param choice a model and its effort, with a space between
-    * @param folder in the git repository that the model can read
+  /** @param folder in the git repository that the model can read
     */
-  final case class Ask(choice: String, prompt: String, schema: String, folder: String) derives ReadWriter
+  final case class Ask(model: Model, prompt: String, schema: String, folder: String) derives ReadWriter
 
   /** Checks a commit out in a checkout of the plugin's own, made if it isn't there yet. Returns its folder. */
   val checkOut = Call[CheckOut, String]("checkOut")
@@ -63,12 +62,16 @@ object Calls:
   /** @param index packed [[reviewcore.IndexedFile]]s, one JSON object to a line, if everything compiled */
   final case class Compiled(result: Either[String, Boolean], diagnostics: Vector[Diagnostic], index: String) derives ReadWriter
 
+  /** Reads a project's settings, or says what is wrong with them. Only for the server's own machine, where the plugin's folder is. */
+  val readSettings = Call[ReadSettings, Either[String, ProjectSettings]]("readSettings")
+  final case class ReadSettings(text: String, pluginFolder: String) derives ReadWriter
+
   val progressSignal = "progress"
   final case class BuildProgress(id: String, progress: Progress) derives ReadWriter
 
   /** What bb wants to know of the calls, on both sides. The values are JSON as text, in the field `json`. */
   val contract: js.Any = js.Dictionary(
-    List(run, countUnlanded, ask, checkOut, removeCheckout, neededOfBuildProgram, saveOfBuildProgram, compile)
+    List(run, countUnlanded, ask, checkOut, removeCheckout, neededOfBuildProgram, saveOfBuildProgram, compile, readSettings)
       .map(c => c.name -> js.Dynamic.literal("input" -> StandardSchema.passthrough, "output" -> StandardSchema.passthrough))*
   )
   val signals: js.Any = js.Dictionary(progressSignal -> js.Dynamic.literal("payload" -> StandardSchema.passthrough))

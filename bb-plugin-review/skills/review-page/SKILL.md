@@ -62,7 +62,7 @@ Once the part has changed, its concern is gone from the page, and the user revie
 
 Before a commit is made or changed, other models answer questions about it: whether each definition, comment and test earns its place, whether
 the commit does one thing, whether the message is true. Only the questions that apply are asked. It takes a minute or two. If they find
-something, the call is refused with a list of problems, each with an id.
+something, the call is refused with a list of problems, each with an id that begins with the question's name.
 
 - **It's right:** fix it, stage the fix, call `review_list_changes`, then `review_amend` with only what is different. Your explanation is
   kept, also for a commit that wasn't made yet.
@@ -73,6 +73,9 @@ The models make mistakes, so look at the evidence before you change anything. Bu
 user to find costs them more than it costs you. An answer is kept as long as what it is about stays the same.
 
 `bb review check <commit>` asks the questions about a commit that was made without them.
+
+The questions come from the plugin's defaults, or from `bb-review.conf` in the repository's top folder on the branch the commits go to. When
+the user wants a project to have other questions or models, change that file. The plugin's README says how.
 
 ## Land what was reviewed
 

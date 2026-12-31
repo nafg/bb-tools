@@ -90,7 +90,7 @@ object Tools:
   private val trailers      = listOf(ujson.Obj("type" -> "string"), "Lines for the end of the message, such as Co-Authored-By, or release notes in the form the repository uses.")
   private val disagree = listOf(
     obj("problem", "why")(
-      "problem" -> typed("string", "The id of the problem, such as C1-3f2a9c."),
+      "problem" -> typed("string", "The id of the problem, such as comment-is-needed-3f2a9c."),
       "why"     -> typed("string", "Why it is wrong, or not worth fixing. The user reads this.")
     ),
     "Problems that the checks found and that you leave as they are. Fix the ones that are right."

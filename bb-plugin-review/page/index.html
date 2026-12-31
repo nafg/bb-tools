@@ -238,7 +238,7 @@ function checksHtml(checks) {
   // `where` is the model's own words, but mostly begins with a path and a line.
   const where = p => { const m = /^`?([\w./@+-]+\.\w+):(\d+)/.exec(p.where); return m ? `<button data-path="${esc(m[1])}" data-line="${m[2] - 1}">${prose(p.where)}</button>` : `<span class="meta">${prose(p.where)}</span>` };
   const finding = p => `<div class="found">${where(p)}<p>${prose(p.problem)}</p><details><summary>Evidence</summary><p>${prose(p.evidence)}</p></details>${p.disagree ? `<p><b>The author:</b> ${prose(p.disagree)}</p>` : ''}</div>`;
-  const check = c => `<div class="check"><b>${esc(c.title)}</b> <span class="meta">${esc(c.id)}${c.by ? `, ${esc(c.by)}` : ''}</span>${c.why ? `<p class="meta">${esc(c.why)}</p>` : ''}${(c.problems ?? []).map(finding).join('')}</div>`;
+  const check = c => `<div class="check"><b>${esc(c.title)}</b> <span class="meta">${esc(c.name)}${c.by ? `, ${esc(c.by)}` : ''}</span>${c.why ? `<p class="meta">${esc(c.why)}</p>` : ''}${(c.problems ?? []).map(finding).join('')}</div>`;
   return `<div class="build">Checks: ${groups.map(([name, list]) => `${list.length} ${name}`).join(', ')}${none.length ? `. <button class="ask">Ask ${none.length === checks.length ? 'them' : 'the rest'}</button>` : ''}
     ${groups.filter(g => g[0] !== 'not answered' || none.some(c => c.why)).map(([name, list, open]) => `<details ${open ? 'open' : ''}><summary>${name[0].toUpperCase()}${name.slice(1)}: ${list.length}</summary>${list.map(check).join('')}</details>`).join('')}</div>`;
 }

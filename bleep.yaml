@@ -413,7 +413,8 @@ projects:
     - template-common
     - template-js
     folder: ./bb-plugin-review/review-host
-  # Speaks BSP to a project's build tool and reads the SemanticDB files it writes. The plugin runs it as a program.
+  # What needs the JVM: speaks BSP to a project's build tool, reads the SemanticDB files it writes, and reads settings in HOCON. The plugin runs
+  # it as a program.
   review-build:
     dependsOn: review-core
     extends:
@@ -421,10 +422,19 @@ projects:
     - template-jvm
     dependencies:
     - ch.epfl.scala:bsp4j:2.1.1
+    - com.typesafe:config:1.4.10
     - org.scalameta::semanticdb-shared:4.17.4
     folder: ./bb-plugin-review/review-build
     platform:
       mainClass: reviewbuild.main
+  review-build-test:
+    dependsOn: review-build
+    extends:
+    - template-common
+    - template-jvm
+    dependencies: org.scalameta::munit:1.1.1
+    folder: ./bb-plugin-review/review-build-test
+    isTestProject: true
 templates:
   template-jvm:
     platform:

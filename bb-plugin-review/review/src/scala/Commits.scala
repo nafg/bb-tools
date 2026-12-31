@@ -456,6 +456,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       info     <- machines.git(repo).info(sha)
       trailers <- machines.git(repo).trailers(sha)
       files    <- changesOf(repo, sha)
+      checked  <- checksJson(repo, Candidate(info.message, files))
     yield
       val explanation = store.explanation(repo, sha)
       val page        = CommitPage.of(files, explanation)
@@ -487,17 +488,18 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "parentNames" -> info.parents.headOption.fold(ujson.Obj())(namesOf(_, r => if r.kind == RowKind.Removed then r.old else None)),
         "ticked"        -> store.ticked(repo, key +: page.tickKeys).toVector,
         "build"         -> buildJson(repo, sha),
-        "checks"        -> checksJson(repo, Candidate(info.message, files))
+        "checks"        -> checked
       )
 
-  private def checksJson(repo: Repo, commit: Candidate): ujson.Value =
-    ujson.Arr.from(checks.of(repo, commit).map { (question, answer) =>
-      val about = ujson.Obj("id" -> question.id, "title" -> question.title)
+  private def checksJson(repo: Repo, commit: Candidate): Future[ujson.Value] =
+    val base = store.allPlaces.find(_.repo == repo).fold("HEAD")(_.base)
+    checks.of(repo, base, commit).map(all => ujson.Arr.from(all.map { (question, answer) =>
+      val about = ujson.Obj("name" -> question.name, "title" -> question.title)
       answer match
         case Right(a)  => about("verdict") = a.verdict.toString.toLowerCase; about("by") = a.model; about("problems") = writeJs(a.problems)
         case Left(why) => about("verdict") = "none"; about("why") = why.getOrElse("")
       about
-    })
+    })).recover { case e: Refused => ujson.Arr(ujson.Obj("name" -> ProjectSettings.FileName, "title" -> "Which questions?", "verdict" -> "none", "why" -> e.getMessage)) }
 
   def buildJson(repo: Repo, sha: String): ujson.Value =
     store.build(repo, sha).fold(ujson.Null) { b =>
