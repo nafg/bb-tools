@@ -1,5 +1,5 @@
 // Frontend entry. It adds three things to bb: a section beside a thread with its commits that wait for the user, the review page as a side
-// panel tab, and the workload page in the sidebar. The pages are files in page/ that the server serves, shown here in iframes.
+// panel tab, and the workload page in the sidebar. Both are files in page/ that the server serves, shown here in iframes.
 import {
   definePluginApp,
   experimental_InfoList as InfoList,

@@ -33,6 +33,25 @@ In bb it is a panel, and "Open in its own window" opens it in the browser. "Show
 and to emails from the chosen domain. It leaves out briefs, notes on emails, threads whose title says that they are about security, and
 those that you chose to leave out, with everything under them. Look it over first: titles are shown as they are.
 
+## Progress
+
+`…/http/progress?group=<name>&title=<heading>` is a page to show a client: what was worked on today, yesterday, in the last weeks and in each month
+of the past year, and every task that is open. `group` is what the names of the client's projects start with, before " - ".
+
+A task is a thread with all the threads under it. Threads whose title starts with "Area:" only gather tasks, so those under them stand for
+themselves. When a task was worked on comes from the Activity Recorder plugin, and the lines on what was done from Thread Summaries. The changes
+made to the system are the commits on the main branch of each repository on the server that is in a folder named after the group and that the
+plugin has seen, and the release notes are the `Changelog` trailers of those that were released with a tag. An open task "waits for review" as
+long as it has commits that haven't landed, also when they are approved.
+
+The areas that the open tasks are divided into, and words that keep a task or a line off the page, are saved for each group with
+`POST …/http/work-themes?group=<name>`, as a list of `{title, about, words}` and `{hide}`, where `words` and `hide` are regular expressions. A task
+belongs to the first area whose `words` are in its name.
+
+The page also leaves out threads whose title says that they organize or check other work, and what looks like it is about security, billing or
+people's phone numbers. It goes by words, so look it over first. Only the
+page hides it: the server sends everything, so show the page on your own screen, and don't send its address.
+
 ## Install
 
 ```
@@ -131,6 +150,6 @@ themselves.
 - `review`: the plugin's part in bb's server
 - `review-host`: its part on each machine, which runs git, the models and `review-build` there
 - `review-machine`: what those two have in common, such as the calls from one to the other
-- `page/index.html`, `page/work.html`: the pages, read from disk at each request
+- `page`: the pages, read from disk at each request, and `shared.js`, what they have in common
 - `app.tsx`: the section, the side panel tab and the workload page in bb
 - `skills/review-page`: what agents are told

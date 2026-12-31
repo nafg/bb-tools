@@ -361,13 +361,24 @@ def plugin(bb: BbApi): Unit =
 
   bb.http.route("GET", "/shared.js", (_: js.Dynamic) => respond(200, "text/javascript", Fs.readFileSync(s"${folder}page/shared.js", "utf8")))
   bb.http.route("GET", "/highlight.js", (_: js.Dynamic) => respond(200, "text/javascript", Fs.readFileSync(s"${folder}node_modules/@highlightjs/cdn-assets/highlight.min.js", "utf8")))
-  val workload = Workload(bb)
+  val workload = Workload(bb, store, machines)
   bb.http.route("GET", "/work", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/work.html", "utf8")))
+  bb.http.route("GET", "/progress", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/progress.html", "utf8")))
+  route("GET", "/work-past-year")(query => _ => workload.pastYearJson(query("group")))
+  route("POST", "/work-themes")(query => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap(body => workload.saveThemes(query("group"), json(body))).map(_ => ujson.Obj())
+  )
   route("GET", "/work-open")(_ => _ => workload.openJson())
   route("GET", "/work-closed")(_ => _ => workload.closedJson())
   route("GET", "/work-brief")(query => _ => workload.briefJson(query("thread")))
   route("POST", "/work-steps")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap(body => workload.stepsJson(json(body)("threads").arr.map(_.str).toVector))
+  )
+  route("POST", "/work-worked")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap { body =>
+      val input = json(body)
+      workload.workedJson(input("threads").arr.map(_.str).toVector, input("since").num)
+    }
   )
   route("POST", "/work-leave-out")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap { body =>

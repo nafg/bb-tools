@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Progress</title>
+<style>
+:root { --ink: #14213a; --soft: #56637a; --faint: #8390a3; --line: #e3e8ef; --bg: #f4f7fa; --card: #fff; --done: #12805c; --now: #2563c9; --review: #8a5a00; --next: #6b7789 }
+* { box-sizing: border-box } body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Inter, "Segoe UI", system-ui, sans-serif } button { font: inherit; color: inherit; cursor: pointer }
+.wrap { max-width: 1000px; margin: 0 auto; padding: 0 28px }
+header { background: linear-gradient(120deg, #12294d, #1c4f7c); color: #fff; padding: 38px 0 120px } h1 { margin: 0; font-size: 34px; line-height: 1.15; letter-spacing: -.02em } header p { margin: 8px 0 0; color: #cfe0f0; font-size: 18px }
+.hero { background: var(--card); border-radius: 16px; box-shadow: 0 12px 36px #0f1f3a1f; margin-top: -88px; padding: 26px 30px 20px }
+.nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px } .nums b { display: block; font-size: 42px; line-height: 1.05; letter-spacing: -.03em; font-variant-numeric: tabular-nums } .nums span { color: var(--soft); font-size: 15px }
+.chart { display: flex; align-items: flex-end; gap: 3px; height: 110px; margin-top: 26px } .chart i { flex: 1; background: #3f7fd6; border-radius: 3px 3px 0 0; min-height: 2px } .chart i:hover { background: var(--ink) } .months { display: flex; justify-content: space-between; color: var(--faint); font-size: 13px; border-top: 1px solid var(--line); padding-top: 5px } .hero p { margin: 8px 0 0; color: var(--soft); font-size: 14px }
+h2 { font-size: 24px; letter-spacing: -.01em; margin: 46px 0 2px } .about { color: var(--soft); margin: 0 0 14px }
+.period { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 34px 0 10px } .period b { font-size: 20px } .period span { color: var(--soft); font-size: 15px }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden } .card > :first-child { border-top: 0 !important }
+h3 { font-size: 14px; color: var(--soft); margin: 0; padding: 10px 22px; background: #f9fbfc; border-top: 1px solid var(--line); font-weight: 600 }
+details { border-top: 1px solid var(--line) } summary { list-style: none; cursor: pointer; padding: 13px 22px } summary::-webkit-details-marker { display: none } summary:hover { background: #f8fafc }
+.top { display: flex; gap: 16px; justify-content: space-between; align-items: baseline } .top b { font-weight: 600 } .top span { flex: none }
+.state { font-size: 13.5px; font-weight: 550; color: var(--now) } .state.done { color: var(--done) } .state.review { color: var(--review) } .state.next { color: var(--next) }
+summary p { margin: 3px 0 0; color: var(--soft); font-size: 15px; max-width: 82ch } small { color: var(--faint); font-size: 13.5px }
+.inside { padding: 0 22px 16px 40px; color: var(--soft); font-size: 15px } .inside h4 { margin: 12px 0 4px; color: var(--ink); font-size: 14px } .inside ul { margin: 0; padding-left: 20px } .inside li { margin: 2px 0 } .inside time { color: var(--faint); margin-right: 8px }
+.steps { list-style: none; padding: 0 !important } .steps li::before { content: "○"; display: inline-block; width: 22px; color: var(--faint) } .steps .done::before { content: "✓"; color: var(--done) } .steps .active::before { content: "●"; color: var(--now) }
+.more { width: 100%; border: 0; border-top: 1px solid var(--line); background: none; padding: 12px; color: var(--now); font-weight: 600 }
+footer { color: var(--faint); font-size: 14px; padding: 30px 0 60px }
+@media (max-width: 720px) { .wrap { padding: 0 14px } .hero { padding: 20px 18px } .nums { grid-template-columns: 1fr 1fr } .nums b { font-size: 34px } h1 { font-size: 27px } summary { padding: 12px 16px } .top { flex-direction: column; gap: 0 } .chart { gap: 1px } .inside { padding-left: 22px } }
+</style>
+<header><div class="wrap"><h1 id="title"></h1><p id="lead">Loading…</p></div></header>
+<div class="wrap"><div class="hero" id="hero"></div><main id="main"></main><footer id="foot"></footer></div>
+<script type="module">
+import { ask, esc, isSensitive } from './shared.js';
+// ?group= the projects to show, ?title= the heading
+const asked = new URLSearchParams(location.search), group = asked.get('group') ?? '';
+const $ = id => document.getElementById(id);
+const plural = (n, one, many = one + 's') => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+const day = at => new Date(at).toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric'});
+// Threads that a client wouldn't know as a task: those that organize, check or release other work, answer an email or a question, or are about the
+// user's own tools and money
+const isInternal = title => !title || /^(skills reviewer|recap worker|release |MR\b|(codex |final |adversarial |adversarial bug )?review\b|critique|continue from|test:|debug|check |clarify|(write )?reply|email: re|consolidate|survey|scope:|adopted)|claude|coordinator|orchestrat|sub-?threads?\b|router\b|steward|worktree|\bMRR\b|finance|overview|monitor |feasibility|\bbb\b|agentmail|subscriptions|clearinghouse|fact check|write-ups|codex|skill\b|plugin: fix|@thread|\bCI\b|migration wips|alternative|design: [A-Z]$|design [A-Z]$|: resolved|unreleased|question from|\bemails?$|unneeded|^email:/i.test(title);
+const isArea = title => /^area:/i.test(title);
+const PHONE = /(\+?1[-. ])?\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b/;
+let projectNames = [];
+// The name to show for a thread: its title without a prefix such as the project's name or "Email:", task numbers and names of models
+const shortTitle = title => { const own = projectNames.find(n => title.toLowerCase().startsWith(n + ':')), t = (own ? title.slice(own.length + 1).trim() : title).replace(/\s*\([^)]*\b(delegate|Codex|Fable|Opus|Sonnet)\b[^)]*\)/g, '').replace(RegExp(PHONE, 'g'), 'a phone number').replace(/^(\(\d+\)\s*)?((area|urgent|email|proposal|re|fwd?|fw|TASK-[\d.]+)\s*(\([^)]*\))?:\s*)+/i, '').replace(/^TASK-[\d./]+[,:]?\s*/i, '').replace(/\s*\((TASK|MR)[^)]*\)/g, ''); return t.charAt(0).toUpperCase() + t.slice(1) };
+// Lines about the work that a client shouldn't see or has no use for, and lines that only say that something went on
+const isNotForClient = line => isSensitive(line) || PHONE.test(line) || /\S@\S|\bagents?\b|\bbb\b|agentmail|\bmodels?\b|\bClaude\b|\bthe user\b|\bthreads?\b|\bstretch\b|\bbilling\b|\btime (record|spent)|\bhours\b|nothing was|no new results|privacy|signing key|access keys?|given to the client|loose ends|no owner|\bdisk\b|sandbox|archived (it|the)|task (records|tracker)|backlog/i.test(line), isFiller = line => /^(continued|work (went on|continued)|started|began|kept)\b/i.test(line);
+const dayStart = (back = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return +d };
+
+let tasks, released, landed, themes; const unfolded = new Set(), opened = new Set();
+async function read() {
+  const [open, closed, unlanded, pastYear] = await Promise.all([ask('work-open'), ask('work-closed'), ask('threads'), ask('work-past-year?group=' + encodeURIComponent(group))]);
+  const all = [...open.threads.map(t => ({...t, open: true})), ...closed.threads].filter(t => !group || t.project.split(' - ')[0] === group), byId = new Map(all.map(t => [t.id, t]));
+  projectNames = [...new Set(all.map(t => t.project.split(' - ').at(-1).toLowerCase()))];
+  const leftOut = new Set(open.leftOut), commits = new Map(unlanded.threads.map(t => [t.thread, t.commits])), changesOf = t => t.open ? commits.get(t.id) ?? 0 : 0, hide = pastYear.themes.filter(t => t.hide).map(t => RegExp(t.hide, 'i')), isHidden = words => hide.some(h => h.test(words));
+  const isPrivate = t => !!t && (leftOut.has(t.id) || isSensitive(t.title) || isHidden(t.title) || isPrivate(byId.get(t.parent)));
+  // A task is a thread with everything under it. An area only gathers tasks, so those under it stand for themselves
+  const taskOf = t => { const above = byId.get(t.parent), higher = above && !isArea(above.title) && !isPrivate(above) ? taskOf(above) : undefined; return higher ?? (isInternal(t.title) ? undefined : t) };
+  const visible = all.filter(t => !isPrivate(t)), byTask = new Map();
+  for (const t of visible) { const top = taskOf(t); if (top) byTask.set(top.id, [...(byTask.get(top.id) ?? []), t]) }
+  const {worked} = await ask('work-worked', {threads: visible.map(t => t.id), since: Date.now() - 366 * 864e5});
+  const workedOn = Map.groupBy(worked, w => w.thread);
+  tasks = [...byTask].map(([id, members]) => { const top = byId.get(id), count = members.reduce((n, t) => n + changesOf(t), 0), named = members.filter(t => !isInternal(t.title));
+    const work = members.flatMap(t => workedOn.get(t.id) ?? []).map(w => ({at: w.at, line: w.line && !isNotForClient(w.line) && !isHidden(w.line) ? w.line : ''})).sort((a, b) => b.at - a.at);
+    const tree = parent => named.filter(t => t.parent === parent).map(t => ({name: shortTitle(t.title), open: t.open, changes: changesOf(t), parts: tree(t.id)}));
+    const state = isArea(top.title) ? {kind: 'now', say: 'Ongoing'} : !named.some(t => t.open) ? {kind: 'done', say: 'Finished'} : count ? {kind: 'review', say: `${plural(count, 'change')} written, waiting for review`} : work.length ? {kind: 'now', say: 'Being worked on'} : {kind: 'next', say: 'Next'};
+    return {id, name: shortTitle(top.title), last: work[0]?.at ?? top.last, work, state, parts: tree(id)} }).sort((a, b) => b.last - a.last);
+  released = pastYear.released.filter(r => !isNotForClient(r.title + r.more) && !isHidden(r.title + r.more)).map(r => ({...r, at: +new Date(r.at)})); landed = pastYear.landed.map(at => +new Date(at)); themes = pastYear.themes.filter(t => t.words).map(t => ({...t, words: RegExp(t.words, 'i')}));
+}
+// The stretches of time that the page tells about, newest first: the last weeks one by one, before that by month
+function periods() {
+  const week = new Date().getDay(), from = [['Today', dayStart()], ['Yesterday', dayStart(1)]]; if (week > 1) from.push(['Earlier this week', dayStart(week)]);
+  from.push(['Last week', dayStart(week + 7)], ['The week before', dayStart(week + 14)]);
+  let end = Infinity; const list = from.map(([name, start]) => { const p = {name, start, end}; end = start; return p });
+  for (let m = new Date(end - 1); end > Date.now() - 365 * 864e5;) { const start = +new Date(m.getFullYear(), m.getMonth(), 1), whole = +new Date(m.getFullYear(), m.getMonth() + 1, 1) === end, name = m.toLocaleDateString('en-US', {month: 'long', year: 'numeric'}); list.push({name: whole ? name : 'Earlier in ' + name, start, end}); end = start; m = new Date(start - 1) }
+  return list;
+}
+// The first `few` of the items, with a button that shows them all
+const listed = (key, items, few, html) => items.length ? `${items.slice(0, unfolded.has(key) ? undefined : few).map(html).join('')}${items.length > few && !unfolded.has(key) ? `<button class="more" data-more="${esc(key)}">Show all ${items.length}</button>` : ''}` : '';
+// What there is to tell of the stretches of work, without lines that say nothing new
+const toldIn = work => [...new Set(work.filter(w => w.line && !isFiller(w.line)).map(w => w.line))];
+const partsHtml = parts => parts.length ? `<ul class="steps">${parts.map(p => `<li class="${p.open ? '' : 'done'}">${esc(p.name)}${p.changes ? ` <small>${plural(p.changes, 'change')} written, waiting for review</small>` : ''}${partsHtml(p.parts)}</li>`).join('')}</ul>` : '';
+const insideHtml = (t, work) => { const lines = [...new Map(work.filter(w => w.line).map(w => [w.line, w])).values()];
+  return (lines.length ? `<h4>What was done</h4><ul>${lines.map(w => `<li><time>${day(w.at)}</time>${esc(w.line)}</li>`).join('')}</ul>` : '') + (t.parts.length ? `<h4>Its parts</h4>${partsHtml(t.parts)}` : '') || `Last worked on ${day(t.last)}.` };
+const taskHtml = (t, key, work, few) => { const lines = toldIn(work), said = lines.slice(0, few), id = key + t.id, waits = t.parts.filter(p => p.open).length;
+  return `<details data-task="${id}" ${opened.has(id) ? 'open' : ''}><summary><div class="top"><b>${esc(t.name)}</b><span class="state ${t.state.kind}">${esc(t.state.say)}</span></div>${opened.has(id) ? '' : said.map(l => `<p>${esc(l)}</p>`).join('')}${waits || lines.length > said.length ? `<small>${[waits && `Waiting for ${plural(waits, 'part')}`, lines.length > said.length && `${lines.length - said.length} more`].filter(Boolean).join(' · ')}</small>` : ''}</summary>${opened.has(id) ? `<div class="inside">${insideHtml(t, work)}</div>` : ''}</details>` };
+const newsHtml = r => `<details><summary><div class="top"><span style="flex:1">${esc(r.title)}</span><small>${day(r.at)}</small></div></summary>${r.more ? `<div class="inside">${esc(r.more)}</div>` : ''}</details>`;
+function draw() {
+  const within = (at, p) => at >= p.start && at < p.end, monthAgo = {start: dayStart(30), end: Infinity}, open = tasks.filter(t => t.state.kind !== 'done'), count = kind => open.filter(t => t.state.kind === kind).length;
+  document.title = $('title').textContent = asked.get('title') || 'Progress'; $('lead').textContent = 'What was worked on, week by week, and where everything stands.';
+  const weeks = Array.from({length: 52}, (_, i) => { const start = dayStart(new Date().getDay() + 7 * (51 - i)), end = dayStart(new Date().getDay() + 7 * (50 - i)); return {start, n: landed.filter(at => at >= start && at < end).length} }), most = Math.max(1, ...weeks.map(w => w.n));
+  $('hero').innerHTML = `<div class="nums"><div><b>${landed.length.toLocaleString('en-US')}</b><span>changes made to the system in the past year</span></div><div><b>${tasks.filter(t => t.work.some(w => within(w.at, monthAgo))).length}</b><span>tasks worked on in the past 30 days</span></div><div><b>${count('review')}</b><span>tasks written and waiting for review</span></div><div><b>${count('now') + count('next')}</b><span>more tasks open</span></div></div>
+    <div class="chart">${weeks.map(w => `<i style="height:${100 * w.n / most}%" title="Week of ${day(w.start)}: ${plural(w.n, 'change')}"></i>`).join('')}</div><div class="months">${[0, 13, 26, 39, 51].map(i => `<span>${new Date(weeks[i].start).toLocaleDateString('en-US', {month: 'short', year: 'numeric'})}</span>`).join('')}</div><p>Changes to the system each week. What is still waiting for review isn't counted yet.</p>`;
+  const timeline = periods().map((p, i) => { const mine = tasks.map(t => ({t, work: t.work.filter(w => within(w.at, p))})).filter(x => x.work.length).sort((a, b) => toldIn(b.work).length - toldIn(a.work).length || b.work.length - a.work.length), news = released.filter(r => within(r.at, p) && r.kind !== 'Fix'), fixes = released.filter(r => within(r.at, p) && r.kind === 'Fix'), n = landed.filter(at => within(at, p)).length;
+    if (!mine.length && !n) return ''; const recent = i < 5;
+    return `<div class="period"><b>${p.name}</b><span>${[mine.length && plural(mine.length, 'task') + ' worked on', n && plural(n, 'change') + ' made to the system'].filter(Boolean).join(', ')}</span></div>${mine.length + news.length + fixes.length ? `<div class="card">${listed('p' + i, mine, recent ? 8 : 5, x => taskHtml(x.t, i + ':', x.work, 2))}${news.length ? `<h3>New for users</h3>${listed('n' + i, news, 4, newsHtml)}` : ''}${fixes.length ? `<h3>Fixed</h3>${listed('f' + i, fixes, 2, newsHtml)}` : ''}</div>` : ''}` }).join('');
+  const kinds = {review: 0, now: 1, next: 2}, groups = [...themes, {title: themes.length ? 'More' : 'Open work', about: '', words: /(?:)/}], themeOf = t => groups.find(g => g.words.test(t.name));
+  const openHtml = groups.map((g, i) => { const mine = open.filter(t => themeOf(t) === g).sort((a, b) => kinds[a.state.kind] - kinds[b.state.kind] || b.last - a.last); return mine.length ? `<div class="period"><b>${esc(g.title)}</b><span>${esc(g.about)}</span></div><div class="card">${listed('o' + i, mine, 8, t => taskHtml(t, 'o:', t.work, 0))}</div>` : '' }).join('');
+  $('main').innerHTML = `<h2>What was worked on</h2>${timeline}<h2>Everything that is open</h2><p class="about">${plural(open.length, 'task')}. Click one for its parts and what was done.</p>${openHtml}`;
+  $('foot').textContent = `As of ${new Date().toLocaleString('en-US', {dateStyle: 'long', timeStyle: 'short'})}`;
+}
+document.addEventListener('click', e => { const key = e.target.closest('[data-more]')?.dataset.more, id = e.target.closest('summary')?.parentElement.dataset.task;
+  if (key) { unfolded.add(key); draw() } else if (id) { e.preventDefault(); if (!opened.delete(id)) opened.add(id); draw() } });
+read().then(draw).catch(e => { $('lead').textContent = `Couldn't load: ${e.message}` });
+</script>
+</html>

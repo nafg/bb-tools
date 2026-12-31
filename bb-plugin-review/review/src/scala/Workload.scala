@@ -5,9 +5,10 @@ import bbplugin.{BbApi, Dyn}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
 import scala.scalajs.js.DynamicImplicits.truthValue
+import scala.scalajs.js.JSConverters.*
 
 /** The user's threads as work to do or done, with what is known about how far each is and what it waits for. */
-final class Workload(bb: BbApi)(using ExecutionContext):
+final class Workload(bb: BbApi, store: Store, machines: Machines)(using ExecutionContext):
   import Workload.*
 
   private def rpc(plugin: String, method: String, input: js.Any): Future[js.Dynamic] =
@@ -85,12 +86,51 @@ final class Workload(bb: BbApi)(using ExecutionContext):
       ujson.Obj("title" -> Dyn.str(bar.title), "note" -> Dyn.str(bar.note), "steps" -> steps.map(s => ujson.Obj("title" -> Dyn.str(s.title), "status" -> Dyn.str(s.status))))
     })
 
+  /** When the user gave each of the threads their attention since a time, from the Activity Recorder plugin, with the Thread Summaries plugin's line on
+    * what came of it where there is one.
+    */
+  def workedJson(threads: Vector[String], since: Double): Future[ujson.Value] =
+    ifThere(Vector.empty[ujson.Value]) {
+      for
+        intervals <- rpc("activity-recorder", "intervals", js.Dynamic.literal("from" -> since, "to" -> js.Date.now(), "threadIds" -> threads.toJSArray))
+          .map(_.intervals.asInstanceOf[js.Array[js.Dynamic]].toVector)
+        keyOf = (i: js.Dynamic) => s"${Dyn.str(i.threadId)}|${i.start}|${i.end}"
+        lines <- ifThere(Map.empty[String, String])(
+          rpc("thread-summaries", "stretchLines", js.Dynamic.literal("windowKeys" -> intervals.map(keyOf).toJSArray))
+            .map(_.lines.asInstanceOf[js.Array[js.Dynamic]].map(l => Dyn.str(l.windowKey) -> Dyn.str(l.line)).toMap)
+        )
+      yield intervals.map(i => ujson.Obj("thread" -> Dyn.str(i.threadId), "at" -> Dyn.number(i.start).getOrElse(0d), "line" -> lines.getOrElse(keyOf(i), "")))
+    }.map(worked => ujson.Obj("worked" -> worked))
+
   /** The latest brief of a thread from the Thread Summaries plugin. Empty if there is none or it can't be read. */
   def briefJson(thread: String): Future[ujson.Value] =
     ifThere("")(
       rpc("thread-summaries", "summaries", js.Dynamic.literal("threadIds" -> js.Array(thread), "from" -> 0, "to" -> js.Date.now()))
         .map(_.summaries.asInstanceOf[js.Array[js.Dynamic]].toVector.maxByOption(s => Dyn.number(s.start)).fold("")(s => Dyn.str(s.brief)))
     ).map(brief => ujson.Obj("brief" -> brief))
+
+  /** What there is about the past year in the repositories under a folder with the name `group`: the release notes in the commits, newest first, and
+    * when each commit on the main branch was written, other than merges. Also the themes saved for the group.
+    */
+  def pastYearJson(group: String): Future[ujson.Value] =
+    val repos = store.allPlaces.map(_.repo).distinct.filter(r => r.machine.isEmpty && r.folder.contains(s"/$group/"))
+    Commits.inTurn(repos)(repo =>
+      ifThere(Vector.empty[ujson.Value])(
+        machines.git(repo)("log", "--tags", "--since=1 year ago", "--format=%x1e%cI%x1f%(trailers:key=Changelog-Type,valueonly,separator=%x1d)%x1f%(trailers:key=Changelog,valueonly,separator=%x1d)")
+          .map(_.split('\u001e').toVector.map(_.split('\u001f').toVector).collect {
+            case Vector(at, kind, notes) if notes.trim.nonEmpty =>
+              val lines = notes.split('\u001d').toVector.map(_.trim.replaceAll("\\s+", " "))
+              ujson.Obj("at" -> at.trim, "kind" -> kind.trim, "title" -> lines.head, "more" -> lines.tail.mkString(" "))
+          })
+      )
+    ).zip(Commits.inTurn(repos)(repo =>
+      ifThere(Vector.empty[String])(machines.git(repo)("log", "origin/HEAD", "--no-merges", "--since=1 year ago", "--format=%aI").map(_.linesIterator.filter(_.nonEmpty).toVector))
+    )).zip(bb.storage.kv.get(s"$ThemesKey$group").toFuture).map { case ((all, landed), themes) =>
+      ujson.Obj("released" -> all.flatten.sortBy(_("at").str).reverse, "landed" -> landed.flatten, "themes" -> (if Dyn.isDefined(themes) then ujson.read(themes.asInstanceOf[String]) else ujson.Arr()))
+    }
+
+  def saveThemes(group: String, themes: ujson.Value): Future[Unit] =
+    bb.storage.kv.set(s"$ThemesKey$group", ujson.write(themes)).toFuture.map(_ => ())
 
   private def leftOut: Future[Set[String]] =
     bb.storage.kv.get(LeftOutKey).toFuture.map(stored => if Dyn.isDefined(stored) then stored.asInstanceOf[js.Array[String]].toSet else Set.empty)
@@ -101,3 +141,4 @@ final class Workload(bb: BbApi)(using ExecutionContext):
 
 object Workload:
   private val LeftOutKey = "workload:left-out"
+  private val ThemesKey  = "workload:themes:"
