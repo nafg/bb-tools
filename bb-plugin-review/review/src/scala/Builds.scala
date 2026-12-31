@@ -28,6 +28,14 @@ final class Builds(store: Store, checkouts: SideCheckouts, machines: Machines, c
       record(job, Build(BuildState.Queued, "", Vector.empty))
       next()
 
+  def cancelWaiting(place: Place, sha: String): Unit =
+    val job = Job(place, sha)
+    if waiting.contains(job) then
+      waiting = waiting.filterNot(_ == job)
+      // Another thread's branch can have the same commit.
+      if !waiting.exists(other => other.sha == sha && other.place.repo == place.repo) then
+        record(job, Build(BuildState.Unknown, "another commit has taken its place", Vector.empty))
+
   private def record(job: Job, build: Build): Unit =
     store.save(job.place.repo, job.sha, build)
     changed(job.place.repo, job.sha)

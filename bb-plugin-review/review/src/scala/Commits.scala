@@ -263,7 +263,9 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       store.save(place.repo, sha, place.thread, message.trim, explanation)
       made.zip((rewrite.oldTree == rewrite.tree) +: rewrite.followers.map(_ => !rewrite.changesCode)).foreach { case ((old, now), sameFiles) =>
         if now != sha then store.explanation(place.repo, old.sha).foreach(store.save(place.repo, now, place.thread, old.message, _))
-        if sameFiles && store.build(place.repo, old.sha).exists(_.state != BuildState.Unknown) then store.copyCompiled(place.repo, old.sha, now) else builds.request(place, now)
+        builds.cancelWaiting(place, old.sha)
+        val compiled = store.build(place.repo, old.sha).exists(b => b.state == BuildState.Passed || b.state == BuildState.Failed)
+        if sameFiles && compiled then store.copyCompiled(place.repo, old.sha, now) else builds.request(place, now)
       }
       if made.nonEmpty then replaced(place.repo, made.map((old, now) => old.sha -> now).toMap) else changed(place.repo, sha)
       val lost  = carried.toVector.flatMap(_.lostNotes)
