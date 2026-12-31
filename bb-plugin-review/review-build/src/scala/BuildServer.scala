@@ -35,6 +35,7 @@ object BuildServer:
     else throw IllegalArgumentException(s"$root has no build.mill, bleep.yaml or build.sbt, so its build server's command has to be given")
 
   def compile(root: Path, command: List[String], emit: BuildEvent => Unit): Compiled =
+    val millBefore = MillServer.in(root)
     val process = ProcessBuilder(command.asJava).directory(root.toFile).start()
     // Bleep 0.0.14's build server, when it ends in any orderly way, stops the compile server that all other Bleep builds on the machine
     // are using. That includes ending because this program did, hence the hook.
@@ -90,6 +91,7 @@ object BuildServer:
     finally
       if stopsSharedServer then kill()
       else if !process.waitFor(5, TimeUnit.SECONDS) then process.destroy()
+      if command.head.split('/').last == "mill" then MillServer.stop(root, command.head, keep = millBefore)
       val _ = pool.shutdownNow()
 
 /** Turns what the build server says while it compiles into events. */
