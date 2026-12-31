@@ -39,6 +39,7 @@ def plugin(bb: BbApi): Unit =
     changed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)),
     replaced = (repo, successors) => tell(ujson.Obj("repo" -> repo.id, "replaced" -> ujson.Obj.from(successors.view.mapValues(ujson.Str(_)))))
   )
+  lazy val landing = Landing(bb, store, builds, commits, landed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
   store.abandonBuilds()
   bb.onDispose(() => builds.stop())
 
@@ -62,7 +63,7 @@ def plugin(bb: BbApi): Unit =
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
-      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName), "skills" -> js.Array("review"), "instructions" -> Tools.Instructions)
+      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.LandName), "skills" -> js.Array("review"), "instructions" -> Tools.Instructions)
     else js.Dynamic.literal("tools" -> js.Array[String](), "skills" -> js.Array[String]())
   }
 
@@ -89,6 +90,10 @@ def plugin(bb: BbApi): Unit =
     commits.amend(request.id, request.update, request.trailers)
   }
 
+  def land(thread: String, input: ujson.Value) =
+    def flag(field: String) = input.obj.get(field).flatMap(_.boolOpt).getOrElse(false)
+    answer(landing.land(thread, input.obj.get("folder").flatMap(_.strOpt).filter(_.nonEmpty), prepared = flag("prepared"), checkOnly = flag("check")))
+
   def tool(name: String, description: String, pending: String, completed: String, schema: ujson.Value)(
       run: (String, ujson.Value) => Future[Either[String, String]]
   ): Unit =
@@ -112,6 +117,7 @@ def plugin(bb: BbApi): Unit =
   tool(Tools.CommitName, Tools.CommitDescription, "Committing", "Committed", Tools.CommitSchema)((_, input) => commit(input))
 
   tool(Tools.AmendName, Tools.AmendDescription, "Amending a commit", "Amended a commit", Tools.AmendSchema)((_, input) => amend(input))
+  tool(Tools.LandName, Tools.LandDescription, "Landing commits", "Landed commits", Tools.LandSchema)(land)
 
   // The same from a shell, for an agent whose session began without the tools
 
@@ -119,7 +125,8 @@ def plugin(bb: BbApi): Unit =
     """bb review list [--amend COMMIT | --commit COMMIT] [--folder PATH]
       |bb review commit FILE   (the input of review_commit, as JSON)
       |bb review amend FILE    (the input of review_amend, as JSON)
-      |bb review schema        (what the JSON of both has to be)
+      |bb review land [--check] [--prepared] [--folder PATH]
+      |bb review schema        (what the JSON of commit and amend has to be)
       |bb review build COMMIT  (compiles it again)
       |bb review page          (the address of this thread's page)""".stripMargin
 
@@ -145,6 +152,10 @@ def plugin(bb: BbApi): Unit =
           case (command @ ("commit" | "amend")) :: file :: Nil =>
             val path = if file.startsWith("/") then file else s"${Dyn.str(context.cwd)}/$file"
             Try(ujson.read(Fs.readFileSync(path, "utf8"))).fold(e => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}")), if command == "amend" then amend else commit)
+          case "land" :: rest =>
+            val input = ujson.Obj("check" -> rest.contains("--check"), "prepared" -> rest.contains("--prepared"))
+            option("--folder", rest).foreach(input("folder") = _)
+            land(thread, input)
           case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema), indent = 2)))
           case "build" :: revision :: Nil =>
             answer(commits.placeOf(thread, None).flatMap { place =>
@@ -203,6 +214,9 @@ def plugin(bb: BbApi): Unit =
     val target = repo(query("repo"))
     store.places(thread).find(_.repo == target).foreach(builds.request(_, sha(query("commit"))))
     Future.successful(ujson.Obj())
+  )
+  route("POST", "/land")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture.flatMap(body => landing.ask(Dyn.str(body.thread))).map(_ => ujson.Obj())
   )
   route("POST", "/tick")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.map { body =>

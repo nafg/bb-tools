@@ -25,6 +25,7 @@ nav ol { list-style: none; margin: 0; padding: 0 }
 nav li button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
 nav li button:hover { background: var(--card) } nav li.here button { background: var(--card); box-shadow: 0 0 0 1px var(--line) }
 nav li .mark { color: var(--accent) } nav li.done .name, nav li.landed .name { color: var(--dim) } nav li small { color: var(--dim); font-size: 12px; white-space: nowrap }
+.land button { margin: 12px 0 0 10px; padding: 8px 14px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-size: 14px } .land p { margin: 12px 0 0 10px }
 nav li .name { overflow-wrap: anywhere }
 input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none }
 main { padding: 32px 40px 60vh 36px; min-width: 0 }
@@ -219,6 +220,23 @@ function drawCommit() {
   drawTicks(); place(); spy();
 }
 
+// The same rule as in Landing.scala, which has the last word
+let askedUpTo = '';     // the last commit the thread was asked to land
+function landable() {
+  const open = T.commits.filter(c => !c.landed), end = open.findIndex(c => c.merge || c.keys.some(k => !c.ticked.includes(k)));
+  return end < 0 ? open : open.slice(0, end);
+}
+function landHtml() {
+  const ready = landable();
+  if (!ready.length) return '';
+  return `<div class="land">${askedUpTo === ready.at(-1).sha ? '<p class="meta">The thread was asked to land them. <button data-land>Ask again</button></p>' : `<button data-land>Land ${ready.length === 1 ? 'the first commit' : `the first ${ready.length} commits`}</button>`}</div>`;
+}
+async function land() {
+  askedUpTo = landable().at(-1).sha; drawNav();
+  const r = await fetch('land', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({thread: T.thread})}).catch(() => null);
+  if (!r?.ok) { const why = (await r?.json().catch(() => null))?.error; askedUpTo = ''; drawNav(); alert(`The thread could not be asked to land them${why ? `: ${why}` : '.'}`) }
+}
+
 function drawNav() {
   const commits = T.commits.map(c => { const left = c.keys.filter(k => !c.ticked.includes(k)).length, done = !left;
     const state = {running: 'compiling', queued: 'waiting', failed: 'does not compile'}[c.build];
@@ -226,7 +244,7 @@ function drawNav() {
   const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length;
     return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
   const top = $('nav').scrollTop;
-  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2><ol>${commits || '<li class="meta">None yet</li>'}</ol><h2><button data-threads>Other threads</button></h2>`;
+  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2><ol>${commits || '<li class="meta">None yet</li>'}</ol>${landHtml()}<h2><button data-threads>Other threads</button></h2>`;
   $('nav').scrollTop = top;
 }
 
@@ -312,9 +330,10 @@ const closePanel = () => { const d = history.state?.depth; if (d) history.go(-d)
 async function render() { const s = history.state; if (s?.sha) await openCommit(s.sha); if (s?.panel) show(s.panel); else { drawn++; $('#peek').classList.remove('open') } }
 addEventListener('popstate', render);
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-threads]'); if (!t) return;
+  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-threads],[data-land]'); if (!t) return;
   if (t.dataset.go != null) scrollTo({top: $('#s' + t.dataset.go).getBoundingClientRect().top + scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar')), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   else if (t.dataset.commit) goCommit(t.dataset.commit);
+  else if (t.dataset.land != null) land();
   else if (t.dataset.threads != null) location.search = '';
   else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });

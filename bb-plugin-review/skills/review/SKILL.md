@@ -1,6 +1,6 @@
 ---
 name: review
-description: Commit through the Review plugin, so that each commit gets a page that explains it to the reviewer. Use when about to commit, when amending or splitting a commit, when asked to explain an existing commit for its review page, or for the address of the thread's review page.
+description: Commit through the Review plugin, so that each commit gets a page that explains it to the reviewer. Use when about to commit, when amending or splitting a commit, when asked to land, integrate or merge the commits the user reviewed, when asked to explain an existing commit for its review page, or for the address of the thread's review page.
 ---
 
 # Commit with the review tools
@@ -12,7 +12,7 @@ you commit, and so does the commit message.
 2. Call `review_list_changes`. It gives each change a number, and the list an id.
 3. Call `review_commit` with the id and the explanation.
 
-If your session doesn't have the tools, `bb review list`, `bb review commit <file.json>` and `bb review amend <file.json>` do the same, and
+If your session doesn't have the tools, `bb review list`, `bb review commit <file.json>`, `bb review amend <file.json>` and `bb review land` do the same, and
 `bb review schema` prints what the JSON has to be. Write the file outside the repository.
 
 ## Change a commit
@@ -34,6 +34,21 @@ the commit again. Rebase, reorder and drop with git as usual: a commit keeps its
 change still has a place.
 
 When an answer you give the user would help anyone who reviews the commit, put it on the page as a note as well.
+
+## Land what was reviewed
+
+The user ticks each block and message on the page. When they ask to land, integrate or merge what they reviewed, or a message says they
+pressed Land:
+
+1. Call `review_land` with `check` (`bb review land --check`). It lists what would land, where it stops and why, and what has to happen first.
+2. If the branch it goes to has moved on, rebase onto the local branch, not `origin/…`. Ticks stay on what the rebase doesn't change; if
+   some are lost, tell the user what there is to look at again.
+3. Make sure each of those commits passes the checks the repository requires. The plugin compiles them, but runs no tests.
+4. Call `review_land`, with `prepared` once everything that has to happen first has happened. If that is something only the user can do, ask.
+5. Tell the user what landed and where it stopped.
+
+A repository that takes work through pull or merge requests has its own way, which is the one to follow there. Never move the branch in
+another way when `review_land` refuses.
 
 ## Ideas
 

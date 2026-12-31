@@ -4,11 +4,12 @@ import reviewcore.{ExplanationInput, ExplanationUpdate, Relation}
 
 import scala.util.Try
 
-/** What agents are told about the two tools, and how their input is read. */
+/** What agents are told about the tools, and how their input is read. */
 object Tools:
   val ListName   = "review_list_changes"
   val CommitName = "review_commit"
   val AmendName  = "review_amend"
+  val LandName   = "review_land"
 
   val ListDescription =
     "Shows the changes staged in git as a numbered list, with the id review_commit needs. Stage the changes of exactly one commit first " +
@@ -23,6 +24,11 @@ object Tools:
     "Changes a commit of the branch, the last or an older one: folds in what was staged when review_list_changes listed it with amend, and " +
       "changes only those parts of its explanation that you give. Ideas and notes that still apply stay. The commit message follows the " +
       "explanation. The files in the worktree aren't touched. Every change has to be in an idea at the end; the list says which aren't yet."
+
+  val LandDescription =
+    "Moves the branch that this one goes to, such as master, forward over this branch's commits, from the first one on, as far as the user has " +
+      "ticked all of each on the review page. Only when the user asks to land, integrate or merge what they have reviewed. It pushes nothing, and " +
+      "refuses if the branch has to be rebased first or a commit doesn't compile."
 
   val Instructions =
     s"Make commits with $CommitName, never with `git commit`: stage the changes of one commit with git, call $ListName, then $CommitName. " +
@@ -39,6 +45,12 @@ object Tools:
     "folder" -> typed("string", "The worktree to look in, as an absolute path. Only needed when it isn't the thread's own."),
     "amend"  -> typed("string", "HEAD or another commit of the branch: show it with what is staged, if anything, folded in."),
     "commit" -> typed("string", "Show this existing commit as it is, whatever is staged. Only to explain one that has no explanation.")
+  )
+
+  val LandSchema: ujson.Value = obj()(
+    "folder"   -> typed("string", "The worktree of the branch, as an absolute path. Only needed when it isn't the thread's own."),
+    "check"    -> typed("boolean", "True to only see what would land, and what has to happen first."),
+    "prepared" -> typed("boolean", "True once everything that the commits say has to happen before they land has happened.")
   )
 
   private val note = obj("change", "line", "text")(

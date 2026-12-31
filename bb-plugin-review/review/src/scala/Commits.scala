@@ -30,6 +30,8 @@ enum Listed:
   * @param replaced called with the commits that others have taken the place of, each with its successor
   */
 final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
+  import Commits.inTurn
+
   /** The lists shown, by the id each was given. */
   private val listed = mutable.LinkedHashMap.empty[String, Listed]
 
@@ -214,7 +216,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
         }
 
   /** The thread's commits in one place, the oldest first: those not yet on the base branch, after those it explained that already are. */
-  private def commitsIn(place: Place): Future[Vector[(CommitInfo, Boolean)]] =
+  def commitsIn(place: Place): Future[Vector[(CommitInfo, Boolean)]] =
     val common = Git(place.repo.folder)
     for
       head <- if Fs.existsSync(place.folder) then Git(place.folder).resolve("HEAD") else Future.successful(None)
@@ -228,7 +230,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
   /** Gives the thread's commits that the tools didn't make the explanation of the commit they were rebased or amended from. Returns those that
     * still have none.
     */
-  private def reconcile(place: Place, commits: Vector[CommitInfo]): Future[Vector[CommitInfo]] =
+  def reconcile(place: Place, commits: Vector[CommitInfo]): Future[Vector[CommitInfo]] =
     inTurn(commits.filter(c => store.explanation(place.repo, c.sha).isEmpty)) { commit =>
       explanationBefore(place.repo, commit).map {
         case Some(explanation) =>
@@ -299,19 +301,17 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
       }
     yield ujson.Obj("thread" -> thread, "title" -> title, "commits" -> lists.flatten)
 
-  /** One after the other, so that a long branch doesn't start hundreds of processes at once. */
-  private def inTurn[A, B](items: Vector[A])(work: A => Future[B]): Future[Vector[B]] =
-    items.foldLeft(Future.successful(Vector.empty[B]))((done, item) => done.flatMap(d => work(item).map(d :+ _)))
+  def pageOf(repo: Repo, sha: String): Future[CommitPage] = changesOf(repo, sha).map(CommitPage.of(_, store.explanation(repo, sha)))
 
   private def entry(place: Place, commit: CommitInfo, landed: Boolean): Future[ujson.Value] =
-    changesOf(place.repo, commit.sha).map { files =>
-      val page = CommitPage.of(files, store.explanation(place.repo, commit.sha))
+    pageOf(place.repo, commit.sha).map { page =>
       val keys = CommitPage.messageKey(commit.message) +: page.tickKeys
       ujson.Obj(
         "repo"      -> place.repo.id,
         "sha"       -> commit.sha,
         "subject"   -> commit.subject,
         "landed"    -> landed,
+        "merge"     -> (commit.parents.length > 1),
         "explained" -> page.explained,
         "keys"      -> keys,
         "ticked"    -> store.ticked(place.repo, keys).toVector,
@@ -404,3 +404,8 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
         ujson.Obj("thread" -> thread, "title" -> title, "folder" -> places.head.repo.folder.stripSuffix("/.git").split('/').last)
       )
     }.map(ujson.Arr.from(_))
+
+object Commits:
+  /** One after the other, so that a long branch doesn't start hundreds of processes at once. */
+  def inTurn[A, B](items: Vector[A])(work: A => Future[B])(using ExecutionContext): Future[Vector[B]] =
+    items.foldLeft(Future.successful(Vector.empty[B]))((done, item) => done.flatMap(d => work(item).map(d :+ _)))
