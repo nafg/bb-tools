@@ -420,7 +420,8 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
   private def placeOwnWorktree(thread: js.Dynamic): Future[Unit] =
     val id = Dyn.str(thread.id)
     environmentOf(id).flatMap {
-      case Some(e) if js.DynamicImplicits.truthValue(e.isWorktree) =>
+      // An environment that has been destroyed still says it is a worktree, but has no folder.
+      case Some(e) if js.DynamicImplicits.truthValue(e.isWorktree) && Dyn.str(e.path).nonEmpty =>
         machineOf(Some(e)).flatMap { machine =>
           if store.allPlaces.exists(p => p.repo.machine == machine && p.folder == Dyn.str(e.path)) then Future.unit
           // Its folder can be gone, and its machine away.
