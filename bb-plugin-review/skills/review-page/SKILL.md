@@ -23,7 +23,8 @@ those of your sub-threads:
 1. For each commit without an explanation, call `review_list_changes` with `commit` set to it, and its folder if it is in another
    repository. Then call `review_commit`. The commit itself stays as it is. Explain a sub-thread's commits yourself, unless it is working
    right now; then ask it to.
-2. Give the user the address of your page, and say in a sentence or two which commit to start with and what to look out for.
+2. In each repository, call `review_branch`, and fix or answer what it finds.
+3. Give the user the address of your page, and say in a sentence or two which commit to start with and what to look out for.
 
 ## Change a commit
 
@@ -88,6 +89,11 @@ The models make mistakes, so look at the evidence before you change anything. Bu
 user to find costs them more than it costs you. An answer is kept as long as what it is about stays the same.
 
 `bb review check <commit>` asks the questions about a commit that was made without them.
+
+How the commits of the branch go together is checked too: their order, whether one only mends an earlier one, whether the work is divided so
+that each is easy to judge. That is done when your turn ends, if the branch has changed, and you get a message with what was found. Fix
+it by moving changes between the commits, or call `review_branch` with why in `disagree` (`bb review branch --disagree <id> <why>`). Before you
+hand over a branch, call `review_branch` yourself, so that the user doesn't start on commits that are about to change.
 
 The questions come from the plugin's defaults, or from `bb-review.conf` in the repository's top folder on the branch the commits go to. When
 the user wants a project to have other questions or models, or another place for its release notes, change that file. The plugin's README says

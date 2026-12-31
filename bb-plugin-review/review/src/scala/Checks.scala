@@ -25,6 +25,14 @@ final class Models(machines: Machines, atOnce: Int)(using ExecutionContext):
 /** What an agent says against a problem that a check found. */
 final case class Disagreement(problem: String, why: String) derives upickle.default.Reader
 
+/** What was answered to a question about the branch in a worktree.
+  *
+  * @param question     its text
+  * @param fingerprints those of the branch's commits then
+  */
+final case class BranchAnswer(question: String, fingerprints: Vector[String], answer: Answer) derives upickle.default.ReadWriter:
+  def isFor(q: Question, branch: Series): Boolean = question == q.text && fingerprints == branch.fingerprints
+
 /** Has commits judged by models that didn't write them.
   *
   * @param questions the questions to ask of a repository's commits that go to a branch
@@ -87,6 +95,43 @@ final class Checks(store: Store, models: Models, questions: (Repo, String) => Fu
           }).map(_ => ())
         }
     asked.map(_ => concerned.flatMap(q => store.answer(repo, commit.key(q))).flatMap(_.openProblems))
+
+  /** The questions about the branch as a whole. Each has its answer for the branch as it is now. If it has none, it has the reason why asking
+    * it failed, if it was asked. A branch of fewer than two commits has no questions.
+    */
+  def ofBranch(place: Place, branch: Series): Future[Vector[(Question, Either[Option[String], Answer])]] =
+    if branch.commits.length < 2 then Future.successful(Vector.empty)
+    else
+      questions(place.repo, place.base).map(_.filter(_.subject == Subject.Branch).map { q =>
+        val last = store.branchAnswer(place, q.name).filter(_.isFor(q, branch))
+        q -> last.map(_.answer).toRight(unanswered.get(unansweredKey(place, q, branch)))
+      })
+
+  /** Asks the questions about the branch that have no answer for it as it is. Returns the problems still open.
+    *
+    * @param disagree what the author says against problems found before
+    */
+  def askAboutBranch(place: Place, branch: Series, disagree: Vector[Disagreement]): Future[Vector[Problem]] =
+    ofBranch(place, branch).flatMap { all =>
+      val last = all.flatMap((q, _) => store.branchAnswer(place, q.name).map(q -> _)).toMap
+      val known = last.values.flatMap(_.answer.problems).toVector
+      val answered = disagree.map(d => known.find(_.id == d.problem).getOrElse(throw Refused(s"no check of this branch found a problem ${d.problem}")).copy(disagree = Some(d.why)))
+      // What the author said counts for as long as one of the commits it is about is there.
+      val disputed                = (answered ++ known.filter(p => p.disagree.isDefined && branch.has(p))).distinctBy(_.id)
+      def disputedIn(q: Question) = disputed.filter(_.questionName == q.name)
+      def save(q: Question, a: Answer) = store.saveBranchAnswer(place, q.name, BranchAnswer(q.text, branch.fingerprints, a.withDisputed(disputedIn(q))))
+      val (there, missing) = all.partition(_._2.isRight)
+      there.foreach { case (q, answer) => answer.foreach(save(q, _)) }
+      Future.sequence(missing.map(_._1).groupBy(q => (q.models, last.get(q).filter(_.question == q.text).map(_.fingerprints))).toVector.map { case ((models, before), together) =>
+        val prompt = branch.prompt(together, together.flatMap(disputedIn), before.map(_ -> together.flatMap(last.get).flatMap(_.answer.openProblems)))
+        firstAnswer(together, prompt, place, models.toList, Nil).map {
+          case Right(answers) => answers.foreach { (q, a) => unanswered -= unansweredKey(place, q, branch); save(q, a) }
+          case Left(why)      => together.foreach(q => unanswered(unansweredKey(place, q, branch)) = why)
+        }
+      }).flatMap(_ => ofBranch(place, branch)).map(_.flatMap(_._2.toOption).flatMap(_.openProblems))
+    }
+
+  private def unansweredKey(place: Place, question: Question, branch: Series) = (place.repo.id +: place.folder +: question.name +: branch.fingerprints).mkString("\n")
 
   private def firstAnswer(asked: Vector[Question], prompt: String, place: Place, from: List[Model], problems: List[String]): Future[Either[String, Map[Question, Answer]]] =
     from match

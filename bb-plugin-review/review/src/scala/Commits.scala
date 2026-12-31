@@ -372,13 +372,53 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       _    <- open.lastOption.filter(c => store.explanation(place.repo, c.sha).isDefined && !hasResult(place.repo, c.sha)) match
         case Some(last) => machines.git(place).isAt(last.sha).map(at => if at then builds.request(place, last.sha))
         case None       => Future.unit
-      ask = left.filter(c => js.Date.parse(c.at) >= since).filter(c => store.ask(place.repo, c.sha))
-      _ <- if ask.isEmpty then Future.unit else
-        bb.sdk.threads
-          .send(js.Dynamic.literal("threadId" -> place.thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> request(place, ask)))))
-          .toFuture
-          .map(_ => ())
+      owed = left.filter(c => js.Date.parse(c.at) >= since)
+      ask  = owed.filter(c => store.ask(place.repo, c.sha))
+      // While the thread still owes explanations, it isn't done with the branch.
+      _ <- if ask.nonEmpty then tell(place.thread, request(place, ask)) else if owed.isEmpty then checkChangedBranch(place, open) else Future.unit
     yield ()
+
+  private def tell(thread: String, text: String): Future[Unit] =
+    bb.sdk.threads
+      .send(js.Dynamic.literal("threadId" -> thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> text))))
+      .toFuture
+      .map(_ => ())
+
+  private def series(place: Place, commits: Vector[CommitInfo]): Future[Series] =
+    inTurn(commits)(c => changesOf(place.repo, c.sha).map(files => c.sha -> Candidate(c.message, files))).map(Series(_))
+
+  /** The branches that are being checked because a turn ended, by folder and fingerprints. */
+  private val beingChecked = mutable.Set.empty[(String, Vector[String])]
+
+  /** Asks the questions about the branch that have no answer for it as it is now, and tells the thread what that finds. */
+  private def checkChangedBranch(place: Place, open: Vector[CommitInfo]): Future[Unit] =
+    series(place, open).flatMap { branch =>
+      val key = place.folder -> branch.fingerprints
+      checks.ofBranch(place, branch).flatMap { answers =>
+        if answers.forall(_._2.isRight) || beingChecked(key) then Future.unit
+        else
+          beingChecked += key
+          checks.askAboutBranch(place, branch, Vector.empty).flatMap { problems =>
+            changed(place.repo, open.last.sha)
+            val asked = answers.collect { case (question, Left(_)) => question.name }.toSet
+            val found = problems.filter(p => asked(p.questionName))
+            if found.isEmpty then Future.unit else tell(place.thread, Commits.aboutBranch(place, found))
+          }.andThen(_ => beingChecked -= key)
+      }
+    }
+
+  /** Asks the questions about the branch that have no answer for it as it is, and says what is still open. */
+  def checkBranch(place: Place, disagree: Vector[Disagreement]): Future[String] =
+    for
+      commits  <- commitsIn(place)
+      open = commits.collect { case (c, false) => c }
+      branch   <- series(place, open)
+      problems <- checks.askAboutBranch(place, branch, disagree)
+    yield
+      open.lastOption.foreach(c => changed(place.repo, c.sha))
+      if open.length < 2 then "There are fewer than two commits that haven't landed, so there is nothing to check about them together."
+      else if problems.isEmpty then "The checks found nothing about the branch that is still open."
+      else Commits.aboutBranch(place, problems)
 
   private def hasResult(repo: Repo, sha: String) = store.build(repo, sha).exists(b => b.state != BuildState.Unknown)
 
@@ -415,9 +455,11 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
           // The worktree can be gone.
           branch  <- machines.git(place)("branch", "--show-current").map(_.trim).recover { case _: GitFailed => "" }
           entries <- inTurn(commits)((commit, landed) => entry(place, branch, commit, landed))
-        yield entries).map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
+          open    <- series(place, commits.collect { case (c, false) => c })
+          checked <- checks.ofBranch(place, open).map(answersJson(_)).recover { case _: Refused => ujson.Arr() }
+        yield (entries, place.folder -> checked)).map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
       }
-    yield ujson.Obj("thread" -> thread, "title" -> title, "subThreads" -> ujson.Obj.from(children.map(t => Dyn.str(t.id) -> ujson.Str(Dyn.str(t.title)))), "commits" -> lists.collect { case Right(l) => l }.flatten, "missing" -> lists.collect { case Left(why) => why })
+    yield ujson.Obj("thread" -> thread, "title" -> title, "subThreads" -> ujson.Obj.from(children.map(t => Dyn.str(t.id) -> ujson.Str(Dyn.str(t.title)))), "commits" -> lists.collect { case Right((entries, _)) => entries }.flatten, "branchChecks" -> ujson.Obj.from(lists.collect { case Right((_, checked)) => checked }), "missing" -> lists.collect { case Left(why) => why })
 
   def pageOf(repo: Repo, sha: String): Future[CommitPage] = changesOf(repo, sha).map(CommitPage.of(_, store.explanation(repo, sha)))
 
@@ -506,13 +548,16 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
 
   private def checksJson(repo: Repo, commit: Candidate): Future[ujson.Value] =
     val base = store.allPlaces.find(_.repo == repo).fold("HEAD")(_.base)
-    checks.of(repo, base, commit).map(all => ujson.Arr.from(all.map { (question, answer) =>
+    checks.of(repo, base, commit).map(answersJson).recover { case e: Refused => ujson.Arr(ujson.Obj("name" -> ProjectSettings.FileName, "title" -> "Which questions?", "verdict" -> "none", "why" -> e.getMessage)) }
+
+  private def answersJson(all: Vector[(Question, Either[Option[String], Answer])]): ujson.Value =
+    ujson.Arr.from(all.map { (question, answer) =>
       val about = ujson.Obj("name" -> question.name, "title" -> question.title)
       answer match
         case Right(a)  => about("verdict") = a.verdict.toString.toLowerCase; about("by") = a.model; about("problems") = writeJs(a.problems)
         case Left(why) => about("verdict") = "none"; about("why") = why.getOrElse("")
       about
-    })).recover { case e: Refused => ujson.Arr(ujson.Obj("name" -> ProjectSettings.FileName, "title" -> "Which questions?", "verdict" -> "none", "why" -> e.getMessage)) }
+    })
 
   def buildJson(repo: Repo, sha: String): ujson.Value =
     store.build(repo, sha).fold(ujson.Null) { b =>
@@ -609,6 +654,13 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
     from(0)
 
 object Commits:
+  private def aboutBranch(place: Place, problems: Vector[Problem]) =
+    s"""The checks found this about how the commits in ${place.folder} go together:
+       |
+       |${Checks.listing(problems)}
+       |
+       |Fix what is right: reorder, squash or split with git, or move changes with ${Tools.ListName} and ${Tools.AmendName}. If one is wrong, or fixing it isn't worth it, call ${Tools.BranchName} with why in disagree (`bb review branch --disagree ID WHY`); the user will see that.""".stripMargin
+
   /** One after the other, so that a long branch doesn't start hundreds of processes at once. */
   def inTurn[A, B](items: Vector[A])(work: A => Future[B])(using ExecutionContext): Future[Vector[B]] =
     items.foldLeft(Future.successful(Vector.empty[B]))((done, item) => done.flatMap(d => work(item).map(d :+ _)))

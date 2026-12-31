@@ -99,7 +99,7 @@ def plugin(bb: BbApi): Unit =
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
-      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.ConcernName, Tools.LandName), "skills" -> js.Array("review-page"), "instructions" -> Tools.Instructions)
+      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.BranchName, Tools.ConcernName, Tools.LandName), "skills" -> js.Array("review-page"), "instructions" -> Tools.Instructions)
     else js.Dynamic.literal("tools" -> js.Array[String](), "skills" -> js.Array[String]())
   }
 
@@ -128,6 +128,9 @@ def plugin(bb: BbApi): Unit =
     val request = Tools.amendRequest(input)
     commits.amend(request.id, request.explanation, request.trailers, request.disagree)
   }
+
+  def checkBranch(thread: String, input: ujson.Value) =
+    answer(commits.placeOf(thread, textIn(input)("folder")).flatMap(commits.checkBranch(_, Tools.disagreements(input))))
 
   def land(thread: String, input: ujson.Value) =
     def flag(field: String) = input.obj.get(field).flatMap(_.boolOpt).getOrElse(false)
@@ -169,6 +172,7 @@ def plugin(bb: BbApi): Unit =
   tool(Tools.CommitName, Tools.CommitDescription, "Committing", "Committed", Tools.CommitSchema)((_, input) => commit(input))
 
   tool(Tools.AmendName, Tools.AmendDescription, "Amending a commit", "Amended a commit", Tools.AmendSchema)((_, input) => amend(input))
+  tool(Tools.BranchName, Tools.BranchDescription, "Checking the branch", "Checked the branch", Tools.BranchSchema)(checkBranch)
   tool(Tools.ConcernName, Tools.ConcernDescription, "Noting a concern", "Noted a concern", Tools.ConcernSchema)(recordConcern)
   tool(Tools.LandName, Tools.LandDescription, "Landing commits", "Landed commits", Tools.LandSchema)(land)
 
@@ -184,6 +188,7 @@ def plugin(bb: BbApi): Unit =
       |bb review schema        (what the JSON of commit, amend and concern has to be)
       |bb review build COMMIT [--folder PATH]  (compiles it again)
       |bb review check COMMIT [--folder PATH]  (asks the checks' questions about it that have no answer yet)
+      |bb review branch [--folder PATH] [--disagree PROBLEM WHY]  (asks the checks' questions about the commits together)
       |bb review page          (the address of this thread's page)""".stripMargin
 
   bb.cli.register(
@@ -241,6 +246,11 @@ def plugin(bb: BbApi): Unit =
                 yield (if problems.isEmpty then "The checks found nothing that is still open." else Checks.listing(problems)) + s"\n\nIts page: $page"
               )
             })
+          case "branch" :: rest =>
+            val input = ujson.Obj()
+            option("--folder", rest).foreach(input("folder") = _)
+            input("disagree") = ujson.Arr.from(rest.sliding(3).collect { case List("--disagree", problem, why) => ujson.Obj("problem" -> problem, "why" -> why) })
+            checkBranch(thread, input)
           case "page" :: Nil =>
             answer(commits.pageAddress(thread))
           case _ => Future.successful(Left(usage))
@@ -290,6 +300,9 @@ def plugin(bb: BbApi): Unit =
   )
   route("POST", "/check")(query => _ =>
     store.places(query("thread")).find(_.folder == query("folder")).fold(Future.unit)(commits.check(_, sha(query("commit"))).map(_ => ())).map(_ => ujson.Obj())
+  )
+  route("POST", "/check-branch")(query => _ =>
+    store.places(query("thread")).find(_.folder == query("folder")).fold(Future.unit)(commits.checkBranch(_, Vector.empty).map(_ => ())).map(_ => ujson.Obj())
   )
   route("POST", "/land")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture.flatMap(body => landing.ask(Dyn.str(body.thread), Dyn.str(body.folder))).map(_ => ujson.Obj())

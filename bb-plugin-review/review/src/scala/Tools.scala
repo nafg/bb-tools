@@ -9,6 +9,7 @@ object Tools:
   val ListName   = "review_list_changes"
   val CommitName = "review_commit"
   val AmendName  = "review_amend"
+  val BranchName = "review_branch"
   val LandName   = "review_land"
   val ConcernName = "review_concern"
 
@@ -30,6 +31,10 @@ object Tools:
     "Writes a concern with a commit on the review page, beside the code it is about, where the user sees it appear. When the user tells you " +
       "one, call this as soon as they have said it, before you act on it, in their words without the filler. With own, it is a concern of yours, which " +
       "needs a bug, a decision, or both. If you can't give the steps that show a bug, or nobody would notice which choice it is, there is nothing to ask."
+
+  val BranchDescription =
+    "Has other models check how the commits of the branch go together: their order, whether one only mends an earlier one, whether the work is " +
+      "divided well. That happens by itself when a turn ends, so call it to disagree with what was found, or before you hand over the branch. It takes a minute or two."
 
   val LandDescription =
     "Moves the branch that this one goes to, such as master, forward over this branch's commits, from the first one on, as far as the user has " +
@@ -125,6 +130,11 @@ object Tools:
   )
   private val id            = typed("string", s"The changes id that $ListName gave.")
 
+  val BranchSchema: ujson.Value = obj()(
+    "folder"   -> typed("string", "The worktree of the branch, as an absolute path. Only needed when it isn't the thread's own."),
+    "disagree" -> disagree
+  )
+
   val CommitSchema: ujson.Value = obj("id", "summary", "problem", "solution", "ideas", "beforeLanding")(
     "id"       -> id,
     "summary"  -> summary,
@@ -174,6 +184,11 @@ object Tools:
   /** The input of a tool: `explanation` is what is left of it without the other fields. */
   final case class Request[A](id: String, explanation: A, trailers: Option[Vector[String]], disagree: Vector[Disagreement])
 
+  def disagreements(input: ujson.Value): Vector[Disagreement] =
+    input.obj.get("disagree").filterNot(_.isNull).fold(Vector.empty) { json =>
+      Try(upickle.default.read[Vector[Disagreement]](parsedIfText(json))).getOrElse(throw Refused("disagree has to be a list, each with problem and why"))
+    }
+
   def commitRequest(input: ujson.Value): Request[ExplanationInput]  = read(input)
   def amendRequest(input: ujson.Value): Request[ExplanationUpdate] = read(input)
 
@@ -203,10 +218,11 @@ object Tools:
   private def read[A: upickle.default.Reader](input: ujson.Value): Request[A] =
     Try {
       val fields = input.obj
-      List("ideas", "disagree").foreach(name => fields.get(name).foreach(json => fields.put(name, parsedIfText(json))))
+      fields.get("ideas").foreach(json => fields.put("ideas", parsedIfText(json)))
+      val disagree = disagreements(input)
+      fields.remove("disagree")
       val id = fields.remove("id").map(_.str).getOrElse(throw Refused(s"id is missing: $ListName gives it"))
       val trailers = fields.remove("trailers").map(_.arr.map(_.str).toVector)
-      val disagree = fields.remove("disagree").fold(Vector.empty)(upickle.default.read[Vector[Disagreement]](_))
       Request(id, upickle.default.read[A](input), trailers, disagree)
     }.recover {
       case e: Refused => throw e

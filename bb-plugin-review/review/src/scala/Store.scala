@@ -92,7 +92,9 @@ final class Store(bb: BbApi):
       """INSERT INTO checkout SELECT folder, repo, used FROM checkout_by_folder""",
       """DROP TABLE checkout_by_folder""",
       """CREATE TABLE concern (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL)""",
-      """CREATE INDEX concern_key ON concern (repo, key)"""
+      """CREATE INDEX concern_key ON concern (repo, key)""",
+      """CREATE TABLE branch_answer (repo TEXT NOT NULL, folder TEXT NOT NULL, question TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL,
+        |PRIMARY KEY (repo, folder, question))""".stripMargin
     )
   )
 
@@ -202,6 +204,13 @@ final class Store(bb: BbApi):
   /** A problem that a check found, even if the commit it was in has changed since. */
   def problem(repo: Repo, id: String): Option[Problem] =
     one("SELECT json FROM problem WHERE repo = ? AND id = ?", repo.id, id).map(r => read[Problem](text(r.json)))
+
+  /** The last answer to the question with that name about the branch in the place's worktree. */
+  def branchAnswer(place: Place, question: String): Option[BranchAnswer] =
+    one("SELECT json FROM branch_answer WHERE repo = ? AND folder = ? AND question = ?", place.repo.id, place.folder, question).map(r => read[BranchAnswer](text(r.json)))
+
+  def saveBranchAnswer(place: Place, question: String, answer: BranchAnswer): Unit =
+    run("INSERT OR REPLACE INTO branch_answer VALUES (?, ?, ?, ?, ?)", place.repo.id, place.folder, question, write(answer), now)
 
   // Builds
 

@@ -28,9 +28,9 @@ nav ol { list-style: none; margin: 0; padding: 0 }
 nav ol.commits > li.here { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card) } nav ol.commits > li.here > button { font-weight: 650 }
 nav ol.ideas { padding: 6px; border-top: 1px solid var(--line) } nav ol.ideas button { padding: 5px 8px; font-size: 13px } nav ol.ideas li.here > button { background: light-dark(#e3edff, #253350) }
 nav .number { display: inline-block; width: 1.6em; margin-left: -1.6em; color: var(--dim) } nav .name:has(.number) { padding-left: 1.6em }
-nav li button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
-nav li button:hover { background: light-dark(#e9ecf1, #2b2f36) }
-nav li .mark { color: var(--ok); font-size: 14px } nav li.done > button .name, nav li.landed > button .name { color: var(--dim) } nav li small { color: var(--dim); font-size: 12px; white-space: nowrap }
+nav li button, nav .together { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
+nav li button:hover, nav .together:hover { background: light-dark(#e9ecf1, #2b2f36) }
+nav .mark { color: var(--ok); font-size: 14px } nav li.done > button .name, nav li.landed > button .name { color: var(--dim) } nav button small { color: var(--dim); font-size: 12px; white-space: nowrap }
 .land button { margin: 12px 0 0 10px; padding: 8px 14px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-size: 14px } .land p { margin: 12px 0 0 10px }
 nav li .name { overflow-wrap: anywhere }
 input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none }
@@ -239,16 +239,16 @@ function buildHtml(b) {
     ${mine.length ? `<details open><summary>In files of this commit: ${mine.length}</summary>${mine.map(problem).join('')}</details>` : ''}${others.length ? `<details><summary>In other files: ${others.length}</summary>${others.map(problem).join('')}</details>` : ''}</div>`;
 }
 
-// What other models answered when they were asked about the commit
-function checksHtml(checks) {
+// What other models answered when they were asked about the commit, or about the commits of the branch in `folder` together
+function checksHtml(checks, folder) {
   if (!checks.length) return '';
   const of = v => checks.filter(c => c.verdict === v), disputed = c => c.problems.every(p => p.disagree), failed = of('fail'), none = of('none');
   const groups = [['found something', failed.filter(c => !disputed(c)), true], ['the author disagrees with', failed.filter(disputed)], ['could not tell', of('unsure')], ['passed', of('pass')], ['not answered', none]].filter(g => g[1].length);
-  // `where` is the model's own words, but mostly begins with a path and a line.
-  const where = p => { const m = /^`?([\w./@+-]+\.\w+):(\d+)/.exec(p.where); return m ? `<button data-path="${esc(m[1])}" data-line="${m[2] - 1}">${prose(p.where)}</button>` : `<span class="meta">${prose(p.where)}</span>` };
+  // `where` is the model's own words, but mostly begins with a path and a line, or has the first line of a commit's message.
+  const where = p => { const about = folder ? T.commits.filter(c => c.folder === folder && p.where.includes(c.subject)) : []; if (about.length) return about.map(c => `<button data-commit="${c.sha}">${esc(c.subject)}</button>`).join('<br>'); const m = /^`?([\w./@+-]+\.\w+):(\d+)/.exec(p.where); return m ? `<button data-path="${esc(m[1])}" data-line="${m[2] - 1}">${prose(p.where)}</button>` : `<span class="meta">${prose(p.where)}</span>` };
   const finding = p => `<div class="found">${where(p)}<p>${prose(p.problem)}</p><details><summary>Evidence</summary><p>${prose(p.evidence)}</p></details>${p.disagree ? `<p><b>The author:</b> ${prose(p.disagree)}</p>` : ''}</div>`;
   const check = c => `<div class="check"><b>${esc(c.title)}</b> <span class="meta">${esc(c.name)}${c.by ? `, ${esc(c.by)}` : ''}</span>${c.why ? `<p class="meta">${esc(c.why)}</p>` : ''}${(c.problems ?? []).map(finding).join('')}</div>`;
-  return `<div class="build">Checks: ${groups.map(([name, list]) => `${list.length} ${name}`).join(', ')}${none.length ? `. <button class="ask">Ask ${none.length === checks.length ? 'them' : 'the rest'}</button>` : ''}
+  return `<div class="build">Checks: ${groups.map(([name, list]) => `${list.length} ${name}`).join(', ')}${none.length ? `. <button class="ask" ${folder ? `data-folder="${esc(folder)}"` : ''}>Ask ${none.length === checks.length ? 'them' : 'the rest'}</button>` : ''}
     ${groups.filter(g => g[0] !== 'not answered' || none.some(c => c.why)).map(([name, list, open]) => `<details ${open ? 'open' : ''}><summary>${name[0].toUpperCase()}${name.slice(1)}: ${list.length}</summary>${list.map(check).join('')}</details>`).join('')}</div>`;
 }
 
@@ -339,8 +339,11 @@ function drawNav() {
     return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : concernCountHtml(c.concerns.filter(k => !c.ticked.includes(k)).length) || (done ? APPROVED : `${left} left`)}</small></button>${c === at ? ideasHtml : ''}</li>` };
   // Work can be spread over several repositories, each with commits that land by themselves.
   const folders = [...Map.groupBy(T.commits, c => c.folder)];
+  const branchChecksButton = folder => { const checks = T.branchChecks[folder] ?? []; if (!checks.length) return '';
+    const problems = checks.flatMap(c => c.problems ?? []).filter(p => !p.disagree).length;
+    return `<button class="together" data-branch="${esc(folder)}"><span class="name">How they go together</span><small>${problems ? `<span class="open">${count(problems, 'problem')}</span>` : checks.some(c => c.verdict === 'none') ? 'not checked' : APPROVED}</small></button>` };
   const heading = ({repoName, branch, thread}) => `<h3>${esc(repoName)}<small>${esc(branch || 'no branch')}</small>${T.subThreads[thread] ? `<small>by ${esc(T.subThreads[thread])}</small>` : ''}</h3>`;
-  const commits = folders.map(([folder, list]) => `${heading(list[0])}<ol class="commits">${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
+  const commits = folders.map(([folder, list]) => `${heading(list[0])}${branchChecksButton(folder)}<ol class="commits">${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
   const top = $('nav').scrollTop;
   // An address can name a commit that isn't in the list, such as one from before an amend, which gives it a new id.
   $('nav').innerHTML = `<p class="others"><a href="?">Other threads</a></p>${T.commits.includes(at) ? '' : ideasHtml}<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}`;
@@ -401,7 +404,10 @@ async function show(v) {
   const turn = ++drawn, body = $('#peek .body'), parts = document.createElement('div'), add = h => parts.insertAdjacentHTML('beforeend', h), where = {...here(), commit: v.in || at.sha};
   if (v.in) add('<p class="meta">As it was before this commit</p>');
   try {
-    if (v.symbol) {
+    if (v.branch) {
+      const [first] = T.commits.filter(c => c.folder === v.branch);
+      add(`<h3>How the commits of ${esc(first?.branch || first?.repoName || '')} go together</h3><p class="meta">Their order, how the work is divided, and whether one only mends another.</p>${checksHtml(T.branchChecks[v.branch] ?? [], v.branch)}`);
+    } else if (v.symbol) {
       const s = await once('symbol', {...where, symbol: v.symbol});
       add(`<h3><code>${esc(s.name)}</code></h3><div class="meta">${KIND[s.kind] ?? ''}</div>`);
       if (s.files.length) add(`<h3 style="margin-top:22px">Files in this package: ${s.files.length}</h3>` + s.files.map(p => `<button class="use" data-path="${esc(p)}" data-line="0" ${v.in && `data-in="${v.in}"`}><span class="path">${pathHtml(p)}</span></button>`).join(''));
@@ -433,15 +439,17 @@ const closePanel = () => { const d = history.state?.depth; if (d) history.go(-d)
 async function render() { const s = history.state; if (s?.sha) await openCommit(s.sha); if (s?.panel) show(s.panel); else { drawn++; $('#peek').classList.remove('open') } }
 addEventListener('popstate', render);
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-land]'); if (!t) return;
+  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-land],[data-branch]'); if (!t) return;
   if (t.dataset.go != null) scrollTo({top: $('#s' + t.dataset.go).getBoundingClientRect().top + scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar')), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   else if (t.dataset.commit) goCommit(t.dataset.commit);
   else if (t.dataset.land != null) land(t.dataset.land);
+  else if (t.dataset.branch) goPanel({branch: t.dataset.branch});
   else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });
 $('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
-$('main').addEventListener('click', async e => { const b = e.target.closest('.ask'); if (!b) return;
+document.addEventListener('click', async e => { const b = e.target.closest('.ask'); if (!b) return;
   b.replaceWith('Asking, which takes a minute or two…');
+  if (b.dataset.folder) { await fetch('check-branch?' + new URLSearchParams({thread: T.commits.find(c => c.folder === b.dataset.folder).thread, folder: b.dataset.folder}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); return }
   await fetch('check?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); drawWhatChanged() });
 async function drawWhatChanged() { if (!at) return; const {repo, commit} = here(), c = await get('commit', {repo, commit}).catch(() => null);
   if (!c || !C || at.sha !== c.sha) return;
@@ -457,6 +465,7 @@ async function reload(next) {
   if (now) { const y = scrollY; history.replaceState({sha: next}, '', address(now)); await openCommit(next); scrollTo(0, y); return }
   if (at) at = T.commits.find(c => c.sha === at.sha) ?? at;
   C ? drawTicks() : drawNav();
+  if (history.state?.panel?.branch) show(history.state.panel);
 }
 function listen(again) {
   const socket = new WebSocket(new URL('events', location.href).href.replace(/^http/, 'ws'));

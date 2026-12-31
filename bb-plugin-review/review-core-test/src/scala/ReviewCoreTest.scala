@@ -191,3 +191,12 @@ class ReviewCoreTest extends munit.FunSuite:
     assertEquals(reworded.key(question), before.key(question))
     assertNotEquals(reworded.key(message), before.key(message))
     assertNotEquals(before.key(question.copy(text = "Is it really?")), before.key(question))
+
+  test("a branch counts as changed when a commit is reworded, amended or moved, and not when it is only rebased"):
+    val (first, second) = (Candidate("One", Vector(added("A.scala", "x"))), Candidate("Two", Vector(added("B.scala", "y"))))
+    def fingerprints(commits: Candidate*) = Series(commits.zipWithIndex.map((c, i) => s"$i" -> c).toVector).fingerprints
+    val before  = fingerprints(first, second)
+    val rebased = second.copy(files = second.files.map(f => f.copy(hunks = f.hunks.map(h => h.copy(rows = h.rows.map(r => r.copy(now = r.now.map(_ + 10))))))))
+    assertEquals(Series(Vector("other id" -> first, "another" -> rebased)).fingerprints, before)
+    val changed = List(fingerprints(first.copy(message = "Won"), second), fingerprints(first, second.copy(files = Vector(added("B.scala", "z")))), fingerprints(second, first), fingerprints(first))
+    assert(!changed.contains(before))
