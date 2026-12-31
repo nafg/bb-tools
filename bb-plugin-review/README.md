@@ -97,6 +97,9 @@ and the agent is told the mistake and its line.
 A commit isn't made while a problem is open. The author fixes it or says why not, and the page shows the reason. When no model answers, the
 commit goes ahead, and the page says which questions weren't answered.
 
+An answer holds until what it is about changes, so a rebase doesn't have the questions asked again. A question about definitions, comments or
+tests is asked again when the commit's changes in the files that have those do, or, with `dependsOnWholeCommit = true`, when any of its changes do.
+
 Questions about the branch, such as whether its commits are in the easiest order, are asked when a turn ends that changed it, and there are
 two commits or more. The thread is sent what they find. In the sidebar, a click on the branch shows the answers.
 

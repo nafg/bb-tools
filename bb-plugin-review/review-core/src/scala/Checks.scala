@@ -16,8 +16,10 @@ enum Subject(val name: String) derives ReadWriter:
 final case class Model(name: String, effort: String) derives ReadWriter:
   override def toString: String = s"$name $effort"
 
-/** @param models which can answer it, each to be turned to when the one before it gives no answer */
-final case class Question(name: String, subject: Subject, title: String, models: Vector[Model], text: String) derives ReadWriter
+/** @param models                which can answer it, each to be turned to when the one before it gives no answer
+  * @param dependsOnWholeCommit whether a change anywhere in the commit can change the answer, and not only one in the files that have its subject
+  */
+final case class Question(name: String, subject: Subject, title: String, models: Vector[Model], text: String, dependsOnWholeCommit: Boolean = false) derives ReadWriter
 
 /** Something a question is asked about, at a line of the commit. */
 final case class Item(path: String, line: Int, text: String)
@@ -95,6 +97,7 @@ final case class Candidate(message: String, files: Vector[FileDiff]):
   def key(question: Question): String =
     val about = question.subject match
       case Subject.Commit | Subject.Message => pieces
+      case _ if question.dependsOnWholeCommit => pieces
       case other => val paths = Item.of(other, files).map(_.path).toSet; pieces.filter(p => paths(p.path))
     val judgedMessage = if question.subject == Subject.Message then message.trim else ""
     Hash.of((question.name +: question.text +: judgedMessage +: about.map(_.key.text)).mkString("\n"))

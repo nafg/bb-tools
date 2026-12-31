@@ -31,13 +31,14 @@ object SettingsFile:
     val at = questions.root.get(name)
     if !name.matches("[a-z0-9]+(-[a-z0-9]+)*") then wrong(at.origin, s"\"$name\" has to be words in lower case with hyphens between them")
     val settings = questions.getConfig(ConfigUtil.quoteString(name))
-    onlyHas(settings, "about", "title", "models", "ask", "enabled")
+    onlyHas(settings, "about", "title", "models", "ask", "enabled", "dependsOnWholeCommit")
     val missing = List("about", "title", "models", "ask").filterNot(settings.hasPath)
     if missing.nonEmpty then
       val others = questions.root.asScala.collect { case (other, value: ConfigObject) if value.containsKey("ask") => other }.toVector.sorted
       wrong(at.origin, s"the question $name has no ${missing.mkString(", ")}. If it isn't a new one, its name has to be one of ${others.mkString(", ")}")
     Option.when(!settings.hasPath("enabled") || settings.getBoolean("enabled"))(
-      Question(name, oneOf(settings, "about", Subject.values.toVector)(_.name), settings.getString("title"), models(settings), settings.getString("ask").stripTrailing.stripIndent.trim)
+      Question(name, oneOf(settings, "about", Subject.values.toVector)(_.name), settings.getString("title"), models(settings), settings.getString("ask").stripTrailing.stripIndent.trim,
+        settings.hasPath("dependsOnWholeCommit") && settings.getBoolean("dependsOnWholeCommit"))
     )
 
   private def models(question: Config): Vector[Model] =

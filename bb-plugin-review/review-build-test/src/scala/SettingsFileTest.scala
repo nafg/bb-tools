@@ -32,6 +32,9 @@ class SettingsFileTest extends munit.FunSuite:
     val asked = settings("questions.its-own { about = message, title = Own, models = ${models.quick}, ask = \"\"\"\n    First.\n\n      - then\n  \"\"\" }").questions
     assertEquals(asked.find(_.name == "its-own").map(_.text), Some("First.\n\n  - then"))
 
+  test("a question depends on the whole commit only if it says so"):
+    assertEquals(settings("questions.three.dependsOnWholeCommit = true").questions, settings("").questions.map(q => if q == three then q.copy(dependsOnWholeCommit = true) else q))
+
   test("a misspelled name is refused with its line and the names there are"):
     val line = defaults.linesIterator.length + 1
     assertEquals(problem("questions.tow.enabled = false").contains(s"${ProjectSettings.FileName}: $line"), true)

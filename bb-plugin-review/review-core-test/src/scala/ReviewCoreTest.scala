@@ -187,6 +187,8 @@ class ReviewCoreTest extends munit.FunSuite:
     val otherFile = before.copy(files = Vector(before.files.head, added("B.scala", "z")))
     val reworded  = before.copy(message = "Other")
     assertEquals(otherFile.key(question), before.key(question))
+    val dependent = question.copy(dependsOnWholeCommit = true)
+    assertNotEquals(otherFile.key(dependent), before.key(dependent))
     assertNotEquals(before.copy(files = Vector(added("A.scala", "// because", "x"))).key(question), before.key(question))
     assertEquals(reworded.key(question), before.key(question))
     assertNotEquals(reworded.key(message), before.key(message))
