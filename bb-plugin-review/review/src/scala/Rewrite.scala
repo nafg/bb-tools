@@ -59,11 +59,15 @@ object Rewrite:
   /** Makes the new commits and moves the branch to them. Returns the new commit of each old one, the target first. */
   def carryOut(git: Git, rewrite: Rewrite, message: String)(using ExecutionContext): Future[Vector[(CommitInfo, String)]] =
     for
-      first <- git.commitTree(rewrite.tree, rewrite.target.parents, message, rewrite.target.sha)
+      author <- git.authorOf(rewrite.target.sha)
+      first  <- git.commitTree(rewrite.tree, rewrite.target.parents, message, Some(author))
       made <- rewrite.followers.foldLeft(Future.successful(Vector(rewrite.target -> first))) { case (before, (commit, tree)) =>
         before.flatMap { done =>
           val renamed = done.map((old, now) => old.sha -> now).toMap
-          git.commitTree(tree, commit.parents.map(p => renamed.getOrElse(p, p)), commit.message + "\n", commit.sha).map(now => done :+ (commit -> now))
+          for
+            author <- git.authorOf(commit.sha)
+            now    <- git.commitTree(tree, commit.parents.map(p => renamed.getOrElse(p, p)), commit.message + "\n", Some(author))
+          yield done :+ (commit -> now)
         }
       }
       // Fails if the branch has moved in the meantime.

@@ -11,6 +11,8 @@ final class GitFailed(message: String) extends Exception(message)
 final case class CommitInfo(sha: String, author: String, at: String, parents: List[String], message: String):
   def subject: String = message.linesIterator.nextOption().getOrElse("")
 
+final case class Author(name: String, email: String, date: String)
+
 /** Git in one folder: a worktree, or a repository's common git folder for what needs no worktree. */
 final class Git(val folder: String)(using ExecutionContext):
   private def run(args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran] =
@@ -56,17 +58,18 @@ final class Git(val folder: String)(using ExecutionContext):
   def trailers(sha: String): Future[Vector[String]] =
     apply("show", "-s", "--format=%(trailers:only,unfold)", sha).map(_.linesIterator.filter(_.nonEmpty).toVector)
 
-  /** Makes a commit by the author of `like`, without checking it out or moving a branch to it. */
-  def commitTree(tree: String, parents: List[String], message: String, like: String): Future[String] =
-    for
-      author <- apply("show", "-s", "--format=%an%x00%ae%x00%aI", like)
-      Array(name, email, date) = author.trim.split("\u0000", 3): @unchecked
-      made <- ok(
-        Seq("commit-tree", tree) ++ parents.flatMap(p => List("-p", p)) ++ Seq("-F", "-"),
-        message,
-        Map("GIT_AUTHOR_NAME" -> name, "GIT_AUTHOR_EMAIL" -> email, "GIT_AUTHOR_DATE" -> date)
-      )
-    yield made.text.trim
+  /** Makes a commit without checking it out or moving a branch to it.
+    *
+    * @param author the user, now, if there is none
+    */
+  def commitTree(tree: String, parents: List[String], message: String, author: Option[Author]): Future[String] =
+    val env = author.fold(Map.empty)(a => Map("GIT_AUTHOR_NAME" -> a.name, "GIT_AUTHOR_EMAIL" -> a.email, "GIT_AUTHOR_DATE" -> a.date))
+    ok(Seq("commit-tree", tree) ++ parents.flatMap(p => List("-p", p)) ++ Seq("-F", "-"), message, env).map(_.text.trim)
+
+  def authorOf(sha: String): Future[Author] = apply("show", "-s", "--format=%an%x00%ae%x00%aI", sha).map { text =>
+    val Array(name, email, date) = text.trim.split("\u0000", 3): @unchecked
+    Author(name, email, date)
+  }
 
   /** What a commit changed; for a merge, compared to its first parent. */
   def changes(sha: String): Future[Vector[FileDiff]] =
