@@ -95,7 +95,7 @@ def plugin(bb: BbApi): Unit =
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
-      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.LandName), "skills" -> js.Array("review"), "instructions" -> Tools.Instructions)
+      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName, Tools.LandName), "skills" -> js.Array("review-page"), "instructions" -> Tools.Instructions)
     else js.Dynamic.literal("tools" -> js.Array[String](), "skills" -> js.Array[String]())
   }
 

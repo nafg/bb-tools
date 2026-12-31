@@ -1,5 +1,5 @@
 ---
-name: review
+name: review-page
 description: Commit through the Review plugin, so that each commit gets a page that explains it to the reviewer. Use when about to commit, when amending or splitting a commit, when asked to land, integrate or merge the commits the user reviewed, when asked to explain an existing commit for its review page, or for the address of the thread's review page.
 ---
 

@@ -60,4 +60,4 @@ themselves.
 - `review-build`: a JVM program that compiles over BSP and reads the SemanticDB files
 - `review`: the plugin
 - `page/index.html`: the page, read from disk at each request
-- `skills/review`: what agents are told
+- `skills/review-page`: what agents are told
