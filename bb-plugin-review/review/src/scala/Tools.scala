@@ -12,6 +12,8 @@ object Tools:
   val BranchName = "review_branch"
   val LandName   = "review_land"
   val ConcernName = "review_concern"
+  val QuestionName = "review_question"
+  val AnswerName  = "review_answer"
 
   val ListDescription =
     "Shows the changes staged in git as a numbered list, with the id review_commit needs. Stage the changes of exactly one commit first " +
@@ -28,9 +30,16 @@ object Tools:
       "explanation. The files in the worktree aren't touched. Every change has to be in an idea at the end; the list says which aren't yet."
 
   val ConcernDescription =
-    "Writes a concern with a commit on the review page, beside the code it is about, where the user sees it appear. When the user tells you " +
-      "one, call this as soon as they have said it, before you act on it, in their words without the filler. With own, it is a concern of yours, which " +
-      "needs a bug, a decision, or both. If you can't give the steps that show a bug, or nobody would notice which choice it is, there is nothing to ask."
+    "Writes a concern of the user's with a commit on the review page, beside the code it is about, where they see it appear. When the user tells you " +
+      "one, call this as soon as they have said it, before you act on it, in their words without the filler."
+
+  val QuestionDescription =
+    "Asks the user something about a commit on the review page, beside the code it is about, where they can answer it. It needs a bug, a decision, " +
+      "or both. If you can't give the steps that show a bug, or nobody would notice which choice it is, there is nothing to ask."
+
+  val AnswerDescription =
+    "Keeps the user's answer to a question of yours on the review page. When they give it in the chat, call this as soon as they have, before you " +
+      "act on it. An answer that they give on the page is kept already. With withdraw, takes the question back instead, when it no longer matters."
 
   val BranchDescription =
     "Has other models check how the commits of the branch go together: their order, whether one only mends an earlier one, whether the work is " +
@@ -83,15 +92,34 @@ object Tools:
     "why"  -> typed("string", "Why you would make it, in a sentence.")
   )
 
+  private val commitOf = typed("string", "The commit it is about.")
+  private val path     = typed("string", "The file it is about, from the repository's top folder. Leave it out if it is about the commit as a whole.")
+  private val line     = typed("integer", "A line of that file it is about, counted in the file as the commit leaves it. Needed when the commit changes the file in several places.")
+  private val folder   = typed("string", "The worktree of the commit, as an absolute path. Only needed when it isn't the thread's own.")
+
   val ConcernSchema: ujson.Value = obj("commit", "text")(
-    "commit" -> typed("string", "The commit it is about."),
-    "path"   -> typed("string", "The file it is about, from the repository's top folder. Leave it out if it is about the commit as a whole."),
-    "line"   -> typed("integer", "A line of that file it is about, counted in the file as the commit leaves it. Needed when the commit changes the file in several places."),
-    "text"   -> typed("string", "The concern. For one of your own: how it is now, and what is wrong with that or has to be decided. Steps go in bug, choices in decision."),
-    "own"    -> typed("boolean", "True when it is your concern, not the user's."),
+    "commit" -> commitOf,
+    "path"   -> path,
+    "line"   -> line,
+    "text"   -> typed("string", "What the user said."),
+    "folder" -> folder
+  )
+
+  val QuestionSchema: ujson.Value = obj("commit", "text")(
+    "commit"   -> commitOf,
+    "path"     -> path,
+    "line"     -> line,
+    "text"     -> typed("string", "How it is now, and what is wrong with that or has to be decided. Steps go in bug, choices in decision."),
     "bug"      -> bugSchema,
     "decision" -> decisionSchema,
-    "folder" -> typed("string", "The worktree of the commit, as an absolute path. Only needed when it isn't the thread's own.")
+    "folder"   -> folder
+  )
+
+  val AnswerSchema: ujson.Value = obj("question")(
+    "question" -> typed("integer", "The number of the question, which asking it gave you and the page shows."),
+    "choice"   -> typed("integer", "The number of the choice they took. Leave it out if they want something that isn't among them."),
+    "text"     -> typed("string", "What they said, in their words without the filler, if it is more than the choice."),
+    "withdraw" -> typed("boolean", "True to take the question back.")
   )
 
   val LandSchema: ujson.Value = obj()(
@@ -195,25 +223,23 @@ object Tools:
   /** Some models send a nested structure as a string of JSON. */
   private def parsedIfText(json: ujson.Value): ujson.Value = json.strOpt.fold(json)(ujson.read(_))
 
-  /** Makes the concern that the input describes, given the key of what it is about. */
-  def concern(input: ujson.Value, at: Double): String => Concern =
+  /** Makes the question that the input describes, given the key of what it is about. */
+  def question(input: ujson.Value, at: Double): String => AgentQuestion =
     def field[A: upickle.default.Reader](name: String): Option[A] = input.obj.get(name).filterNot(_.isNull).map { json =>
       Try(upickle.default.read[A](parsedIfText(json))).getOrElse(throw Refused(s"$name doesn't have the fields that the schema gives it"))
     }
-    val text     = input.obj.get("text").flatMap(_.strOpt).filterNot(_.isBlank).getOrElse(throw Refused("what is the concern?"))
-    val own      = input.obj.get("own").flatMap(_.boolOpt).getOrElse(false)
-    val bug      = field[Concern.Bug]("bug")
-    val decision = field[Concern.Decision]("decision")
-    if own && bug.isEmpty && decision.isEmpty then
-      throw Refused("a concern of your own needs a bug, with the steps that show it, or a decision, with who would notice what. On the command line it takes a file, see bb review schema. If you have neither, it is nothing to ask the user")
-    if !own && (bug.nonEmpty || decision.nonEmpty) then throw Refused("only a concern of your own has a bug or a decision: set own, or give only the user's words")
+    val text     = input.obj.get("text").flatMap(_.strOpt).filterNot(_.isBlank).getOrElse(throw Refused("what is the question?"))
+    val bug      = field[AgentQuestion.Bug]("bug")
+    val decision = field[AgentQuestion.Decision]("decision")
+    if bug.isEmpty && decision.isEmpty then
+      throw Refused("a question needs a bug, with the steps that show it, or a decision, with who would notice what. On the command line it takes a file: bb review ask FILE, see bb review schema. If you have neither, it is nothing to ask the user")
     if bug.exists(b => b.steps.isEmpty || b.happens.isBlank || b.expected.isBlank) then throw Refused("a bug needs the exact steps that show it, what happens then, and what should happen")
     decision.foreach { d =>
       if d.choices.length < 2 then throw Refused("a decision needs at least two choices")
       if !d.choices.indices.contains(d.pick - 1) then throw Refused(s"pick has to be the number of a choice, from 1 to ${d.choices.length}")
       if d.choices.forall(_.noticed.isEmpty) then throw Refused("nobody would notice which choice it is, so there is nothing to ask the user: decide it yourself, or say who would notice what")
     }
-    Concern(_, text, at, own, bug, decision)
+    AgentQuestion(_, input.obj.get("path").flatMap(_.strOpt).filter(_.nonEmpty), text, at, bug, decision)
 
   private def read[A: upickle.default.Reader](input: ujson.Value): Request[A] =
     Try {

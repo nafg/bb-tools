@@ -9,9 +9,10 @@ single lines. The plugin writes the commit message from that, and shows each com
 - names linked to their definition and uses, from the compiler, for the commit exactly as it is
 - the compiler's errors and warnings
 - what other models found when they were asked about the commit
-- every block and message to approve, or to say a concern with, which goes to the thread; the agent can put its own
-  doubts there too, for the user to answer; all of it stays when the commit is amended or rebased, as
-  long as that block is the same
+- every block and message to approve, or to say a concern with, which goes to the thread; both stay when the
+  commit is amended or rebased, as long as that block is the same
+- the agent's questions, each a choice or a possible bug, beside the code they are about; the answers go to the
+  thread and stay on the page
 
 The page opens in any browser: `bb review page` prints its address. It follows along while the thread commits and amends. Its "Other threads"
 leads to all threads with commits that haven't landed, whether or not they were made with the tools.

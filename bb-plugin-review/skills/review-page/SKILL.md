@@ -55,10 +55,15 @@ When an answer you give the user would help anyone who reviews the commit, put i
 Each block, and the message, is approved, or the user has a concern with it, or it hasn't been reviewed. The user can write a concern on the
 page, which sends it to you. Or they tell you while they read, mostly by voice. Then the first thing to do is to call `review_concern` with the
 commit, the file, a line of the part they mean, and what they said, so that they see it appear where it belongs. If you can't tell which part
-they mean, ask. Then act on it: change the commit, or answer. `bb review concern` does the same, and takes a file for one of your own.
+they mean, ask. Then act on it: change the commit, or answer.
 
-Put your own concerns there too, with `own`, right after you commit, each beside the code it is about, so that the user can answer without the
-chat. In `text`, say how it is now and what is wrong with that or has to be decided. Then give one of these, or both:
+A concern is settled when the user approves the part as it is, or when the part changes. A part that changed is without its concerns, and the
+user reviews it anew.
+
+## Questions of yours
+
+What you need the user to decide about a commit goes on the page too, with `review_question`, right after you commit, each beside the code it
+is about. In `text`, say how it is now and what is wrong with that or has to be decided. Then give one of these, or both:
 
 - **`bug`, for something that goes wrong:** the exact steps that show it, what happens then, and what should happen. Try the steps if you can,
   and say whether you did. The steps let the user judge whether anyone would ever do that. "This could fail if two requests overlap" isn't
@@ -67,12 +72,15 @@ chat. In `text`, say how it is now and what is wrong with that or has to be deci
 - **`decision`, when the user has to choose:** the choices, and for each who would notice what if it is that one. Name real people, such as a
   role among those who use the software, and what is different for them. "A clerk can't see what another clerk sent" is something to decide on;
   "one more query" is not, until you can say who waits, and how long. If nobody would notice, decide it yourself. Say which one you would take
-  and why. The user may answer with only a number.
+  and why.
 
-What the user only has to know is a note, not a concern. When you hand over the page, say how many concerns of yours are waiting there.
+What the user only has to know is a note, not a question. When you hand over the page, say how many questions are waiting there.
 
-A concern is settled when the user approves the part as it is, or when the part changes. A part that changed is without its concerns, and the
-user reviews it anew.
+The user answers on the page, which sends you the answer, or tells you. If they tell you, call `review_answer` with the question's number and
+the choice or their words, before you act on it. The answer may be something you didn't list. It stays on the page with the question, also
+when the commit changes. Approving the code doesn't answer a question. If one no longer matters, take it back with `withdraw`.
+
+`bb review ask`, `bb review answer` and `bb review withdraw` do the same.
 
 ## The checks
 

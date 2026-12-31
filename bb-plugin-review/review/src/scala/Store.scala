@@ -31,13 +31,30 @@ enum BuildState(val name: String):
 /** @param why what went wrong when there is no result */
 final case class Build(state: BuildState, why: String, diagnostics: Vector[Diagnostic])
 
-/** Something about a commit that isn't settled: the user isn't happy with it, or the agent that made it has a doubt.
+/** What the user isn't happy with in a commit.
   *
   * @param key the block it is about, or the commit's message, as ticks name them
   */
-final case class Concern(key: String, text: String, at: Double, fromAgent: Boolean = false, bug: Option[Concern.Bug] = None, decision: Option[Concern.Decision] = None) derives ReadWriter
+final case class Concern(key: String, text: String, at: Double) derives ReadWriter
 
-object Concern:
+/** What an agent asks the user about a commit: about something that may go wrong, something to choose, or both.
+  *
+  * @param key       the block it was asked about, or the commit's message, as ticks name them. The commit may have changed since, and not have it.
+  * @param path      the file it was asked about; the commit as a whole otherwise
+  * @param withdrawn whether the agent has taken it back
+  */
+final case class AgentQuestion(
+    key: String,
+    path: Option[String],
+    text: String,
+    at: Double,
+    bug: Option[AgentQuestion.Bug] = None,
+    decision: Option[AgentQuestion.Decision] = None,
+    answer: Option[AgentQuestion.UserAnswer] = None,
+    withdrawn: Boolean = false
+) derives ReadWriter
+
+object AgentQuestion:
   /** @param steps    exactly what to do to see it
     * @param happens  what is seen after the last step
     * @param expected what should be seen instead
@@ -49,11 +66,20 @@ object Concern:
     *
     * @param pick the number of the choice that the agent would make, from 1
     */
-  final case class Decision(choices: Vector[Choice], pick: Int, why: String) derives ReadWriter
+  final case class Decision(choices: Vector[Decision.Choice], pick: Int, why: String) derives ReadWriter
 
-  /** @param noticed what would be different for someone if it is this one, whether good or bad */
-  final case class Choice(title: String, noticed: Vector[Noticed] = Vector.empty) derives ReadWriter
-  final case class Noticed(who: String, what: String) derives ReadWriter
+  object Decision:
+    /** @param noticed what would be different for someone if it is this one, whether good or bad */
+    final case class Choice(title: String, noticed: Vector[Choice.Noticed] = Vector.empty) derives ReadWriter
+
+    object Choice:
+      final case class Noticed(who: String, what: String) derives ReadWriter
+
+  /** What the user said.
+    *
+    * @param choice the number of the choice they took, from 1, if it is one of those there were
+    */
+  final case class UserAnswer(text: String, choice: Option[Int], at: Double) derives ReadWriter
 
 /** A place in the code where a symbol is written; `line` counts from 0. */
 final case class Mention(path: String, occurrence: Occurrence)
@@ -94,7 +120,9 @@ final class Store(bb: BbApi):
       """CREATE TABLE concern (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL)""",
       """CREATE INDEX concern_key ON concern (repo, key)""",
       """CREATE TABLE branch_answer (repo TEXT NOT NULL, folder TEXT NOT NULL, question TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL,
-        |PRIMARY KEY (repo, folder, question))""".stripMargin
+        |PRIMARY KEY (repo, folder, question))""".stripMargin,
+      """CREATE TABLE agent_question (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, sha TEXT NOT NULL, json TEXT NOT NULL)""",
+      """CREATE INDEX agent_question_commit ON agent_question (repo, sha)"""
     )
   )
 
@@ -183,12 +211,34 @@ final class Store(bb: BbApi):
   // Concerns
 
   def concerns(repo: Repo, keys: Iterable[String]): Vector[Concern] =
-    keys.toVector.distinct.flatMap(k => all("SELECT json FROM concern WHERE repo = ? AND key = ? ORDER BY id", repo.id, k)).map(r => read[Concern](text(r.json)))
+    // Skips the rows from before the table agent_question, which are agents' questions.
+    val ofUser = "SELECT json FROM concern WHERE repo = ? AND key = ? AND json_extract(json, '$.fromAgent') IS NOT 1 ORDER BY id"
+    keys.toVector.distinct.flatMap(k => all(ofUser, repo.id, k)).map(r => read[Concern](text(r.json)))
 
   /** What there is a concern with isn't ticked any more. */
   def save(repo: Repo, concern: Concern): Unit =
     run("INSERT INTO concern (repo, key, json) VALUES (?, ?, ?)", repo.id, concern.key, write(concern))
     tick(repo, List(concern.key), on = false)
+
+  // Agents' questions
+
+  /** What was asked about a commit, each with its number, without what was withdrawn. */
+  def agentQuestions(repo: Repo, sha: String): Vector[(Int, AgentQuestion)] =
+    all("SELECT id, json FROM agent_question WHERE repo = ? AND sha = ? ORDER BY id", repo.id, sha)
+      .map(r => r.id.asInstanceOf[Double].toInt -> read[AgentQuestion](text(r.json))).filterNot(_._2.withdrawn)
+
+  /** The question with that number, with the repository and the commit it is about. */
+  def agentQuestion(id: Int): Option[(Repo, String, AgentQuestion)] =
+    one("SELECT repo, sha, json FROM agent_question WHERE id = ?", id).flatMap(r => repo(text(r.repo)).map((_, text(r.sha), read[AgentQuestion](text(r.json)))))
+
+  /** Keeps a new question, and returns its number. */
+  def save(repo: Repo, sha: String, question: AgentQuestion): Int =
+    db.prepare("INSERT INTO agent_question (repo, sha, json) VALUES (?, ?, ?)").run(repo.id, sha, write(question)).lastInsertRowid.asInstanceOf[Double].toInt
+
+  def updateAgentQuestion(id: Int, question: AgentQuestion): Unit = run("UPDATE agent_question SET json = ? WHERE id = ?", write(question), id)
+
+  /** Takes the questions about a commit over to the one it has become. */
+  def moveAgentQuestions(repo: Repo, from: String, to: String): Unit = run("UPDATE agent_question SET sha = ? WHERE repo = ? AND sha = ?", to, repo.id, from)
 
   // Checks
 

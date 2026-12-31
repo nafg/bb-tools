@@ -269,6 +269,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       val sha = made.headOption.fold(target.sha)(_._2)
       store.save(place.repo, sha, place.thread, message.trim, explanation)
       made.zip((rewrite.oldTree == rewrite.tree) +: rewrite.followers.map(_ => !rewrite.changesCode)).foreach { case ((old, now), sameFiles) =>
+        store.moveAgentQuestions(place.repo, old.sha, now)
         if now != sha then store.explanation(place.repo, old.sha).foreach(store.save(place.repo, now, place.thread, old.message, _))
         builds.cancelWaiting(place, old.sha)
         val compiled = store.build(place.repo, old.sha).exists(b => b.state == BuildState.Passed || b.state == BuildState.Failed)
@@ -313,32 +314,33 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       infos <- if landed.isEmpty then Future.successful(Vector.empty) else common.infos("--no-walk=unsorted" +: landed*)
     yield infos.map(_ -> true) ++ open.map(_ -> false)
 
-  /** Gives the thread's commits that the tools didn't make the explanation of the commit they were rebased or amended from. Returns those that
-    * still have none.
+  /** Finds which commit each of these was rebased or amended from, where they have no explanation. They get its explanation, and its
+    * questions move to them. Returns those that still have no explanation.
     */
   def reconcile(place: Place, commits: Vector[CommitInfo]): Future[Vector[CommitInfo]] =
     inTurn(commits.filter(c => store.explanation(place.repo, c.sha).isEmpty)) { commit =>
       explanationBefore(place.repo, commit).map {
-        case Some(explanation) =>
+        case Some((from, explanation)) =>
           store.save(place.repo, commit.sha, place.thread, commit.message, explanation)
+          store.moveAgentQuestions(place.repo, from, commit.sha)
           None
         case None => Some(commit)
       }
     }.map(_.flatten)
 
-  /** The explanation of an earlier form of the commit, if it still has a place for every change. */
-  private def explanationBefore(repo: Repo, commit: CommitInfo): Future[Option[Explanation]] =
+  /** An earlier form of the commit and its explanation, if that still has a place for every change. */
+  private def explanationBefore(repo: Repo, commit: CommitInfo): Future[Option[(String, Explanation)]] =
     val candidates = store.explanationsFor(repo, commit.message)
     if candidates.isEmpty then Future.successful(None)
     else
       changesOf(repo, commit.sha).flatMap { files =>
         val now = Pieces.of(files)
-        candidates.collectFirst { case (_, e) if CommitPage.fits(e, now) => e } match
+        candidates.find((_, e) => CommitPage.fits(e, now)) match
           case Some(same) => Future.successful(Some(same))
           case None =>
             val (sha, explanation) = candidates.head
             changesOf(repo, sha)
-              .map(before => ExplanationInput.resolve(ExplanationUpdate.carry(explanation, Pieces.of(before), now).explanation, now).toOption)
+              .map(before => ExplanationInput.resolve(ExplanationUpdate.carry(explanation, Pieces.of(before), now).explanation, now).toOption.map(sha -> _))
               // Git may have thrown the earlier commit away.
               .recover { case _: GitFailed => None }
       }
@@ -378,7 +380,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       _ <- if ask.nonEmpty then tell(place.thread, request(place, ask)) else if owed.isEmpty then checkChangedBranch(place, open) else Future.unit
     yield ()
 
-  private def tell(thread: String, text: String): Future[Unit] =
+  def tell(thread: String, text: String): Future[Unit] =
     bb.sdk.threads
       .send(js.Dynamic.literal("threadId" -> thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> text))))
       .toFuture
@@ -502,6 +504,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "keys"      -> keys,
         "ticked"    -> store.ticked(place.repo, keys).toVector,
         "concerns"  -> store.concerns(place.repo, keys).map(_.key),
+        "questions" -> store.agentQuestions(place.repo, commit.sha).count(_._2.answer.isEmpty),
         "build"     -> store.build(place.repo, commit.sha).fold(ujson.Null)(b => ujson.Str(b.state.name))
       )
     }
@@ -537,6 +540,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "trailers"      -> trailers.filterNot(_.toLowerCase.startsWith("co-authored-by:")),
         "page"          -> writeJs(page),
         "concerns"      -> store.concerns(repo, key +: page.tickKeys).map(writeJs(_)),
+        "questions"     -> store.agentQuestions(repo, sha).map((id, q) => ujson.Obj("id" -> id, "question" -> writeJs(q))),
         "names"         -> namesOf(sha, _.now),
         // A removed line is code of the commit before.
         "parent"      -> info.parents.headOption.fold(ujson.Null)(ujson.Str(_)),
