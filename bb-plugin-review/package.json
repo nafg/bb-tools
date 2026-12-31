@@ -21,6 +21,9 @@
     "app": "./app.tsx",
     "skills": ["skills"]
   },
+  "dependencies": {
+    "@highlightjs/cdn-assets": "^11.13.0"
+  },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.343",
     "@types/react": "^19.2.18",

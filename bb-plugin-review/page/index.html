@@ -120,6 +120,7 @@ nav .open { color: var(--look) }
 </style>
 <div class="layout"><nav></nav><main></main></div>
 <aside id="peek" aria-label="Code"><div class="bar"><button id="back">Back</button><button id="fwd">Forward</button><button class="x" id="close">Close (Esc)</button></div><div class="body"></div></aside>
+<script src="highlight.js"></script>
 <script>
 const $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [...e.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -143,7 +144,8 @@ async function get(route, params) {
 const once = (route, params) => { const k = route + JSON.stringify(params); if (!answers.has(k)) answers.set(k, get(route, params).catch(e => { answers.delete(k); throw e })); return answers.get(k) };
 const here = () => ({repo: at.repo, commit: at.sha});
 
-const language = path => /\.(scala|sc|mill|sbt|java)$/.test(path) ? 'scala' : /\.(md|markdown)$/.test(path) ? 'markdown' : '';
+const language = path => { const ending = path.split(/[./]/).at(-1).toLowerCase(); return /^(scala|sc|mill|sbt|java)$/.test(ending) ? 'scala' : /^(md|markdown)$/.test(ending) ? 'markdown' : hljs.getLanguage(ending) ? ending : '' };
+const PAGE_COLOR_OF_HLJS = {keyword: 'k', built_in: 'k', literal: 'k', type: 'd', number: 'd', attr: 'd', attribute: 'd', name: 'k', 'selector-tag': 'k', 'selector-class': 'k', section: 'heading', string: 's', regexp: 's', comment: 'c', doctag: 'c', meta: 'c'};
 // What to color in one line of Markdown, later ones over earlier ones. They don't know whether the line is inside a block of code.
 const MARKDOWN = [
   [/^#{1,6}\s.*/g, 'heading'], [/^\s*>.*/g, 'c'], [/^\s*(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?=\s)/g, 'k'], [/^[a-z_]+:(?=\s|$)/g, 'd'],
@@ -155,6 +157,9 @@ const MARKDOWN = [
 function line(text, names = [], mark = null, lang = 'scala', commit = '') {
   const n = text.length, cls = Array(n).fill(''), link = Array(n).fill(''), kind = Array(n).fill(''), mk = Array(n).fill(false);
   if (lang === 'markdown') for (const [what, color] of MARKDOWN) for (const m of text.matchAll(what)) cls.fill(color, m.index, m.index + m[0].length);
+  // It gets one line at a time, so it doesn't know when the line is inside a comment or a string that began above it.
+  if (lang && lang !== 'markdown' && lang !== 'scala') { const box = document.createElement('template'); box.innerHTML = hljs.highlight(text, {language: lang, ignoreIllegals: true}).value; let i = 0;
+    const walk = (node, color) => { for (const c of node.childNodes) if (c.nodeType === 3) { cls.fill(color, i, i + c.length); i += c.length } else walk(c, PAGE_COLOR_OF_HLJS[c.classList[0]?.slice(5)] ?? color) }; walk(box.content, '') }
   if (lang === 'scala') {
     if (/^\s*(\/\*\*|\*)/.test(text)) cls.fill('c');
     else for (const m of text.matchAll(KW)) cls.fill(m[1] ? 's' : m[2] ? 'c' : m[3] ? 'k' : 'd', m.index, m.index + m[0].length);
