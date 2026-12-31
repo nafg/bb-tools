@@ -116,13 +116,15 @@ const once = (route, params) => { const k = route + JSON.stringify(params); if (
 const here = () => ({repo: at.repo, commit: at.sha});
 
 // One line of code: colors, then links, then the marks on changed words, all by character position
-function line(text, names = [], mark = null, scala = true) {
+// `commit` is the one the names are looked up in, if it isn't the one on the page
+function line(text, names = [], mark = null, scala = true, commit = '') {
   const n = text.length, cls = Array(n).fill(''), link = Array(n).fill(''), kind = Array(n).fill(''), mk = Array(n).fill(false);
   if (scala) {
     if (/^\s*(\/\*\*|\*)/.test(text)) cls.fill('c');
     else for (const m of text.matchAll(KW)) cls.fill(m[1] ? 's' : m[2] ? 'c' : m[3] ? 'k' : 'd', m.index, m.index + m[0].length);
   }
-  for (const [a, b, symbol, k] of names) { link.fill(symbol, a, b); kind.fill(k, a, b) }
+  // The compiler places the constructor it makes for a class on words like `private trait`.
+  for (const [a, b, symbol, k] of names) if (!/^\w+ /.test(text.slice(a, b))) { link.fill(symbol, a, b); kind.fill(k, a, b) }
   if (mark) mk.fill(true, mark[0], mark[1]);
   let out = '';
   for (let i = 0; i < n;) {
@@ -131,7 +133,7 @@ function line(text, names = [], mark = null, scala = true) {
     for (let a = i; a < j;) { let b = a; while (b < j && cls[b] === cls[a] && mk[b] === mk[a]) b++;
       let t = esc(text.slice(a, b)); if (cls[a]) t = `<span class="${cls[a]}">${t}</span>`; if (mk[a]) t = `<mark>${t}</mark>`; inner += t; a = b }
     const y = kind[i] && 'y-' + kind[i];
-    out += link[i] ? `<a class="y ${y}" tabindex="0" data-symbol="${esc(link[i])}">${inner}</a>` : y ? `<span class="${y}">${inner}</span>` : inner; i = j;
+    out += link[i] ? `<a class="y ${y}" tabindex="0" data-symbol="${esc(link[i])}"${commit && ` data-in="${commit}"`}>${inner}</a>` : y ? `<span class="${y}">${inner}</span>` : inner; i = j;
   }
   return out;
 }
@@ -160,17 +162,17 @@ const tickBox = (keys, label) => `<label class="tick"><input type="checkbox" dat
 
 function blockHtml(b, notes, index) {
   const scala = /\.(scala|sc|mill|sbt|java)$/.test(b.path), marks = wordMarks(b.rows), left = new Set(notes.filter(n => b.pieces.includes(n.change)));
-  const placed = [], gone = b.facts.includes('deleted');
+  const placed = [], deleted = b.facts.includes('deleted');
   const rows = b.rows.map(({row, mine}, i) => {
     // A note's line may be a removed one, but an added one with the same text comes first.
     const on = !mine || row.kind === 'Same' ? [] : [...left].filter(n => row.text.includes(n.line) && (row.kind === 'Added' || !b.rows.some(o => o.row.kind === 'Added' && o.row.text.includes(n.line))));
     on.forEach(n => { left.delete(n); placed.push(n) });
-    const kind = {Added: 'add', Removed: 'del', Same: ''}[row.kind], names = row.now ? C.names[b.path]?.[row.now] : [];
-    return `<div class="r ${kind} ${mine ? '' : 'other'} ${on.length ? 'noted' : ''}" ${on.length ? `data-note="${on.map(n => placed.indexOf(n))}"` : ''} ${mine ? '' : 'title="Belongs to another idea"'}><span class="n">${row.now ?? row.old}</span><span class="m">${{Added: '+', Removed: '-', Same: ' '}[row.kind]}</span><span>${line(row.text, names, marks.get(i), scala)}</span></div>`
+    const kind = {Added: 'add', Removed: 'del', Same: ''}[row.kind], gone = row.kind === 'Removed', names = (gone ? C.parentNames[b.path]?.[row.old] : C.names[b.path]?.[row.now]) ?? [];
+    return `<div class="r ${kind} ${mine ? '' : 'other'} ${on.length ? 'noted' : ''}" ${on.length ? `data-note="${on.map(n => placed.indexOf(n))}"` : ''} ${mine ? '' : 'title="Belongs to another idea"'}><span class="n">${row.now ?? row.old}</span><span class="m">${{Added: '+', Removed: '-', Same: ' '}[row.kind]}</span><span>${line(row.text, names, marks.get(i), scala, gone ? C.parent : '')}</span></div>`
       + on.map(n => `<div class="note inline ${n.look ? 'look' : ''}">${prose(n.text)}</div>`).join('');
   }).join('');
   const first = b.rows.find(r => r.mine && r.row.kind === 'Added')?.row.now ?? b.rows.find(r => r.row.now)?.row.now;
-  return `<div class="hunk" data-key="${b.key}"><div class="code"><div class="fname"><span class="path">${pathHtml(b.path)}</span>${b.facts.length ? `<span class="meta">${esc(b.facts.join(', '))}</span>` : ''}${first && !gone ? `<button class="whole" data-path="${esc(b.path)}" data-line="${first - 1}">Whole file</button>` : ''}${tickBox([b.key], 'Viewed')}</div>${b.rows.length ? `<div class="rows ${scala ? '' : 'wrap'}"><div>${rows}</div></div>` : ''}</div>
+  return `<div class="hunk" data-key="${b.key}"><div class="code"><div class="fname"><span class="path">${pathHtml(b.path)}</span>${b.facts.length ? `<span class="meta">${esc(b.facts.join(', '))}</span>` : ''}${first && !deleted ? `<button class="whole" data-path="${esc(b.path)}" data-line="${first - 1}">Whole file</button>` : ''}${tickBox([b.key], 'Viewed')}</div>${b.rows.length ? `<div class="rows ${scala ? '' : 'wrap'}"><div>${rows}</div></div>` : ''}</div>
     <div class="notes">${placed.map((n, i) => `<div class="note ${n.look ? 'look' : ''}" data-i="${i}">${prose(n.text)}</div>`).join('')}</div></div>`;
 }
 
@@ -260,31 +262,32 @@ addEventListener('resize', place); document.fonts?.ready.then(place);
 
 // The panel with code from the rest of the project
 const addedLines = path => new Set(C.page.ideas.flatMap(i => i.blocks).filter(b => b.path === path).flatMap(b => b.rows).filter(r => r.row.kind === 'Added').map(r => r.row.now - 1));
-function excerpt(f, a, b, hit) {
-  a = Math.max(0, a); b = Math.min(f.lines.length, b); const box = document.createElement('div'), added = addedLines(f.path), scala = /\.(scala|sc|mill|sbt|java)$/.test(f.path); box.className = 'code';
-  const row = i => `<div class="r ${i === hit ? 'hit' : added.has(i) ? 'add' : ''}"><span class="n">${i + 1}</span><span class="m"></span><span>${line(f.lines[i], f.names[i], null, scala)}</span></div>`;
+function excerpt(f, a, b, hit, commit = '') {
+  a = Math.max(0, a); b = Math.min(f.lines.length, b); const box = document.createElement('div'), added = commit ? new Set() : addedLines(f.path), scala = /\.(scala|sc|mill|sbt|java)$/.test(f.path); box.className = 'code';
+  const row = i => `<div class="r ${i === hit ? 'hit' : added.has(i) ? 'add' : ''}"><span class="n">${i + 1}</span><span class="m"></span><span>${line(f.lines[i], f.names[i], null, scala, commit)}</span></div>`;
   const draw = () => { box.innerHTML = `${a > 0 ? `<button class="more" data-more="up">Show more above (${a} lines hidden)</button>` : ''}<div class="rows"><div>${Array.from({length: b - a}, (_, i) => row(a + i)).join('')}</div></div>${b < f.lines.length ? `<button class="more" data-more="down">Show more below (${f.lines.length - b} lines hidden)</button>` : ''}` };
   box.addEventListener('click', e => { const m = e.target.closest('[data-more]'); if (!m) return; if (m.dataset.more === 'up') a = Math.max(0, a - 25); else b = Math.min(f.lines.length, b + 25); draw() });
   draw(); return box;
 }
 const KIND = {t: 'Class or trait', p: 'Type', o: 'Object', m: 'Method', v: 'Value', w: 'Variable', a: 'Parameter', l: 'Local', k: 'Package'};
-function usesHtml(s) {
+function usesHtml(s, commit) {
   const files = Map.groupBy(s.uses, u => u[0]), short = esc(s.name.split('.').pop());
   return `<h3 style="margin-top:22px">${s.uses.length ? `Uses of <code>${short}</code>: ${s.uses.length}` : `<code>${short}</code> isn't used anywhere in the project`}</h3>`
-    + [...files].map(([path, uses]) => { const added = addedLines(path); return `<div class="ufile">${pathHtml(path)}</div>` + uses.map(([, l, text]) => `<button class="use" data-path="${esc(path)}" data-line="${l}"><span class="n">${l + 1}</span><span>${line(text)}</span>${added.has(l) ? '<b class="chip">this commit</b>' : ''}</button>`).join('') }).join('');
+    + [...files].map(([path, uses]) => { const added = commit ? new Set() : addedLines(path); return `<div class="ufile">${pathHtml(path)}</div>` + uses.map(([, l, text]) => `<button class="use" data-path="${esc(path)}" data-line="${l}" ${commit && `data-in="${commit}"`}><span class="n">${l + 1}</span><span>${line(text)}</span>${added.has(l) ? '<b class="chip">this commit</b>' : ''}</button>`).join('') }).join('');
 }
 let drawn = 0;
 async function show(v) {
-  const turn = ++drawn, body = $('#peek .body'), parts = document.createElement('div'), add = h => parts.insertAdjacentHTML('beforeend', h);
+  const turn = ++drawn, body = $('#peek .body'), parts = document.createElement('div'), add = h => parts.insertAdjacentHTML('beforeend', h), where = {...here(), commit: v.in || at.sha};
+  if (v.in) add('<p class="meta">As it was before this commit</p>');
   try {
     if (v.symbol) {
-      const s = await once('symbol', {...here(), symbol: v.symbol});
+      const s = await once('symbol', {...where, symbol: v.symbol});
       add(`<h3><code>${esc(s.name)}</code></h3><div class="meta">${KIND[s.kind] ?? ''}</div>`);
-      if (s.files.length) add(`<h3 style="margin-top:22px">Files in this package: ${s.files.length}</h3>` + s.files.map(p => `<button class="use" data-path="${esc(p)}" data-line="0"><span class="path">${pathHtml(p)}</span></button>`).join(''));
-      if (s.definition) { add(`<div class="ufile">Defined in ${pathHtml(s.definition.file.path)}</div>`); parts.append(excerpt(s.definition.file, s.definition.line - 4, s.definition.line + 14, s.definition.line)) }
+      if (s.files.length) add(`<h3 style="margin-top:22px">Files in this package: ${s.files.length}</h3>` + s.files.map(p => `<button class="use" data-path="${esc(p)}" data-line="0" ${v.in && `data-in="${v.in}"`}><span class="path">${pathHtml(p)}</span></button>`).join(''));
+      if (s.definition) { add(`<div class="ufile">Defined in ${pathHtml(s.definition.file.path)}</div>`); parts.append(excerpt(s.definition.file, s.definition.line - 4, s.definition.line + 14, s.definition.line, v.in)) }
       else if (!s.files.length) add('<div class="ufile">Its definition isn\'t in the commit: it comes from a library or from generated code.</div>');
-      add(usesHtml(s));
-    } else { const f = await once('file', {...here(), path: v.path}); add(`<div class="ufile">${pathHtml(f.path)}, whole file</div>`); parts.append(excerpt(f, 0, f.lines.length, v.line)) }
+      add(usesHtml(s, v.in));
+    } else { const f = await once('file', {...where, path: v.path}); add(`<div class="ufile">${pathHtml(f.path)}, whole file</div>`); parts.append(excerpt(f, 0, f.lines.length, v.line, v.in)) }
   } catch (e) { add(`<p>${esc(e.message)}</p>`) }
   if (turn !== drawn) return;
   body.replaceChildren(parts); body.scrollTop = 0; $('#peek').classList.add('open');
@@ -311,7 +314,7 @@ document.addEventListener('click', e => {
   if (t.dataset.go != null) scrollTo({top: $('#s' + t.dataset.go).getBoundingClientRect().top + scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar')), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   else if (t.dataset.commit) goCommit(t.dataset.commit);
   else if (t.dataset.threads != null) location.search = '';
-  else goPanel(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line});
+  else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });
 $('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.forward(); $('#close').onclick = closePanel;
 addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); if (e.key === 'Enter' && e.target.matches('a.y')) e.target.click() });

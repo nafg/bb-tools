@@ -241,10 +241,11 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
       val explanation = store.explanation(repo, sha)
       val page        = CommitPage.of(files, explanation)
       val key         = CommitPage.messageKey(info.message)
-      val names = files.map { f =>
-        val lines = f.hunks.flatMap(_.rows).flatMap(_.now).map(_ - 1).toSet
-        f.path -> ujson.Obj.from(store.names(repo, sha, f.path).filter(o => lines(o.line)).groupBy(_.line).map((line, on) => (line + 1).toString -> links(on)))
-      }
+      /** The names on the lines of the diff that `number` gives a number, by path and line, as they are in the commit `in`. */
+      def namesOf(in: String, number: Row => Option[Int]) = ujson.Obj.from(files.map { f =>
+        val lines = f.hunks.flatMap(_.rows).flatMap(number).map(_ - 1).toSet
+        f.path -> ujson.Obj.from(store.names(repo, in, f.path).filter(o => lines(o.line)).groupBy(_.line).map((line, on) => (line + 1).toString -> links(on)))
+      })
       val rows = files.flatMap(_.hunks).flatMap(_.rows)
       ujson.Obj(
         "sha"           -> info.sha,
@@ -259,7 +260,10 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
         "beforeLanding" -> explanation.flatMap(_.beforeLanding).getOrElse(""),
         "releaseNotes"  -> explanation.flatMap(_.releaseNotes).getOrElse(""),
         "page"          -> writeJs(page),
-        "names"         -> ujson.Obj.from(names),
+        "names"         -> namesOf(sha, _.now),
+        // A removed line is code of the commit before.
+        "parent"      -> info.parents.headOption.fold(ujson.Null)(ujson.Str(_)),
+        "parentNames" -> info.parents.headOption.fold(ujson.Obj())(namesOf(_, r => if r.kind == RowKind.Removed then r.old else None)),
         "ticked"        -> store.ticked(repo, key +: page.tickKeys).toVector,
         "build"         -> buildJson(repo, sha)
       )
