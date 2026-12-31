@@ -15,6 +15,16 @@ you commit, and so does the commit message.
 If your session doesn't have the tools, `bb review list`, `bb review commit <file.json>`, `bb review amend <file.json>` and `bb review land` do the same, and
 `bb review schema` prints what the JSON has to be. Write the file outside the repository.
 
+## When the user only calls this skill
+
+They want to start reviewing. Get every commit of the task that isn't on its base branch yet ready to be read, in every repository, and
+those of your sub-threads:
+
+1. For each commit without an explanation, call `review_list_changes` with `commit` set to it, and its folder if it is in another
+   repository. Then call `review_commit`. The commit itself stays as it is. Explain a sub-thread's commits yourself, unless it is working
+   right now; then ask it to.
+2. Give the user the address of your page, and say in a sentence or two which commit to start with and what to look out for.
+
 ## Change a commit
 
 The user talks to you while reading the page, so most changes are to a commit there already is. Change that commit, also when it isn't the
