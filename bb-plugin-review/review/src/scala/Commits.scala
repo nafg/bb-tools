@@ -413,7 +413,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
           reconcile(place, commits.collect { case (c, false) => c }).flatMap(_ => inTurn(commits)((commit, landed) => entry(place, commit, landed)))
         }.map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
       }
-    yield ujson.Obj("thread" -> thread, "title" -> title, "commits" -> lists.collect { case Right(l) => l }.flatten, "missing" -> lists.collect { case Left(why) => why })
+    yield ujson.Obj("thread" -> thread, "title" -> title, "subThreads" -> ujson.Obj.from(children.map(t => Dyn.str(t.id) -> ujson.Str(Dyn.str(t.title)))), "commits" -> lists.collect { case Right(l) => l }.flatten, "missing" -> lists.collect { case Left(why) => why })
 
   def pageOf(repo: Repo, sha: String): Future[CommitPage] = changesOf(repo, sha).map(CommitPage.of(_, store.explanation(repo, sha)))
 
