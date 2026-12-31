@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workload</title>
+<style>
+:root { color-scheme: light dark; --ink: #16202e; --soft: #596576; --faint: #8a94a3; --line: #e2e6ec; --bg: #f5f7f9; --card: #fff; --hover: #f7f9fb; --head: #1d3a5f; --code: #edf0f4;
+  --mail: #b4470f; --review: #2461a6; --run: #0f7a62; --failed: #b3261e; --news: #6d4bb0; }
+@media (prefers-color-scheme: dark) { :root { --ink: #e6eaf0; --soft: #a3aebd; --faint: #77828f; --line: #2b333e; --bg: #12161c; --card: #1a2028; --hover: #202732; --head: #14263d; --code: #262e39;
+  --mail: #f0965f; --review: #7fb0ea; --run: #56c2a6; --failed: #f0847c; --news: #b79bed; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 Inter, "Segoe UI", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+a { color: inherit; } button, select, input { font: inherit; color: inherit; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+header { background: var(--head); color: #fff; padding: 28px 0 72px; }
+h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 6px; font-weight: 650; }
+header p { margin: 0; color: #cfdae6; font-size: 16px; }
+.numbers { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px #0f192614; margin-top: -48px; }
+.numbers div { padding: 18px 22px; border-left: 1px solid var(--line); } .numbers div:first-child { border: 0; }
+.numbers b { display: block; font-size: 32px; line-height: 1.1; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.numbers span { color: var(--soft); font-size: 14px; }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; }
+.tools > * { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 12px; font-size: 14px; }
+.tools button { cursor: pointer; } .tools button[aria-pressed=true] { background: var(--head); border-color: var(--head); color: #fff; }
+.tools input { flex: 1; min-width: 160px; }
+h2 { font-size: 19px; letter-spacing: -.01em; margin: 34px 0 10px; font-weight: 650; } h2 small { font-weight: 400; color: var(--soft); font-size: 14px; margin-left: 6px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 14px; }
+.row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 6px; align-items: baseline; padding: 9px 18px 9px calc(12px + var(--depth, 0) * 22px); border-top: 1px solid var(--line); cursor: pointer; }
+.card > .row:first-child { border-top: 0; } .row:hover { background: var(--hover); } .row:focus-visible { outline: 2px solid var(--review); outline-offset: -2px; }
+.fold { border: 0; background: none; padding: 0; width: 22px; color: var(--faint); cursor: pointer; } .fold::before { content: "▸"; } .fold[aria-expanded=true]::before { content: "▾"; }
+.root > .title { font-weight: 650; } .title { overflow-wrap: anywhere; }
+.facts { text-align: right; color: var(--faint); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.facts > * { margin-left: 12px; white-space: nowrap; } .mail { color: var(--mail); font-weight: 600; } .review { color: var(--review); font-weight: 600; } .run { color: var(--run); font-weight: 600; } .failed { color: var(--failed); font-weight: 600; } .news { color: var(--news); }
+.under { grid-column: 2 / 4; color: var(--soft); font-size: 14px; }
+.private > .title { text-decoration: line-through; color: var(--faint); }
+.more { padding: 4px 20px 18px calc(40px + var(--depth, 0) * 22px); font-size: 14px; }
+.more > div { max-width: 82ch; } .more p { margin: 8px 0; } .more h4 { margin: 16px 0 4px; font-size: 14px; } .more ul { margin: 4px 0; padding-left: 20px; }
+.more code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--code); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+.steps { list-style: none; padding: 0 !important; } .steps li::before { content: "○"; display: inline-block; width: 20px; color: var(--faint); } .steps .done::before { content: "✓"; color: var(--run); } .steps .active::before { content: "●"; color: var(--review); } .steps .error::before { content: "×"; color: var(--failed); }
+.links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; } .links > * { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 5px 12px; text-decoration: none; cursor: pointer; }
+.bars { display: flex; align-items: flex-end; gap: 5px; height: 90px; padding: 18px 20px 0; } .bars i { flex: 1; background: var(--review); opacity: .55; border-radius: 3px 3px 0 0; min-height: 2px; } .bars i:hover { opacity: 1; }
+.months { display: flex; gap: 5px; padding: 4px 20px 12px; color: var(--faint); font-size: 12.5px; } .months span { flex: 1; width: 0; white-space: nowrap; }
+.quiet { color: var(--soft); padding: 16px 20px; margin: 0; }
+footer { height: 48px; }
+@media (max-width: 700px) { .wrap { padding: 0 14px; } .numbers { grid-template-columns: 1fr 1fr; } .numbers div { padding: 12px 16px; border: 0; } h1 { font-size: 24px; } .row { grid-template-columns: 22px minmax(0, 1fr); padding-right: 12px; padding-left: calc(6px + var(--depth, 0) * 14px); } .facts { grid-column: 2; text-align: left; } .facts > * { margin: 0 12px 0 0; } .under { grid-column: 2; } .more { padding-left: 34px; } }
+</style>
+<header><div class="wrap"><h1 id="heading"></h1><p id="lead">Reading your threads…</p></div></header>
+<div class="wrap">
+  <div class="numbers" id="numbers"></div>
+  <div class="tools" id="tools"></div>
+  <main id="main"></main>
+  <footer></footer>
+</div>
+<script type="module">
+// The address says what is shown: ?group= one group of projects, ?from= only emails from that domain, ?show=1 as others may see it.
+const asked = new URLSearchParams(location.search);
+const forOthers = asked.has('show');
+let group = asked.get('group') ?? '', from = asked.get('from') ?? '', only = '', text = '';
+let open = [], emails = [], leftOut = new Set(), closed = null, commits = null, steps = {}, unfolded = new Set(), opened = new Map();
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const count = (n, word) => `${n.toLocaleString()} ${n === 1 ? word : word === 'piece of work' ? 'pieces of work' : word + 's'}`;
+const ask = async (path, body) => {
+  const answer = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const value = await answer.json();
+  if (!answer.ok) throw new Error(value.error);
+  return value;
+};
+const ago = at => {
+  const days = Math.floor((Date.now() - at) / 864e5);
+  return days < 1 ? 'today' : days < 14 ? count(days, 'day') : days < 60 ? count(Math.round(days / 7), 'week') : count(Math.round(days / 30), 'month');
+};
+const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+const markdown = s => s.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+  const item = l.match(/^(?:[-*]|\d+\.) (.*)/), heading = l.match(/^#+ (.*)/);
+  return item ? `<ul><li>${inline(item[1])}</li></ul>` : heading ? `<h4>${inline(heading[1])}</h4>` : `<p>${inline(l)}</p>`;
+}).join('').replace(/<\/ul><ul>/g, '');
+
+const groupOf = t => t.project.split(' - ')[0];
+const isSensitive = words => /secur|\bCVE\b|\btokens?\b|\bXSS\b|password|credential|vulnerab|break out of|escape data/i.test(words);
+// Threads that only check or serve another one aren't work of their own.
+const isHelper = t => /^(skills reviewer|recap worker|release )/i.test(t.title) || !t.title;
+const threadOf = id => open.find(t => t.id === id) ?? closed?.find(t => t.id === id);
+// Whether a thread, or one above it, is about security or was left out by the user.
+const isPrivate = t => !!t && (leftOut.has(t.id) || isSensitive(t.title) || isPrivate(threadOf(t.parent)));
+// Whether to hide a thread, or an email or commit of it. `words` is its title, subject or first line.
+const isHidden = (t, words) => forOthers && (isPrivate(t) || isSensitive(words));
+const isInGroup = t => !group || !!t && groupOf(t) === group;
+const isShown = t => !isHelper(t) && isInGroup(t) && !isHidden(t, t.title);
+const isFound = t => !text || t.title.toLowerCase().includes(text);
+const domainOf = e => (e.sender.match(/@([^>\s]+)/) ?? [])[1] ?? '';
+const nameOf = e => e.sender.replace(/\s*<.*/, '').replace(/"/g, '') || e.sender;
+
+function tree(threads) {
+  const byId = new Map(threads.map(t => [t.id, { ...t, under: [] }]));
+  const kept = [...byId.values()].filter(isShown);
+  const ids = new Set(kept.map(t => t.id));
+  const roots = [];
+  for (const t of kept) {
+    let above = byId.get(t.parent);
+    while (above && !ids.has(above.id)) above = byId.get(above.parent);
+    (above ? above.under : roots).push(t);
+    t.private = isPrivate(t);
+    t.mail = mailShown().filter(e => e.thread === t.id);
+    t.commits = commits?.get(t.id) ?? 0;
+    t.plans = steps[t.id] ?? [];
+  }
+  const settle = t => { t.under.forEach(settle); t.latest = Math.max(t.last, ...t.under.map(u => u.latest)); t.under.sort((a, b) => b.latest - a.latest); };
+  roots.forEach(settle);
+  return { roots: roots.sort((a, b) => b.latest - a.latest), kept, all: byId };
+}
+const mailShown = () => forOthers && !from ? [] : emails.filter(e => (!from || domainOf(e) === from || domainOf(e).endsWith('.' + from)) && isInGroup(threadOf(e.thread)) && !isHidden(threadOf(e.thread), e.subject));
+const needsUser = t => t.asks || t.failed || t.commits > 0 || t.mail.some(e => !e.promised) || t.unread;
+const kinds = { '': ['All', () => true], user: ['Waiting for me', needsUser], review: ['To review', t => t.commits > 0], mail: ['Email waiting', t => t.mail.length > 0], run: ['Running', t => t.running] };
+const matches = t => kinds[only][1](t) && isFound(t);
+const withAllUnder = t => [t, ...t.under.flatMap(withAllUnder)];
+
+function facts(t) {
+  const plan = t.plans.at(-1), all = withAllUnder(t), folded = t.under.length > 0 && !isUnfolded(t);
+  const sum = f => (folded ? all : [t]).reduce((n, x) => n + f(x), 0);
+  const mail = sum(x => x.mail.length), review = sum(x => x.commits), running = sum(x => +x.running);
+  return [
+    folded && `<span>${count(all.length - 1, forOthers ? 'part' : 'thread')}</span>`,
+    running > 0 && '<span class="run">working now</span>',
+    (t.failed && !forOthers) && '<span class="failed">stopped by an error</span>',
+    t.asks && `<span class="mail">${forOthers ? 'question open' : 'asks you'}</span>`,
+    mail > 0 && `<span class="mail">${count(mail, 'email')} waiting</span>`,
+    review > 0 && `<span class="review">${forOthers ? `${count(review, 'change')} not live yet` : `${count(review, 'commit')} to review`}</span>`,
+    plan && !folded && `<span>${plan.steps.filter(s => s.status === 'done').length} of ${plan.steps.length} steps</span>`,
+    !forOthers && t.unread && !folded && '<span class="news">unread</span>',
+    `<span>${ago(folded ? t.latest : t.last)}</span>`,
+  ].filter(Boolean).join('');
+}
+const isUnfolded = t => !!only || !!text || unfolded.has(t.id);
+
+function row(t, depth) {
+  const below = t.under.filter(u => withAllUnder(u).some(matches));
+  const id = `t-${t.id}`, note = t.mail.find(e => e.note)?.note;
+  return `<div class="row${depth ? '' : ' root'}${t.private ? ' private' : ''}" style="--depth:${depth}" id="${id}" tabindex="0" data-thread="${t.id}">
+    ${below.length ? `<button class="fold" aria-label="Show what is under it" aria-expanded="${isUnfolded(t)}" data-fold="${t.id}"></button>` : '<span></span>'}
+    <span class="title">${esc(t.title)}</span><span class="facts">${facts(t)}</span>
+    ${note && !forOthers ? `<span class="under">${esc(note)}</span>` : ''}</div>
+    ${opened.has(t.id) ? `<div class="more" style="--depth:${depth}"><div>${opened.get(t.id)}</div></div>` : ''}
+    ${isUnfolded(t) ? below.map(u => row(u, depth + 1)).join('') : ''}`;
+}
+
+function mailHtml(list, all) {
+  return list.map(e => {
+    const t = all.get(e.thread);
+    return `<div class="row" ${t ? `data-goto="${t.id}"` : ''} tabindex="0"><span></span><span class="title">${esc(e.subject.replace(/^((re|fwd?):\s*)+/i, ''))}</span>
+      <span class="facts"><span>${esc(nameOf(e))}</span>${e.draft && !forOthers ? '<span class="review">draft ready</span>' : ''}<span>${ago(e.at)}</span></span>
+      ${!forOthers && (e.note || t) ? `<span class="under">${esc(e.note || t.title)}</span>` : ''}</div>`;
+  }).join('');
+}
+
+function closedHtml() {
+  if (!closed) return '<h2>Closed</h2><div class="card"><p class="quiet">Reading the closed threads…</p></div>';
+  const list = closed.filter(isShown).filter(isFound).sort((a, b) => b.last - a.last);
+  const week = 6048e5, weeks = Array.from({ length: 16 }, (_, i) => Date.now() - (16 - i) * week);
+  const sums = weeks.map(w => list.filter(t => t.last >= w && t.last < w + week).length), most = Math.max(1, ...sums);
+  const month = at => new Date(at).toLocaleDateString('en-US', { month: 'short' });
+  const shown = unfolded.has('closed') ? 400 : 12;
+  return `<h2>Closed <small>${count(sums.reduce((a, b) => a + b, 0), forOthers ? 'piece of work' : 'thread')} in 16 weeks</small></h2><div class="card">
+    <div class="bars">${sums.map((n, i) => `<i style="height:${n / most * 100}%" title="Week of ${new Date(weeks[i]).toLocaleDateString()}: ${n}"></i>`).join('')}</div>
+    <div class="months">${weeks.map((w, i) => `<span>${i === 0 || month(w) !== month(weeks[i - 1]) ? month(w) : ''}</span>`).join('')}</div>
+    ${list.slice(0, shown).map(t => `<div class="row"><span></span>${forOthers ? `<span class="title">${esc(t.title)}</span>` : `<a class="title" href="${t.address}" target="_blank">${esc(t.title)}</a>`}<span class="facts"><span>${new Date(t.last).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></span></div>`).join('')}
+    ${list.length > 12 ? `<div class="row" data-fold="closed" tabindex="0"><span></span><span class="title review">${shown > 12 ? 'Show fewer' : `Show ${count(Math.min(list.length, 400) - 12, 'more thread')}`}</span></div>` : ''}</div>`;
+}
+
+function draw() {
+  const { roots, kept, all } = tree(open);
+  const mail = mailShown();
+  const waiting = mail.filter(e => !e.promised), promised = mail.filter(e => e.promised);
+  const review = kept.filter(t => t.commits > 0).length, running = kept.filter(t => t.running).length;
+  document.title = $('heading').textContent = asked.get('title') || 'Where the work stands';
+  $('lead').textContent = `${count(kept.length, 'piece of work')} ${kept.length === 1 ? 'is' : 'are'} open${running ? `, ${running} being worked on this minute` : ''}.`;
+  const recent = closed?.filter(isShown).filter(t => t.last > Date.now() - 30 * 864e5).length;
+  $('numbers').innerHTML = [[kept.length, 'open'], [commits ? review : '…', forOthers ? 'with changes not live yet' : 'with commits to review'], forOthers && !from ? [kept.filter(t => t.last > Date.now() - 7 * 864e5).length, 'worked on this week'] : [waiting.length, 'emails waiting for an answer'], [recent ?? '…', 'closed in 30 days']]
+    .map(([n, what]) => `<div><b>${n}</b><span>${what}</span></div>`).join('');
+  $('main').innerHTML =
+    (waiting.length ? `<h2>Waiting for an answer</h2><div class="card">${mailHtml(waiting.sort((a, b) => a.at - b.at), all)}</div>` : '') +
+    (promised.length ? `<h2>Promised</h2><div class="card">${mailHtml(promised, all)}</div>` : '') +
+    (() => {
+      const shown = roots.filter(r => withAllUnder(r).some(matches)), areas = shown.filter(r => r.under.length), single = shown.filter(r => !r.under.length);
+      return `<h2>Open work</h2>${areas.map(r => `<div class="card">${row(r, 0)}</div>`).join('')}${single.length ? `<div class="card">${single.map(r => row(r, 0)).join('')}</div>` : ''}${shown.length ? '' : '<div class="card"><p class="quiet">Nothing here.</p></div>'}`;
+    })() + closedHtml();
+}
+
+function drawTools() {
+  if (forOthers) return $('tools').remove();
+  const groups = Object.entries(Object.groupBy(open.filter(t => !isHelper(t)), groupOf)).sort((a, b) => b[1].length - a[1].length);
+  const domains = [...new Set(emails.map(domainOf))].sort();
+  $('tools').innerHTML = `<select id="group" aria-label="Projects"><option value="">All projects</option>${groups.map(([g, l]) => `<option value="${esc(g)}"${g === group ? ' selected' : ''}>${esc(g || 'No project')} (${l.length})</option>`).join('')}</select>` +
+    Object.entries(kinds).map(([k, [name]]) => `<button data-only="${k}" aria-pressed="${k === only}">${name}</button>`).join('') +
+    `<input type="search" id="text" placeholder="Search" aria-label="Search">` +
+    `<select id="from" aria-label="Emails from"><option value="">Emails from anyone</option>${domains.map(d => `<option${d === from ? ' selected' : ''}>${esc(d)}</option>`).join('')}</select><button id="present">Show to others</button>`;
+  $('group').onchange = e => { group = e.target.value; draw(); };
+  $('from').onchange = e => { from = e.target.value; draw(); };
+  $('text').oninput = e => { text = e.target.value.toLowerCase(); draw(); };
+  $('present').onclick = () => window.open(`work?${new URLSearchParams({ show: 1, ...(group && { group }), ...(from && { from }) })}`, '_blank');
+}
+
+async function openThread(id) {
+  if (opened.has(id)) { opened.delete(id); return draw(); }
+  const t = tree(open).all.get(id), plans = steps[id] ?? [], number = commits?.get(id) ?? 0;
+  const fixed = plans.map(p => `<h4>${esc(p.title)}</h4><ul class="steps">${p.steps.map(s => `<li class="${esc(s.status)}">${esc(s.title)}</li>`).join('')}</ul>`).join('');
+  const links = forOthers ? '' : `<div class="links"><a href="${t.address}" target="_blank">Open the thread</a>${number ? `<a href="page?thread=${id}" target="_blank">Review ${count(number, 'commit')}</a>` : ''}<button data-out="${id}">${leftOut.has(id) ? 'Include when showing to others' : 'Leave out when showing to others'}</button></div>`;
+  const set = more => { opened.set(id, links + fixed + more || '<p>No details.</p>'); draw(); };
+  set('<p>Reading…</p>');
+  const [brief, work] = await Promise.all([
+    forOthers ? '' : ask(`work-brief?thread=${id}`).then(b => b.brief),
+    number ? ask(`thread?thread=${id}`).then(w => w.commits.filter(c => !c.landed && !isHidden(threadOf(c.thread), c.subject))) : [],
+  ]).catch(e => [`Couldn't read the details: ${e.message}`, []]);
+  if (!opened.has(id)) return;
+  set((work.length ? `<h4>${count(work.length, 'commit')}</h4><ul>${work.map(c => `<li>${esc(c.subject)}</li>`).join('')}</ul>` : '') + markdown(brief));
+}
+
+document.addEventListener('click', async e => {
+  const on = name => e.target.closest(`[data-${name}]`)?.dataset[name];
+  if (on('fold')) { const id = on('fold'); unfolded.has(id) ? unfolded.delete(id) : unfolded.add(id); return draw(); }
+  if (on('only') !== undefined) { only = on('only'); document.querySelectorAll('[data-only]').forEach(b => b.setAttribute('aria-pressed', b.dataset.only === only)); return draw(); }
+  if (on('out')) { const id = on('out'), out = !leftOut.has(id); await ask('work-leave-out', { thread: id, on: out }); out ? leftOut.add(id) : leftOut.delete(id); opened.delete(id); return openThread(id); }
+  if (on('goto')) {
+    const id = on('goto'), { all } = tree(open);
+    for (let t = all.get(all.get(id)?.parent); t; t = all.get(t.parent)) unfolded.add(t.id);
+    if (!opened.has(id)) openThread(id); else draw();
+    return $(`t-${id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  if (on('thread') && !e.target.closest('a, button')) openThread(on('thread'));
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.row')) e.target.click(); });
+
+async function readOpen() {
+  const now = await ask('work-open');
+  open = now.threads; emails = now.emails; leftOut = new Set(now.leftOut);
+}
+const readSteps = async () => { steps = await ask('work-steps', { threads: open.filter(t => !isHelper(t)).map(t => t.id) }); };
+const readCommits = async () => { commits = new Map((await ask('threads')).threads.map(t => [t.thread, t.commits])); };
+const readClosed = async () => { closed = (await ask('work-closed')).threads; };
+const failed = e => { $('lead').innerHTML = `Couldn't read everything: ${esc(e.message)}`; };
+try {
+  await readOpen();
+  // An open thread can be under a closed one that others don't see.
+  if (forOthers) await readClosed();
+  drawTools(); draw();
+  for (const read of [readSteps, readCommits, ...(forOthers ? [] : [readClosed])]) read().then(draw, failed);
+  setInterval(() => { if (!document.hidden) Promise.all([readOpen(), readClosed(), readSteps(), readCommits()]).then(draw, failed); }, 60000);
+} catch (e) { failed(e); }
+</script>
+</html>

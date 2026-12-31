@@ -358,6 +358,22 @@ def plugin(bb: BbApi): Unit =
       ujson.Obj()
     }
   )
+
+  val workload = Workload(bb)
+  bb.http.route("GET", "/work", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/work.html", "utf8")))
+  route("GET", "/work-open")(_ => _ => workload.openJson())
+  route("GET", "/work-closed")(_ => _ => workload.closedJson())
+  route("GET", "/work-brief")(query => _ => workload.briefJson(query("thread")))
+  route("POST", "/work-steps")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap(body => workload.stepsJson(json(body)("threads").arr.map(_.str).toVector))
+  )
+  route("POST", "/work-leave-out")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap { body =>
+      val input = json(body)
+      workload.leaveOut(input("thread").str, input("on").bool)
+    }.map(_ => ujson.Obj())
+  )
+
   bb.http.experimental_websocket(
     "/events",
     _ =>

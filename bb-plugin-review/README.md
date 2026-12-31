@@ -21,6 +21,18 @@ In bb, a thread with such commits has a "Review" section under its Changes: the 
 and how many files aren't committed. On a phone or in a narrow pane it is one line above the message box. A click opens the page in the side
 panel.
 
+## Workload
+
+"Workload" in bb's sidebar shows all open threads as the tree they are: how many commits of each wait for review, which emails wait for an answer
+and since when, how far its steps are, and what was closed lately. An open thread is work that is still open, and an archived one is done.
+Threads that only serve another one, such as reviewers and releases, aren't shown. A click on one shows its brief, its steps and its commits.
+
+Emails come from the AgentMail plugin, briefs from Thread Summaries and steps from Plan Progress. Without one of them, that part is missing.
+
+"Show to others" opens it by itself, narrowed to the chosen projects and to emails from the chosen domain. It leaves out briefs, notes on emails,
+threads whose title says that they are about security, and those that you chose to leave out, with everything under them. Look it over first:
+titles are shown as they are.
+
 ## Install
 
 ```
@@ -114,6 +126,6 @@ themselves.
 - `review`: the plugin's part in bb's server
 - `review-host`: its part on each machine, which runs git, the models and `review-build` there
 - `review-machine`: what those two have in common, such as the calls from one to the other
-- `page/index.html`: the page, read from disk at each request
-- `app.tsx`: the section and the side panel tab in bb
+- `page/index.html`, `page/work.html`: the pages, read from disk at each request
+- `app.tsx`: the section, the side panel tab and the workload page in bb
 - `skills/review-page`: what agents are told

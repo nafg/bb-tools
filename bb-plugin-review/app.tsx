@@ -1,5 +1,5 @@
-// Frontend entry: what of a thread's commits waits for the user, beside the thread, and the review page in a side panel tab.
-// The page itself is page/index.html, which the server serves; the tab shows it in an iframe.
+// Frontend entry. It adds three things to bb: a section beside a thread with its commits that wait for the user, the review page as a side
+// panel tab, and the workload page in the sidebar. The pages are files in page/ that the server serves, shown here in iframes.
 import {
   definePluginApp,
   experimental_InfoList as InfoList,
@@ -156,6 +156,10 @@ function ReviewSummary({ threadId }: ExperimentalThreadContextSegmentProps) {
   );
 }
 
+const WorkloadPanel = () => (
+  <iframe title="Workload" src="/api/v1/plugins/review/http/work" style={{ width: "100%", height: "100%", border: 0, display: "block" }} />
+);
+
 export default definePluginApp((app) => {
   app.slots.experimental_threadContextItem({
     id: "waiting",
@@ -165,6 +169,7 @@ export default definePluginApp((app) => {
     card: { section: ReviewSection },
     banner: { summary: ReviewSummary, useVisible: ({ threadId }) => useWaiting(threadId) !== null },
   });
+  app.slots.navPanel({ id: "work", title: "Workload", icon: "ListTree", path: "work", component: WorkloadPanel });
   app.slots.experimental_tab({
     id: "page",
     title: "Review page",
