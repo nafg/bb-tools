@@ -35,6 +35,22 @@ change still has a place.
 
 When an answer you give the user would help anyone who reviews the commit, put it on the page as a note as well.
 
+## The checks
+
+Before a commit is made or changed, other models answer questions about it: whether each definition, comment and test earns its place, whether
+the commit does one thing, whether the message is true. Only the questions that apply are asked. It takes a minute or two. If they find
+something, the call is refused with a list of problems, each with an id.
+
+- **It's right:** fix it, stage the fix, call `review_list_changes`, then `review_amend` with only what is different. Your explanation is
+  kept, also for a commit that wasn't made yet.
+- **It's wrong, or fixing it isn't worth it:** call `review_amend` with the same id and `disagree`, with the problem's id and why. The user
+  reads the reason, so make it one they can judge without asking you.
+
+The models make mistakes, so look at the evidence before you change anything. But don't disagree just to be done: what you leave for the
+user to find costs them more than it costs you. An answer is kept as long as what it is about stays the same.
+
+`bb review check <commit>` asks the questions about a commit that was made without them.
+
 ## Land what was reviewed
 
 The user ticks each block and message on the page. When they ask to land, integrate or merge what they reviewed, or a message says they

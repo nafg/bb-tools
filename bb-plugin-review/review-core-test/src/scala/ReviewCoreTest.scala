@@ -160,3 +160,36 @@ class ReviewCoreTest extends munit.FunSuite:
     val before = ExplanationUpdate.carry(explained, pieces, pieces).explanation
     val update = ExplanationUpdate(ideas = Vector(IdeaUpdate("Valuse", short = Some("x"))), dropIdeas = Vector("None such"))
     assertEquals(ExplanationUpdate(before, update).left.toOption.map(_.length), Some(2))
+
+  // Checks
+
+  private def added(path: String, lines: String*) =
+    FileDiff(path, Vector("new file"), Vector(Hunk("", lines.zipWithIndex.map((l, i) => Row(RowKind.Added, None, Some(i + 1), l)).toVector)))
+
+  test("the questions are read with their subject, models and text"):
+    val read = Question.parse("<!-- # ignored -->\n# tests\n\n## T1 What for?\nmodels: haiku low, gpt low\n\nSay it.\n\nAll of it.\n\n# commit\n\n## D1 One thing?\nmodels: haiku low\n\nIs it?\n")
+    assertEquals(read, Right(Vector(
+      Question("T1", Subject.Tests, "What for?", Vector("haiku low", "gpt low"), "Say it.\n\nAll of it."),
+      Question("D1", Subject.Commit, "One thing?", Vector("haiku low"), "Is it?")
+    )))
+    assert(Question.parse("# tests\n\n## T1 What for?\n\nSay it.").isLeft)
+
+  test("a question is asked about what the diff adds of its kind"):
+    val code = added("src/A.scala", "/** One", "  * comment. */", "final case class A(x: Int):", "  private val top = 1", "  def f =", "    val local = 2 // why", "    local * 3")
+    assertEquals(Item.of(Subject.Definitions, Vector(code)).map(_.line), Vector(3, 4, 5))
+    assertEquals(Item.of(Subject.Comments, Vector(code)).map(_.line), Vector(1, 6))
+    assertEquals(Item.of(Subject.Tests, Vector(code, added("a-test/src/B.scala", "class B"))).map(_.path), Vector("a-test/src/B.scala"))
+    val onProse = Candidate("Subject", Vector(added("README.md", "class of its own", "# test")))
+    assertEquals(onProse.applicable(Subject.values.toVector.map(s => Question(s.name, s, "", Vector.empty, ""))).map(_.subject), Vector(Subject.Commit, Subject.Message))
+
+  test("an answer holds until what it is about changes"):
+    val question = Question("K1", Subject.Comments, "Needed?", Vector("haiku low"), "Is it?")
+    val message  = Question("M1", Subject.Message, "Clear?", Vector("haiku low"), "Is it?")
+    val before   = Candidate("Subject", Vector(added("A.scala", "// why", "x"), added("B.scala", "y")))
+    val otherFile = before.copy(files = Vector(before.files.head, added("B.scala", "z")))
+    val reworded  = before.copy(message = "Other")
+    assertEquals(otherFile.key(question), before.key(question))
+    assertNotEquals(before.copy(files = Vector(added("A.scala", "// because", "x"))).key(question), before.key(question))
+    assertEquals(reworded.key(question), before.key(question))
+    assertNotEquals(reworded.key(message), before.key(message))
+    assertNotEquals(before.key(question.copy(text = "Is it really?")), before.key(question))

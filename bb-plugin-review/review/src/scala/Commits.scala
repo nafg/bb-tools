@@ -29,11 +29,18 @@ enum Listed:
   * @param changed  called with a commit that has become another on the page
   * @param replaced called with the commits that others have taken the place of, each with its successor
   */
-final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
+final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, changed: (Repo, String) => Unit, replaced: (Repo, Map[String, String]) => Unit)(using ExecutionContext):
   import Commits.inTurn
 
   /** The lists shown, by the id each was given. */
   private val listed = mutable.LinkedHashMap.empty[String, Listed]
+
+  /** The last tries at new commits by worktree, the latest first, so that the next one needs only what is different. There are several
+    * because what was refused as one commit may be made as two.
+    */
+  private val drafts = mutable.Map.empty[String, List[Draft]]
+  private final case class Draft(explanation: Explanation, files: Vector[FileDiff], trailers: Vector[String]):
+    def candidate: Candidate = Candidate(Message.of(explanation, Pieces.of(files), trailers), files)
 
   /** The files each commit changed, for the commits last shown. */
   private val changes = mutable.LinkedHashMap.empty[String, Vector[FileDiff]]
@@ -83,7 +90,11 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
         case None =>
           staged(place).flatMap((now, files) =>
             if files.isEmpty then Future.failed(Refused("nothing is staged: stage the changes of one commit with git add, then call this again"))
-            else Future.successful(show(now, files))
+            else
+              val kept = draftFor(place, files).fold("")((_, carried) =>
+                s"\n\nThe explanation you gave before is kept. To commit, call ${Tools.AmendName} with only what is different:\n\n${ExplanationUpdate.listing(carried, Pieces.of(files))}"
+              )
+              Future.successful(show(now, files) + kept)
           )
     }
 
@@ -100,6 +111,11 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
     listed(id) = what
     if listed.size > 500 then listed -= listed.head._1
     s"changes id: $id\n\n${Pieces.listing(Pieces.of(files))}"
+
+  /** The earlier try that has the most changes in common with what is staged now, and its explanation carried over to that. */
+  private def draftFor(place: Place, files: Vector[FileDiff]): Option[(Draft, Carried)] =
+    drafts.getOrElse(place.folder, Nil).map(d => d -> ExplanationUpdate.carry(d.explanation, Pieces.of(d.files), Pieces.of(files)))
+      .filter(_._2.explanation.ideas.nonEmpty).maxByOption(_._2.explanation.ideas.map(_.changes.length).sum)
 
   private def showExisting(what: Listed.Existing): Future[String] =
     for
@@ -124,37 +140,68 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
     listed.get(id).fold(Future.failed(Refused(s"there is no list of changes with the id $id: list them again")))(Future.successful)
 
   /** Commits what the list `id` showed, or explains the commit it showed anew, and says how that went. */
-  def commit(id: String, input: ExplanationInput, trailers: Vector[String]): Future[String] =
+  def commit(id: String, input: ExplanationInput, trailers: Vector[String], disagree: Vector[Disagreement]): Future[String] =
     listedAs(id).flatMap {
-      case shown: Listed.Existing => change(shown, Option.when(trailers.nonEmpty)(trailers), touchesMessage = false)(_ => input)
-      case shown @ Listed.Staged(place, _, tree) =>
-        val git = Git(place.folder)
-        for
-          (now, files) <- staged(place)
-          _ = if now != shown then throw Refused(s"nothing was committed, because what is staged has changed since that list. It is now:\n\n${show(now, files)}")
-          explanation = explained(input, files)
-          _    <- git.commit(Message.of(explanation, Pieces.of(files), trailers))
-          sha  <- git.resolve("HEAD").map(_.getOrElse(throw Refused("git committed nothing")))
-          info <- git.info(sha)
-          made <- git.treeOf(sha)
-        yield
-          store.save(place.repo, sha, place.thread, info.message, explanation)
-          builds.request(place, sha)
-          changed(place.repo, sha)
-          val hooks = if made == tree then "" else " A commit hook changed what was committed, so parts of it may show on the page as not explained."
-          s"Committed ${sha.take(10)}, \"${info.subject}\".$hooks Its page: ${pageAddress(place, sha)}"
+      case shown: Listed.Existing => change(shown, Option.when(trailers.nonEmpty)(trailers), touchesMessage = false, disagree)(_ => input)
+      case shown: Listed.Staged   => commitStaged(id, shown, _ => input, _ => trailers, disagree)
     }
 
+  /** @param input    makes the explanation, given what is staged
+    * @param trailers makes the message's last lines, given what is staged
+    */
+  private def commitStaged(
+      id: String,
+      shown: Listed.Staged,
+      input: Vector[FileDiff] => ExplanationInput,
+      trailers: Vector[FileDiff] => Vector[String],
+      disagree: Vector[Disagreement]
+  ): Future[String] =
+    val Listed.Staged(place, base, tree) = shown
+    val git                              = Git(place.folder)
+    def stagedFiles = staged(place).map { (now, files) =>
+      if now == shown then files else throw Refused(s"nothing was committed, because what is staged has changed since that list. It is now:\n\n${show(now, files)}")
+    }
+    for
+      files <- stagedFiles
+      before = draftFor(place, files).map(_._1.candidate)
+      draft  = Draft(explained(input(files), files), files, trailers(files))
+      _      = drafts(place.folder) = (draft :: drafts.getOrElse(place.folder, Nil)).take(3)
+      explanation = draft.explanation
+      problems <- checks.ask(place.repo, place.folder, draft.candidate, before, onlyChanged = false, disagree)(
+        git.commitTree(tree, if base == Git.EmptyTree then Nil else List(base), draft.candidate.message, None)
+      )
+      _ = if problems.nonEmpty then throw Refused(
+        s"nothing was committed, because the checks found this:\n\n${Checks.listing(problems)}\n\nFix what is right: stage the fix, call ${Tools.ListName}, " +
+          s"then ${Tools.AmendName} with only what is different. If one is wrong, or fixing it isn't worth it, say why in disagree; the user will see that. " +
+          s"If nothing has to be fixed, call ${Tools.AmendName} with the id $id and disagree. The rest of your explanation is kept."
+      )
+      _    <- stagedFiles
+      _    <- git.commit(draft.candidate.message)
+      sha  <- git.resolve("HEAD").map(_.getOrElse(throw Refused("git committed nothing")))
+      info <- git.info(sha)
+      made <- git.treeOf(sha)
+    yield
+      store.save(place.repo, sha, place.thread, info.message, explanation)
+      builds.request(place, sha)
+      changed(place.repo, sha)
+      val hooks = if made == tree then "" else " A commit hook changed what was committed, so parts of it may show on the page as not explained."
+      s"Committed ${sha.take(10)}, \"${info.subject}\".$hooks Its page: ${pageAddress(place, sha)}"
+
   /** Changes parts of the explanation of the commit the list `id` showed, and the commit itself where it has to. */
-  def amend(id: String, update: ExplanationUpdate, trailers: Option[Vector[String]]): Future[String] =
+  def amend(id: String, update: ExplanationUpdate, trailers: Option[Vector[String]], disagree: Vector[Disagreement]): Future[String] =
+    def updated(carried: Carried) = ExplanationUpdate(carried.explanation, update).fold(problems => throw Refused(refusal(problems)), identity)
     listedAs(id).flatMap {
-      case _: Listed.Staged => Future.failed(Refused(s"that list is of a new commit: make it with ${Tools.CommitName}, or list an existing one with amend"))
+      case shown: Listed.Staged =>
+        def draft(files: Vector[FileDiff]) = draftFor(shown.place, files).getOrElse(
+          throw Refused(s"that list is of a new commit: make it with ${Tools.CommitName}, or list an existing one with amend")
+        )
+        commitStaged(id, shown, files => updated(draft(files)._2), files => trailers.getOrElse(draft(files)._1.trailers), disagree)
       case shown: Listed.Existing =>
         val inMessage = List(update.summary, update.problem, update.solution, update.beforeLanding, update.releaseNotes).exists(_.isDefined) ||
           update.ideas.exists(_.short.isDefined) || trailers.isDefined
-        change(shown, trailers, inMessage) {
+        change(shown, trailers, inMessage, disagree) {
           case None          => throw Refused(s"commit ${shown.rewrite.target.sha.take(10)} has no explanation to change: give it one with ${Tools.CommitName}")
-          case Some(carried) => ExplanationUpdate(carried.explanation, update).fold(problems => throw Refused(refusal(problems)), identity)
+          case Some(carried) => updated(carried)
         }
     }
 
@@ -162,15 +209,17 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
     *
     * @param touchesMessage whether to write the commit's message anew even if it isn't one the plugin wrote
     */
-  private def change(shown: Listed.Existing, trailers: Option[Vector[String]], touchesMessage: Boolean)(next: Option[Carried] => ExplanationInput): Future[String] =
+  private def change(shown: Listed.Existing, trailers: Option[Vector[String]], touchesMessage: Boolean, disagree: Vector[Disagreement])(next: Option[Carried] => ExplanationInput): Future[String] =
     val Listed.Existing(place, fold, rewrite) = shown
     val target                                = rewrite.target
     val git                                   = Git(place.folder)
+    def unchanged: Future[Unit] = Rewrite.plan(git, place.base, target.sha, fold).flatMap(now =>
+      if now == rewrite then Future.unit
+      else showExisting(Listed.Existing(place, fold, now)).map(list => throw Refused(s"nothing was changed, because the branch or what is staged has changed since that list. It is now:\n\n$list"))
+    )
     for
       _     <- if rewrite.changesCode then git("hook", "run", "--ignore-missing", "pre-commit") else Future.successful("")
-      now   <- Rewrite.plan(git, place.base, target.sha, fold)
-      _     <- if now == rewrite then Future.unit else
-        showExisting(Listed.Existing(place, fold, now)).map(list => throw Refused(s"nothing was changed, because the branch or what is staged has changed since that list. It is now:\n\n$list"))
+      _     <- unchanged
       files   <- Rewrite.changes(git, rewrite)
       carried <- carriedOver(shown, files)
       explanation = explained(next(carried), files)
@@ -178,12 +227,21 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
       old      <- git.trailers(target.sha)
       ownsMessage = store.explanation(place.repo, target.sha).exists(e => Message.of(e, Pieces.of(before), old).trim == target.message)
       message = if ownsMessage || touchesMessage then Message.of(explanation, Pieces.of(files), trailers.getOrElse(old)) else target.message + "\n"
-      made <- if message.trim == target.message && !rewrite.changesCode then Future.successful(Vector.empty) else
-        // A list of a commit as it is can also be of one that has landed.
-        git.succeeds("merge-base", "--is-ancestor", target.sha, place.base).flatMap(landed =>
-          if landed then Future.failed(Refused(s"commit ${target.sha.take(10)} is already on ${place.base}, so its message can't change; its title, notes and order of ideas can"))
-          else Rewrite.carryOut(git, rewrite, message)
+      stays = message.trim == target.message && !rewrite.changesCode
+      landed <- git.succeeds("merge-base", "--is-ancestor", target.sha, place.base)
+      _ = if landed && !stays then throw Refused(s"commit ${target.sha.take(10)} is already on ${place.base}, so its message can't change; its title, notes and order of ideas can")
+      // The first time a commit is explained, what is found in it doesn't stop the author from explaining it.
+      earlier = carried.map(_ => Candidate(target.message, before))
+      problems <- if landed then Future.successful(Vector.empty) else
+        checks.ask(place.repo, place.folder, Candidate(message, files), earlier, onlyChanged = true, disagree)(
+          if stays then Future.successful(target.sha) else git.commitTree(rewrite.tree, target.parents, message, None)
         )
+      _ = if problems.nonEmpty && earlier.isDefined then throw Refused(
+        s"nothing was changed, because the checks found this:\n\n${Checks.listing(problems)}\n\nFix what is right, stage it and list the commit again. " +
+          "If one is wrong, or fixing it isn't worth it, make the same call again with why in disagree; the user will see that."
+      )
+      _    <- if stays then Future.unit else unchanged
+      made <- if stays then Future.successful(Vector.empty) else Rewrite.carryOut(git, rewrite, message)
     yield
       val sha = made.headOption.fold(target.sha)(_._2)
       store.save(place.repo, sha, place.thread, message.trim, explanation)
@@ -196,7 +254,8 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
       val after = if made.length > 1 then s" The ${made.length - 1} after it have new ids too; their content and explanations are kept." else ""
       val notes = if lost.isEmpty then "" else s" These notes are gone, because their line is: ${lost.map(n => s"\"${n.line}\"").mkString(", ")}."
       (if made.isEmpty then s"Updated the explanation of ${sha.take(10)}; the commit is as it was." else s"Commit ${target.sha.take(10)} is now ${sha.take(10)}.$after") +
-        s"$notes Its page: ${pageAddress(place, sha)}"
+        s"$notes Its page: ${pageAddress(place, sha)}" +
+        (if problems.isEmpty then "" else s"\n\nThe checks found this in it. Fix or answer it with ${Tools.AmendName}:\n\n${Checks.listing(problems)}")
 
   private def refusal(problems: Vector[String]) = s"nothing was recorded, because:\n${problems.map(p => s"- $p").mkString("\n")}"
 
@@ -287,6 +346,16 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
        |
        |For each, call review_list_changes with its commit, then review_commit with the id that gives. The commit itself stays as it is.""".stripMargin
 
+  /** Asks the questions that have no answer yet about a commit there already is. */
+  def check(place: Place, sha: String): Future[Vector[Problem]] =
+    for
+      info     <- Git(place.folder).info(sha)
+      files    <- changesOf(place.repo, sha)
+      problems <- checks.ask(place.repo, place.folder, Candidate(info.message, files), None, onlyChanged = false, Vector.empty)(Future.successful(sha))
+    yield
+      changed(place.repo, sha)
+      problems
+
   // What the page asks for
 
   def threadJson(thread: String): Future[ujson.Value] =
@@ -351,8 +420,18 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, changed: (Repo, Str
         "parent"      -> info.parents.headOption.fold(ujson.Null)(ujson.Str(_)),
         "parentNames" -> info.parents.headOption.fold(ujson.Obj())(namesOf(_, r => if r.kind == RowKind.Removed then r.old else None)),
         "ticked"        -> store.ticked(repo, key +: page.tickKeys).toVector,
-        "build"         -> buildJson(repo, sha)
+        "build"         -> buildJson(repo, sha),
+        "checks"        -> checksJson(repo, Candidate(info.message, files))
       )
+
+  private def checksJson(repo: Repo, commit: Candidate): ujson.Value =
+    ujson.Arr.from(checks.of(repo, commit).map { (question, answer) =>
+      val about = ujson.Obj("id" -> question.id, "title" -> question.title)
+      answer match
+        case Right(a)  => about("verdict") = a.verdict.toString.toLowerCase; about("by") = a.model; about("problems") = writeJs(a.problems)
+        case Left(why) => about("verdict") = "none"; about("why") = why.getOrElse("")
+      about
+    })
 
   def buildJson(repo: Repo, sha: String): ujson.Value =
     store.build(repo, sha).fold(ujson.Null) { b =>

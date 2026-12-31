@@ -54,7 +54,9 @@ final class Store(bb: BbApi):
         |PRIMARY KEY (repo, sha, path)) WITHOUT ROWID""".stripMargin,
       """CREATE TABLE checkout (folder TEXT PRIMARY KEY, repo TEXT NOT NULL, used INTEGER NOT NULL)""",
       """CREATE TABLE warned (repo TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, diagnostics TEXT NOT NULL,
-        |PRIMARY KEY (repo, path, content)) WITHOUT ROWID""".stripMargin
+        |PRIMARY KEY (repo, path, content)) WITHOUT ROWID""".stripMargin,
+      """CREATE TABLE answer (repo TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, key))""",
+      """CREATE TABLE problem (repo TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, id))"""
     )
   )
 
@@ -137,6 +139,21 @@ final class Store(bb: BbApi):
   def tick(repo: Repo, keys: Iterable[String], on: Boolean): Unit = together {
     keys.foreach(k => if on then run("INSERT OR IGNORE INTO tick VALUES (?, ?, ?)", repo.id, k, now) else run("DELETE FROM tick WHERE repo = ? AND key = ?", repo.id, k))
   }
+
+  // Checks
+
+  /** @param key what the answer is about, from [[Candidate.key]] */
+  def answer(repo: Repo, key: String): Option[Answer] =
+    one("SELECT json FROM answer WHERE repo = ? AND key = ?", repo.id, key).map(r => read[Answer](text(r.json)))
+
+  def saveAnswer(repo: Repo, key: String, answer: Answer): Unit = together {
+    run("INSERT OR REPLACE INTO answer VALUES (?, ?, ?, ?)", repo.id, key, write(answer), now)
+    answer.problems.foreach(p => run("INSERT OR REPLACE INTO problem VALUES (?, ?, ?, ?)", repo.id, p.id, write(p), now))
+  }
+
+  /** A problem that a check found, even if the commit it was in has changed since. */
+  def problem(repo: Repo, id: String): Option[Problem] =
+    one("SELECT json FROM problem WHERE repo = ? AND id = ?", repo.id, id).map(r => read[Problem](text(r.json)))
 
   // Builds
 

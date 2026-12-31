@@ -17,11 +17,11 @@ object Tools:
 
   val CommitDescription =
     "Commits what review_list_changes showed, explained as a list of ideas. It writes the commit message from the explanation, and the " +
-      "commit's review page shows each idea with its changes and your notes beside the lines. If something is wrong with the explanation, or " +
-      "what is staged has changed, nothing is committed and it says why."
+      "commit's review page shows each idea with its changes and your notes beside the lines. Other models check the commit first, which " +
+      "takes a minute or two. If they find something, or something is wrong with the explanation, nothing is committed and it says why."
 
   val AmendDescription =
-    "Changes a commit of the branch, the last or an older one: folds in what was staged when review_list_changes listed it with amend, and " +
+    "Changes a commit of the branch, the last or an older one, or tries a new one again that review_commit refused: folds in what was staged when review_list_changes listed it with amend, and " +
       "changes only those parts of its explanation that you give. Ideas and notes that still apply stay. The commit message follows the " +
       "explanation. The files in the worktree aren't touched. Every change has to be in an idea at the end; the list says which aren't yet."
 
@@ -74,6 +74,13 @@ object Tools:
   private val beforeLanding = typed("string", "What has to happen before this lands, or \"none\".")
   private val releaseNotes  = typed("string", "What users of the software will notice, or \"none\".")
   private val trailers      = listOf(ujson.Obj("type" -> "string"), "Lines for the end of the message, such as Co-Authored-By.")
+  private val disagree = listOf(
+    obj("problem", "why")(
+      "problem" -> typed("string", "The id of the problem, such as C1-3f2a9c."),
+      "why"     -> typed("string", "Why it is wrong, or not worth fixing. The user reads this.")
+    ),
+    "Problems that the checks found and that you leave as they are. Fix the ones that are right."
+  )
   private val id            = typed("string", s"The changes id that $ListName gave.")
 
   val CommitSchema: ujson.Value = obj("id", "summary", "problem", "solution", "ideas", "beforeLanding", "releaseNotes")(
@@ -93,7 +100,8 @@ object Tools:
     ),
     "beforeLanding" -> beforeLanding,
     "releaseNotes"  -> releaseNotes,
-    "trailers"      -> trailers
+    "trailers"      -> trailers,
+    "disagree"      -> disagree
   )
 
   val AmendSchema: ujson.Value = obj("id")(
@@ -117,29 +125,25 @@ object Tools:
     "order"         -> listOf(ujson.Obj("type" -> "string"), "The ideas' titles in a new reading order. Only when it changes."),
     "beforeLanding" -> beforeLanding,
     "releaseNotes"  -> releaseNotes,
-    "trailers"      -> trailers
+    "trailers"      -> trailers,
+    "disagree"      -> disagree
   )
 
-  final case class AmendRequest(id: String, update: ExplanationUpdate, trailers: Option[Vector[String]])
+  /** The input of a tool: `explanation` is what is left of it without the other fields. */
+  final case class Request[A](id: String, explanation: A, trailers: Option[Vector[String]], disagree: Vector[Disagreement])
 
-  final case class CommitRequest(id: String, explanation: ExplanationInput, trailers: Vector[String])
+  def commitRequest(input: ujson.Value): Request[ExplanationInput]  = read(input)
+  def amendRequest(input: ujson.Value): Request[ExplanationUpdate] = read(input)
 
-  def commitRequest(input: ujson.Value): CommitRequest = read(input) { (id, trailers) =>
-    CommitRequest(id, upickle.default.read[ExplanationInput](input), trailers.getOrElse(Vector.empty))
-  }
-
-  def amendRequest(input: ujson.Value): AmendRequest = read(input) { (id, trailers) =>
-    AmendRequest(id, upickle.default.read[ExplanationUpdate](input), trailers)
-  }
-
-  /** Takes the id and the trailers out of the input, and leaves the explanation in it for `rest`. */
-  private def read[A](input: ujson.Value)(rest: (String, Option[Vector[String]]) => A): A =
+  private def read[A: upickle.default.Reader](input: ujson.Value): Request[A] =
     Try {
       val fields = input.obj
       // Some models send a nested structure as a string of JSON.
-      fields.get("ideas").flatMap(_.strOpt).foreach(text => fields.put("ideas", ujson.read(text)))
+      List("ideas", "disagree").foreach(name => fields.get(name).flatMap(_.strOpt).foreach(text => fields.put(name, ujson.read(text))))
       val id = fields.remove("id").map(_.str).getOrElse(throw Refused(s"id is missing: $ListName gives it"))
-      rest(id, fields.remove("trailers").map(_.arr.map(_.str).toVector))
+      val trailers = fields.remove("trailers").map(_.arr.map(_.str).toVector)
+      val disagree = fields.remove("disagree").fold(Vector.empty)(upickle.default.read[Vector[Disagreement]](_))
+      Request(id, upickle.default.read[A](input), trailers, disagree)
     }.recover {
       case e: Refused => throw e
       case e          => throw Refused(s"the explanation can't be read: ${Option(e.getMessage).getOrElse(e)}")

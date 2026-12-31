@@ -30,6 +30,8 @@ trait Child extends Emitter:
 object Fs extends js.Object:
   def existsSync(path: String): Boolean                     = js.native
   def readFileSync(path: String, encoding: String): String  = js.native
+  def writeFileSync(path: String, text: String): Unit       = js.native
+  def mkdtempSync(prefix: String): String                   = js.native
   def rmSync(path: String, options: js.Any): Unit           = js.native
 
 @js.native
@@ -56,17 +58,33 @@ object Programs:
   /** The exit code; -1 when a signal ended the program. */
   private def codeOf(code: js.Dynamic): Int = if code == null then -1 else code.asInstanceOf[Int]
 
-  private def ownEnvAnd(more: Map[String, String]): js.Dynamic =
+  private def ownEnvAnd(more: Map[String, String], without: String => Boolean = _ => false): js.Dynamic =
     val all = js.Object.assign(js.Dynamic.literal().asInstanceOf[js.Object], js.Dynamic.global.process.env.asInstanceOf[js.Object]).asInstanceOf[js.Dynamic]
+    js.Object.keys(all.asInstanceOf[js.Object]).filter(without).foreach(k => js.special.delete(all, k))
     more.foreach((k, v) => all.updateDynamic(k)(v))
     all
 
   private def decoded(chunks: js.Array[js.Dynamic]): String = Buffer.concat(chunks).applyDynamic("toString")("utf8").asInstanceOf[String]
 
-  /** Runs a program to its end. Fails only when it can't be started. */
-  def run(program: String, args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran] =
-    val done  = Promise[Ran]()
-    val child = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal("env" -> ownEnvAnd(env)))
+  /** Runs a program to its end. Fails only when it can't be started; one that is stopped has the exit code -1.
+    *
+    * @param without which of bb's own environment variables it doesn't get
+    * @param seconds after how long it is stopped
+    */
+  def run(
+      program: String,
+      args: Seq[String],
+      stdin: String = "",
+      env: Map[String, String] = Map.empty,
+      folder: Option[String] = None,
+      without: String => Boolean = _ => false,
+      seconds: Option[Int] = None
+  ): Future[Ran] =
+    val done    = Promise[Ran]()
+    val options = js.Dynamic.literal("env" -> ownEnvAnd(env, without))
+    folder.foreach(options.updateDynamic("cwd")(_))
+    seconds.foreach(s => options.updateDynamic("timeout")(s * 1000))
+    val child = ChildProcess.spawn(program, js.Array(args*), options)
     val out   = js.Array[js.Dynamic]()
     val err   = js.Array[js.Dynamic]()
     child.stdout.on("data", chunk => { val _ = out.push(chunk) })

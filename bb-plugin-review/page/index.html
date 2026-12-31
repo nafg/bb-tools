@@ -38,6 +38,8 @@ h1 { font-size: 28px; line-height: 1.25; margin: 0 0 8px; text-wrap: balance }
 .build { margin: 20px 0 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 14px; max-width: 76ch }
 .build .compile { color: var(--accent); margin-left: 6px } .build.failed { border-color: var(--look) } .build progress { width: 160px; height: 8px; accent-color: var(--accent); margin: 0 10px; vertical-align: middle }
 .build details { margin-top: 6px } .build summary { cursor: pointer } .problem { margin: 10px 0 0 } .problem button { color: var(--accent); font: 13px var(--mono); overflow-wrap: anywhere } .problem pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono) } .problem.error pre { color: var(--look) }
+.build .ask { color: var(--accent) } .check { margin: 14px 0 0 } .check p { margin: 4px 0 } .found { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid var(--look) }
+.found > button { color: var(--accent); overflow-wrap: anywhere } .found details { color: var(--dim); margin: 0 }
 .map { display: flex; align-items: stretch; margin: 28px 0 0 }
 .group { display: flex; flex-direction: column; justify-content: center; gap: 8px }
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; max-width: 260px; font-size: 14px; font-weight: 600 }
@@ -208,12 +210,25 @@ function buildHtml(b) {
     ${mine.length ? `<details open><summary>In files of this commit: ${mine.length}</summary>${mine.map(problem).join('')}</details>` : ''}${others.length ? `<details><summary>In other files: ${others.length}</summary>${others.map(problem).join('')}</details>` : ''}</div>`;
 }
 
+// What other models answered when they were asked about the commit
+function checksHtml(checks) {
+  if (!checks.length) return '';
+  const of = v => checks.filter(c => c.verdict === v), disputed = c => c.problems.every(p => p.disagree), failed = of('fail'), none = of('none');
+  const groups = [['found something', failed.filter(c => !disputed(c)), true], ['the author disagrees with', failed.filter(disputed)], ['could not tell', of('unsure')], ['passed', of('pass')], ['not answered', none]].filter(g => g[1].length);
+  // `where` is the model's own words, but mostly begins with a path and a line.
+  const where = p => { const m = /^`?([\w./@+-]+\.\w+):(\d+)/.exec(p.where); return m ? `<button data-path="${esc(m[1])}" data-line="${m[2] - 1}">${prose(p.where)}</button>` : `<span class="meta">${prose(p.where)}</span>` };
+  const finding = p => `<div class="found">${where(p)}<p>${prose(p.problem)}</p><details><summary>Evidence</summary><p>${prose(p.evidence)}</p></details>${p.disagree ? `<p><b>The author:</b> ${prose(p.disagree)}</p>` : ''}</div>`;
+  const check = c => `<div class="check"><b>${esc(c.title)}</b> <span class="meta">${esc(c.id)}${c.by ? `, ${esc(c.by)}` : ''}</span>${c.why ? `<p class="meta">${esc(c.why)}</p>` : ''}${(c.problems ?? []).map(finding).join('')}</div>`;
+  return `<div class="build">Checks: ${groups.map(([name, list]) => `${list.length} ${name}`).join(', ')}${none.length ? `. <button class="ask">Ask ${none.length === checks.length ? 'them' : 'the rest'}</button>` : ''}
+    ${groups.filter(g => g[0] !== 'not answered' || none.some(c => c.why)).map(([name, list, open]) => `<details ${open ? 'open' : ''}><summary>${name[0].toUpperCase()}${name.slice(1)}: ${list.length}</summary>${list.map(check).join('')}</details>`).join('')}</div>`;
+}
+
 const stepped = n => { const i = T.commits.indexOf(at); return i < 0 ? null : T.commits[i + n] };
 function drawCommit() {
   const [subject] = C.message.split('\n'), before = stepped(-1), after = stepped(1);
   document.title = subject;
   $('main').innerHTML = `<div class="head"><div><h1>${esc(subject)}</h1><div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div></div>${tickBox([C.messageKey], 'Message viewed')}</div>
-    <div class="message">${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div>${mapHtml(C.page.ideas)}`
+    <div class="message">${messageHtml()}</div><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div>${mapHtml(C.page.ideas)}`
     + C.page.ideas.map((x, i) => `<section id="s${i}"><header><h2>${C.page.explained ? `${i + 1}. ${esc(x.title)}` : pathHtml(x.title)}</h2>${tickBox(x.blocks.map(b => b.key), '')}</header>${x.short ? `<p class="short">${prose(x.short)}</p>` : ''}${x.blocks.map(b => blockHtml(b, x.notes)).join('')}</section>`).join('')
     + `<div class="next">${before ? `<button data-commit="${before.sha}"><small>Previous commit</small>${esc(before.subject)}</button>` : ''}${after ? `<button class="on" data-commit="${after.sha}"><small>Next commit</small>${esc(after.subject)}</button>` : ''}</div>`;
   $$('main details').forEach(d => d.addEventListener('toggle', place));
@@ -338,6 +353,11 @@ document.addEventListener('click', e => {
   else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });
 $('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: T.thread, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
+$('main').addEventListener('click', async e => { const b = e.target.closest('.ask'); if (!b) return;
+  b.replaceWith('Asking, which takes a minute or two…');
+  await fetch('check?' + new URLSearchParams({thread: T.thread, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); drawChecks() });
+async function drawChecks() { if (!at) return; const {repo, commit} = here(), c = await get('commit', {repo, commit}).catch(() => null);
+  if (c && C && at.sha === c.sha) { C.checks = c.checks; $('#checks').innerHTML = checksHtml(c.checks); place() } }
 $('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.forward(); $('#close').onclick = closePanel;
 addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); if (e.key === 'Enter' && e.target.matches('a.y')) e.target.click() });
 
@@ -358,7 +378,7 @@ function listen(again) {
     // The commit on the page has become another one: go on with that, at the same place.
     else if (m.replaced) { const next = at && at.repo === m.repo && m.replaced[at.sha];
       if (!next) reload().catch(() => {}); else reload(next).catch(() => {}) }
-    else if (m.commit) reload().catch(() => {});
+    else if (m.commit) { reload().catch(() => {}); if (at?.repo === m.repo && at.sha === m.commit) drawChecks() }
     else if (m.build) { const c = T.commits.find(x => x.repo === m.repo && x.sha === m.sha), was = c?.build; if (c) c.build = m.build.state;
       if (C && at.repo === m.repo && at.sha === m.sha) { C.build = m.build; $('#build').innerHTML = buildHtml(m.build);
         // Its links are there now.

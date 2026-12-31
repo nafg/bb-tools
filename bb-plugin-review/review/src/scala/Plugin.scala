@@ -1,6 +1,7 @@
 package review
 
 import bbplugin.{BbApi, Dyn}
+import reviewcore.Question
 
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
@@ -25,6 +26,54 @@ def plugin(bb: BbApi): Unit =
     val text = ujson.write(message)
     sockets.foreach(s => Try(s.send(text)))
 
+  // Where agents commit with the tools, and which checks are on
+
+  val settings = bb.settings.define(
+    js.Dynamic.literal(
+      "where" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Where agents commit with the review tools",
+        "description" -> "Project names and thread ids, separated by commas, or * for everywhere. Elsewhere agents aren't given the tools.",
+        "default"     -> ""
+      ),
+      "checks" -> js.Dynamic.literal(
+        "type"        -> "boolean",
+        "label"       -> "Check commits",
+        "description" -> "Other models answer questions about each commit before it is made. The questions are in the plugin's questions.md.",
+        "default"     -> true
+      ),
+      "off" -> js.Dynamic.literal(
+        "type"        -> "string",
+        "label"       -> "Questions not to ask",
+        "description" -> "Their ids, such as K3, D4.",
+        "default"     -> ""
+      )
+    )
+  )
+  var where                          = Set.empty[String]
+  var questionsOff                   = Set.empty[String]
+  var checking                       = false
+  def names(value: js.Dynamic)       = Dyn.str(value).split(',').map(_.trim).filter(_.nonEmpty).toSet
+  def read(values: js.Dynamic): Unit =
+    where = names(values.where)
+    questionsOff = names(values.off)
+    checking = values.checks.asInstanceOf[Boolean]
+  settings.get().toFuture.foreach(read)
+  settings.onChange((now, _) => read(now))
+  def isOn(thread: String, project: String) = where("*") || where(thread) || where(project)
+
+  val checks = Checks(
+    store,
+    Models(atOnce = 8),
+    () =>
+      if !checking then Vector.empty
+      else
+        Question.parse(Fs.readFileSync(s"${folder}questions.md", "utf8")) match
+          case Right(questions) => questions.filterNot(q => questionsOff(q.id))
+          case Left(problem)    => throw Refused(s"the checks' questions.md can't be read: $problem"),
+    bb.log.warn(_)
+  )
+
   lazy val builds: Builds = Builds(
     bb,
     store,
@@ -36,30 +85,13 @@ def plugin(bb: BbApi): Unit =
     bb,
     store,
     builds,
+    checks,
     changed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)),
     replaced = (repo, successors) => tell(ujson.Obj("repo" -> repo.id, "replaced" -> ujson.Obj.from(successors.view.mapValues(ujson.Str(_)))))
   )
   lazy val landing = Landing(bb, store, builds, commits, landed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
   store.abandonBuilds()
   bb.onDispose(() => builds.stop())
-
-  // Where agents commit with the tools
-
-  val settings = bb.settings.define(
-    js.Dynamic.literal(
-      "where" -> js.Dynamic.literal(
-        "type"        -> "string",
-        "label"       -> "Where agents commit with the review tools",
-        "description" -> "Project names and thread ids, separated by commas, or * for everywhere. Elsewhere agents aren't given the tools.",
-        "default"     -> ""
-      )
-    )
-  )
-  var where                              = Set.empty[String]
-  def read(values: js.Dynamic): Unit     = where = Dyn.str(values.where).split(',').map(_.trim).filter(_.nonEmpty).toSet
-  settings.get().toFuture.foreach(read)
-  settings.onChange((now, _) => read(now))
-  def isOn(thread: String, project: String) = where("*") || where(thread) || where(project)
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
@@ -82,12 +114,12 @@ def plugin(bb: BbApi): Unit =
 
   def commit(input: ujson.Value) = answer {
     val request = Tools.commitRequest(input)
-    commits.commit(request.id, request.explanation, request.trailers)
+    commits.commit(request.id, request.explanation, request.trailers.getOrElse(Vector.empty), request.disagree)
   }
 
   def amend(input: ujson.Value) = answer {
     val request = Tools.amendRequest(input)
-    commits.amend(request.id, request.update, request.trailers)
+    commits.amend(request.id, request.explanation, request.trailers, request.disagree)
   }
 
   def land(thread: String, input: ujson.Value) =
@@ -128,6 +160,7 @@ def plugin(bb: BbApi): Unit =
       |bb review land [--check] [--prepared] [--folder PATH]
       |bb review schema        (what the JSON of commit and amend has to be)
       |bb review build COMMIT  (compiles it again)
+      |bb review check COMMIT  (asks the checks' questions about it that have no answer yet)
       |bb review page          (the address of this thread's page)""".stripMargin
 
   bb.cli.register(
@@ -165,6 +198,14 @@ def plugin(bb: BbApi): Unit =
                   s"Compiling ${sha.take(10)}: ${commits.pageAddress(place, sha)}"
                 case None => throw Refused(s"there is no commit $revision")
               }
+            })
+          case "check" :: revision :: Nil =>
+            answer(commits.placeOf(thread, None).flatMap { place =>
+              Git(place.folder).resolve(revision).map(_.getOrElse(throw Refused(s"there is no commit $revision"))).flatMap(sha =>
+                commits.check(place, sha).map(problems =>
+                  (if problems.isEmpty then "The checks found nothing that is still open." else Checks.listing(problems)) + s"\n\nIts page: ${commits.pageAddress(place, sha)}"
+                )
+              )
             })
           case "page" :: Nil =>
             Future.successful(Right(s"${bb.server.loopbackBaseUrl}/api/v1/plugins/${bb.pluginId}/http/page?thread=$thread"))
@@ -214,6 +255,10 @@ def plugin(bb: BbApi): Unit =
     val target = repo(query("repo"))
     store.places(thread).find(_.repo == target).foreach(builds.request(_, sha(query("commit"))))
     Future.successful(ujson.Obj())
+  )
+  route("POST", "/check")(query => _ =>
+    val target = repo(query("repo"))
+    store.places(query("thread")).find(_.repo == target).fold(Future.unit)(commits.check(_, sha(query("commit"))).map(_ => ())).map(_ => ujson.Obj())
   )
   route("POST", "/land")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture.flatMap(body => landing.ask(Dyn.str(body.thread))).map(_ => ujson.Obj())
