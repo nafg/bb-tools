@@ -219,7 +219,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         )
         commitStaged(id, shown, files => updated(draft(files)._2), files => trailers.getOrElse(draft(files)._1.trailers), disagree)
       case shown: Listed.Existing =>
-        val inMessage = List(update.summary, update.problem, update.solution, update.beforeLanding, update.releaseNotes).exists(_.isDefined) ||
+        val inMessage = List(update.summary, update.problem, update.solution, update.releaseNotes).exists(_.isDefined) ||
           update.ideas.exists(_.short.isDefined) || trailers.isDefined
         change(shown, trailers, inMessage, disagree) {
           case None          => throw Refused(s"commit ${shown.rewrite.target.sha.take(10)} has no explanation to change: give it one with ${Tools.CommitName}")
@@ -537,6 +537,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "ticked"    -> store.ticked(place.repo, keys).toVector,
         "concerns"  -> store.concerns(place.repo, keys).map(_.key),
         "questions" -> store.agentQuestions(place.repo, commit.sha).count(_._2.answer.isEmpty),
+        "beforeLanding" -> store.explanation(place.repo, commit.sha).flatMap(_.beforeLanding).getOrElse(""),
         "problems"  -> problems,
         "build"     -> store.build(place.repo, commit.sha).fold(ujson.Null)(b => ujson.Str(b.state.name))
       )

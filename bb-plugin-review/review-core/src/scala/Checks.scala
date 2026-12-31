@@ -136,7 +136,7 @@ object Candidate:
        |
        |The working directory may hold other changes, so read files only through git, as of the commit: `git show $sha:<path>`, `git grep <pattern> $sha`. Run one git command at a time, without pipes. Look up what you need to be sure, and nothing else.
        |
-       |A tool lays out the message: it wraps the lines, adds the file names in the list, and writes `Before this lands:` and `Release notes:`. Don't judge those.
+       |A tool lays out the message: it wraps the lines, adds the file names in the list, and writes `Release notes:`. Don't judge those.
        |
        |Large work is divided into commits that build on each other. If the message says that a later commit needs something this one makes, take its word for it.
        |

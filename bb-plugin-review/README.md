@@ -100,6 +100,8 @@ commit goes ahead, and the page says which questions weren't answered.
 Questions about the branch, such as whether its commits are in the easiest order, are asked when a turn ends that changed it, and there are
 two commits or more. The thread is sent what they find. In the sidebar, a click on the branch shows the answers.
 
+What has to happen before a commit lands, such as a release of something it needs, is on its page and with its branch, not in its message.
+
 The defaults ask for everything that can be seen in a commit of what these skills say: `writing-code`, `writing-comments`, `writing-tests`,
 `naming-type-hierarchies`, `writing-commit-messages` and `dividing-commits`. When one of those changes, the questions have to follow.
 

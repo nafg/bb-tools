@@ -6,7 +6,9 @@ object Message:
   /** The most file names a line of the map lists before it says how many more there are. */
   private val NamedFiles = 4
 
-  /** The commit message that says what the explanation does: its parts in order, then a map with an entry for each idea. */
+  /** The commit message that says what the explanation does: its parts in order, then a map with an entry for each idea. It leaves out
+    * `beforeLanding`, which would be out of date in the history.
+    */
   def of(explanation: Explanation, pieces: Vector[Piece], trailers: Vector[String]): String =
     val paths = pieces.map(p => p.key -> p.path).toMap
     val map = explanation.ideas.map { idea =>
@@ -20,7 +22,6 @@ object Message:
       paragraphs(explanation.problem),
       paragraphs(explanation.solution),
       Vector(map.mkString("\n")),
-      explanation.beforeLanding.toVector.flatMap(t => paragraphs(s"Before this lands: $t")),
       explanation.releaseNotes.toVector.flatMap(t => paragraphs(s"Release notes: $t")),
       Vector(trailers.mkString("\n"))
     ).flatten.filterNot(_.isEmpty).mkString("\n\n") + "\n"

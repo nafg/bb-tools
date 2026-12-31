@@ -44,7 +44,7 @@ h1 { font-size: 28px; line-height: 1.25; margin: 0 0 8px; text-wrap: balance }
 .message ul { margin: 0 0 16px; padding-left: 22px } .message li { margin: 0 0 8px } .message li button { vertical-align: top } .message li button:hover { color: var(--accent) }
 .also { font-weight: 600 }
 .results { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 14px var(--margin) 0 0; padding: 0 18px; font-size: 14px } .results > :has(details[open]) { flex-basis: 100% }
-.results summary { cursor: pointer } .results summary:hover { color: var(--accent) } .good { color: var(--ok) } .bad { color: var(--look) } .results .compile, .ask { color: var(--accent) }
+.results .before { flex-basis: 100%; max-width: 76ch } .results summary { cursor: pointer } .results summary:hover { color: var(--accent) } .good { color: var(--ok) } .bad { color: var(--look) } .results .compile, .ask { color: var(--accent) }
 .results progress { width: 160px; height: 8px; accent-color: var(--accent); margin: 0 10px; vertical-align: middle }
 .listed { padding: 10px 18px 14px; margin: 8px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); max-width: 84ch } .listed h4 { font-size: 13px; font-weight: 600; color: var(--dim); margin: 10px 0 4px } .listed ul { margin: 0; padding-left: 18px } .listed li { margin: 3px 0 } .listed li button { vertical-align: top } .listed li button:hover { color: var(--accent) }
 .problem { margin: 10px 0 0 } .problem button { color: var(--accent); font: 13px var(--mono); overflow-wrap: anywhere } .problem pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono) } .problem.error pre { color: var(--look) }
@@ -225,7 +225,7 @@ function mapHtml(ideas) {
 function messageHtml() {
   if (!C.page.explained) return `<pre>${esc(C.message.split('\n').slice(1).join('\n').trim())}</pre>`;
   return paragraphs(C.problem) + paragraphs(C.solution) + `<ul>${C.page.ideas.flatMap((x, i) => x.short ? [`<li><button data-go="${i}">${prose(x.short)}</button></li>`] : []).join('')}</ul>`
-    + (C.beforeLanding ? `<p><span class="also">Before this lands:</span> ${prose(C.beforeLanding)}</p>` : '') + (C.releaseNotes ? `<p><span class="also">Release notes:</span> ${prose(C.releaseNotes)}</p>` : '') + (C.trailers.length ? `<p>${C.trailers.map(prose).join('<br>')}</p>` : '');
+    + (C.releaseNotes ? `<p><span class="also">Release notes:</span> ${prose(C.releaseNotes)}</p>` : '') + (C.trailers.length ? `<p>${C.trailers.map(prose).join('<br>')}</p>` : '');
 }
 
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -298,7 +298,7 @@ function drawCommit() {
   const [subject] = C.message.split('\n'), before = stepped(-1), after = stepped(1);
   document.title = subject;
   $('main').innerHTML = `<div class="meta"><code>${C.sha.slice(0, 10)}</code> · ${esc(C.author)} · ${new Date(C.at).toLocaleString()} · ${C.added} lines added, ${C.removed} removed</div>
-    <div class="beside"><div class="message"><header><h1>${esc(subject)}</h1>${sayButton(C.messageKey)}${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div class="notes"></div></div><div class="results"><div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div></div>${mapHtml(C.page.ideas)}`
+    <div class="beside"><div class="message"><header><h1>${esc(subject)}</h1>${sayButton(C.messageKey)}${tickBox([C.messageKey], '')}</header>${messageHtml()}</div><div class="notes"></div></div><div class="results">${C.beforeLanding && !at.landed ? `<div class="before"><span class="bad">Before this lands:</span> ${prose(C.beforeLanding)}</div>` : ''}<div id="build">${buildHtml(C.build)}</div><div id="checks">${checksHtml(C.checks)}</div></div>${mapHtml(C.page.ideas)}`
     + C.page.ideas.map((x, i) => `<section id="s${i}"><header><h2>${C.page.explained ? `${i + 1}. ${esc(x.title)}` : pathHtml(x.title)}</h2>${tickBox(x.blocks.map(b => b.key), '')}</header>${x.short ? `<p class="short">${prose(x.short)}</p>` : ''}${x.blocks.map(b => blockHtml(b, x.notes)).join('')}</section>`).join('')
     + `<div class="next">${before ? `<button data-commit="${before.sha}"><small>Previous commit</small>${esc(before.subject)}</button>` : ''}${after ? `<button class="on" data-commit="${after.sha}"><small>Next commit</small>${esc(after.subject)}</button>` : ''}</div>`;
   drawFindings(); drawConcerns(); drawTicks(); place(); spy();
@@ -394,6 +394,8 @@ const meterHtml = p => `<span class="meter"><i style="width:${100 * p.done / p.o
 const progressOfCommit = c => progressOf(c.keys, new Set(c.landed ? c.keys : c.ticked));
 const progressOfIdea = x => progressOf(x.blocks.map(b => b.key), ticked);
 const progressOfCommits = commits => commits.map(progressOfCommit).reduce((a, b) => ({of: a.of + b.of, done: a.done + b.done}), {of: 0, done: 0});
+// The commits of a branch for which something has to happen before they land
+const waitingToLand = folder => T.commits.filter(c => c.folder === folder && !c.landed && c.beforeLanding);
 const openHtml = (concerns, questions) => concerns || questions ? `<span class="open">${[concerns && count(concerns, 'concern'), questions && count(questions, 'question')].filter(Boolean).join('<br>')}</span>` : '';
 function drawNav() {
   const entryButton = (attributes, name, progress, open = '') => `<button ${attributes}><span class="name">${name}</span><small>${open || doneHtml(progress)}</small>${progress.of > 1 ? meterHtml(progress) : ''}</button>`;
@@ -409,9 +411,9 @@ function drawNav() {
     return `<li class="${c === at ? 'here' : ''} ${doneClass(p)} ${c.landed ? 'landed' : ''}">${entryButton(`data-commit="${c.sha}"`, `${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}`, p, c.landed ? 'landed' : openHtml(c.concerns.filter(k => !c.ticked.includes(k)).length, c.questions))}${c === at ? ideasHtml : ''}</li>` };
   // Work can be spread over several repositories, each with commits that land by themselves.
   const folders = [...Map.groupBy(T.commits, c => c.folder)];
-  const branchHtml = (folder, list) => { const [{repoName, branch, thread}] = list, checks = T.branchChecks[folder] ?? [], problems = checks.flatMap(c => c.problems ?? []).filter(p => !p.disagree).length;
-    const state = problems ? `<span class="open">${count(problems, 'problem')}</span>` : !checks.length ? '' : checks.some(c => c.verdict === 'none') ? 'not checked' : APPROVED;
-    return `<h3><button data-branch="${esc(folder)}" title="How its commits go together"><span class="name">${esc(repoName)}<small>${esc(branch || 'no branch')}</small>${T.subThreads[thread] ? `<small>by ${esc(T.subThreads[thread])}</small>` : ''}</span><small>${state}</small>${folders.length > 1 ? meterHtml(progressOfCommits(list)) : ''}</button></h3>` };
+  const branchHtml = (folder, list) => { const [{repoName, branch, thread}] = list, checks = T.branchChecks[folder] ?? [], problems = checks.flatMap(c => c.problems ?? []).filter(p => !p.disagree).length, before = waitingToLand(folder).length;
+    const state = problems || before ? `<span class="open">${[problems && count(problems, 'problem'), before && `${before} to do first`].filter(Boolean).join('<br>')}</span>` : !checks.length ? '' : checks.some(c => c.verdict === 'none') ? 'not checked' : APPROVED;
+    return `<h3><button data-branch="${esc(folder)}" title="How its commits go together, and what has to happen before they land"><span class="name">${esc(repoName)}<small>${esc(branch || 'no branch')}</small>${T.subThreads[thread] ? `<small>by ${esc(T.subThreads[thread])}</small>` : ''}</span><small>${state}</small>${folders.length > 1 ? meterHtml(progressOfCommits(list)) : ''}</button></h3>` };
   const commits = folders.map(([folder, list]) => `${branchHtml(folder, list)}<ol class="commits">${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
   const all = progressOfCommits(T.commits), overall = all.of ? `<div class="overall">${meterHtml(all)}<b>${Math.floor(100 * all.done / all.of)}%</b> <span class="meta">${all.done} of ${all.of} approved, ${T.commits.filter(c => isDone(progressOfCommit(c))).length} of ${count(T.commits.length, 'commit')} done</span></div>` : '';
   const top = $('nav').scrollTop;
@@ -479,7 +481,7 @@ async function show(v) {
   try {
     if (v.branch) {
       const [first] = T.commits.filter(c => c.folder === v.branch);
-      add(`<h3>How the commits of ${esc(first?.branch || first?.repoName || '')} go together</h3><p class="meta">Their order, how the work is divided, and whether one only mends another.</p>${checksHtml(T.branchChecks[v.branch] ?? [], v.branch)}`);
+      add(`<h3>How the commits of ${esc(first?.branch || first?.repoName || '')} go together</h3><p class="meta">Their order, how the work is divided, and whether one only mends another.</p>${waitingToLand(v.branch).map(c => `<div class="finding"><div class="meta">Before this lands</div><div><button data-commit="${c.sha}">${esc(c.subject)}</button></div><p>${prose(c.beforeLanding)}</p></div>`).join('')}${checksHtml(T.branchChecks[v.branch] ?? [], v.branch)}`);
     } else if (v.symbol) {
       const s = await once('symbol', {...where, symbol: v.symbol});
       add(`<h3><code>${esc(s.name)}</code></h3><div class="meta">${KIND[s.kind] ?? ''}</div>`);
