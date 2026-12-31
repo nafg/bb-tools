@@ -14,7 +14,7 @@ final class SideCheckouts(store: Store)(using ExecutionContext):
 
   private val UnusedAfterMs = 3 * 24 * 60 * 60 * 1000.0
 
-  private def folderFor(place: Place) = s"$root/${place.repo.folder.stripSuffix("/.git").split('/').last}-${Hash.of(place.folder).take(10)}"
+  private def folderFor(place: Place) = s"$root/${place.repo.name}-${Hash.of(place.folder).take(10)}"
 
   /** The checkout beside the place's worktree, with the commit checked out in it. */
   def at(place: Place, sha: String): Future[String] =

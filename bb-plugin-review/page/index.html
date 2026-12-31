@@ -21,6 +21,7 @@ code { font-family: var(--mono); font-size: .88em }
 .layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); max-width: 1880px; margin: auto }
 nav { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 32px 12px 40px 24px }
 nav h2 { font-size: 12px; font-weight: 600; color: var(--dim); margin: 0 0 8px } nav h2:not(:first-child) { margin-top: 28px }
+nav h3 { font-size: 14px; margin: 16px 0 4px 10px }
 nav ol { list-style: none; margin: 0; padding: 0 }
 nav li button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
 nav li button:hover { background: var(--card) } nav li.here button { background: var(--card); box-shadow: 0 0 0 1px var(--line) }
@@ -236,30 +237,33 @@ function drawCommit() {
 }
 
 // The same rule as in Landing.scala, which has the last word
-let askedUpTo = '';     // the last commit the thread was asked to land
-function landable() {
-  const open = T.commits.filter(c => !c.landed), end = open.findIndex(c => c.merge || c.keys.some(k => !c.ticked.includes(k)));
+const askedUpTo = {};     // the last commit the thread was asked to land, by folder
+function landable(folder) {
+  const open = T.commits.filter(c => !c.landed && c.folder === folder), end = open.findIndex(c => c.merge || c.keys.some(k => !c.ticked.includes(k)));
   return end < 0 ? open : open.slice(0, end);
 }
-function landHtml() {
-  const ready = landable();
+function landHtml(folder) {
+  const ready = landable(folder), button = text => `<button data-land="${esc(folder)}">${text}</button>`;
   if (!ready.length) return '';
-  return `<div class="land">${askedUpTo === ready.at(-1).sha ? '<p class="meta">The thread was asked to land them. <button data-land>Ask again</button></p>' : `<button data-land>Land ${ready.length === 1 ? 'the first commit' : `the first ${ready.length} commits`}</button>`}</div>`;
+  return `<div class="land">${askedUpTo[folder] === ready.at(-1).sha ? `<p class="meta">The thread was asked to land them. ${button('Ask again')}</p>` : button(`Land ${ready.length === 1 ? 'the first commit' : `the first ${ready.length} commits`}`)}</div>`;
 }
-async function land() {
-  askedUpTo = landable().at(-1).sha; drawNav();
-  const r = await fetch('land', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({thread: T.thread})}).catch(() => null);
-  if (!r?.ok) { const why = (await r?.json().catch(() => null))?.error; askedUpTo = ''; drawNav(); alert(`The thread could not be asked to land them${why ? `: ${why}` : '.'}`) }
+async function land(folder) {
+  askedUpTo[folder] = landable(folder).at(-1).sha; drawNav();
+  const r = await fetch('land', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({thread: T.commits.find(c => c.folder === folder).thread, folder})}).catch(() => null);
+  if (!r?.ok) { const why = (await r?.json().catch(() => null))?.error; delete askedUpTo[folder]; drawNav(); alert(`The thread could not be asked to land them${why ? `: ${why}` : '.'}`) }
 }
 
 function drawNav() {
-  const commits = T.commits.map(c => { const left = c.keys.filter(k => !c.ticked.includes(k)).length, done = !left;
+  const entry = c => { const left = c.keys.filter(k => !c.ticked.includes(k)).length, done = !left;
     const state = {running: 'compiling', queued: 'waiting', failed: 'does not compile'}[c.build];
-    return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="mark">${done ? '✓' : ''}</span><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : done ? '' : `${left} left`}</small></button></li>` }).join('');
+    return `<li class="${c === at ? 'here' : ''} ${done ? 'done' : ''} ${c.landed ? 'landed' : ''}"><button data-commit="${c.sha}"><span class="mark">${done ? '✓' : ''}</span><span class="name">${esc(c.subject)}${state ? `<br><small>${state}</small>` : ''}</span><small>${c.landed ? 'landed' : done ? '' : `${left} left`}</small></button></li>` };
+  // Work can be spread over several repositories, each with commits that land by themselves.
+  const folders = [...Map.groupBy(T.commits, c => c.folder)];
+  const commits = folders.map(([folder, list]) => (folders.length > 1 ? `<h3>${esc(list[0].repoName)}</h3>` : '') + `<ol>${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
   const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length;
     return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
   const top = $('nav').scrollTop;
-  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2><ol>${commits || '<li class="meta">None yet</li>'}</ol>${landHtml()}<h2><button data-threads>Other threads</button></h2>`;
+  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || '<p class="meta">None yet</p>'}<h2><button data-threads>Other threads</button></h2>`;
   $('nav').scrollTop = top;
 }
 
@@ -348,14 +352,14 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-threads],[data-land]'); if (!t) return;
   if (t.dataset.go != null) scrollTo({top: $('#s' + t.dataset.go).getBoundingClientRect().top + scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar')), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   else if (t.dataset.commit) goCommit(t.dataset.commit);
-  else if (t.dataset.land != null) land();
+  else if (t.dataset.land != null) land(t.dataset.land);
   else if (t.dataset.threads != null) location.search = '';
   else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });
-$('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: T.thread, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
+$('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
 $('main').addEventListener('click', async e => { const b = e.target.closest('.ask'); if (!b) return;
   b.replaceWith('Asking, which takes a minute or two…');
-  await fetch('check?' + new URLSearchParams({thread: T.thread, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); drawChecks() });
+  await fetch('check?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {}); drawChecks() });
 async function drawChecks() { if (!at) return; const {repo, commit} = here(), c = await get('commit', {repo, commit}).catch(() => null);
   if (c && C && at.sha === c.sha) { C.checks = c.checks; $('#checks').innerHTML = checksHtml(c.checks); place() } }
 $('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.forward(); $('#close').onclick = closePanel;

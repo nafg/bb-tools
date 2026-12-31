@@ -45,6 +45,11 @@ but gives no links yet. It uses the worktree while that is exactly at the commit
 `~/.cache/bb-plugin-review`. That is removed when the thread is archived, or after three days without use. The files that `.worktreeinclude`
 names are linked into it from the worktree.
 
+## Several repositories
+
+A thread's page has its commits in every repository, and those of its sub-threads, by repository. Each repository's commits land by
+themselves.
+
 ## Commands
 
 `bb review` lists them. They do the same as the tools, for a session that started without them.

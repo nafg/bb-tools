@@ -7,7 +7,8 @@ import upickle.default.{read, write}
 import scala.scalajs.js
 
 /** A repository's common git folder, named in addresses by a short id. */
-final case class Repo(id: String, folder: String)
+final case class Repo(id: String, folder: String):
+  def name: String = folder.stripSuffix("/.git").split('/').last
 
 /** Where a thread commits.
   *
@@ -94,7 +95,8 @@ final class Store(bb: BbApi):
   private def placeOf(r: js.Dynamic) = Place(text(r.thread), Repo(text(r.repo), text(r.common)), text(r.folder), text(r.base))
   private val Places = "SELECT place.*, repo.folder AS common FROM place JOIN repo ON repo.id = place.repo"
 
-  def places(thread: String): Vector[Place] = all(s"$Places WHERE thread = ? ORDER BY at", thread).map(placeOf)
+  /** In the order in which the thread first used them. */
+  def places(thread: String): Vector[Place] = all(s"$Places WHERE thread = ? ORDER BY place.rowid", thread).map(placeOf)
 
   /** The latest first. */
   def allPlaces: Vector[Place] = all(s"$Places ORDER BY at DESC").map(placeOf)

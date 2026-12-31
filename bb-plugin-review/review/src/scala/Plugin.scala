@@ -159,8 +159,8 @@ def plugin(bb: BbApi): Unit =
       |bb review amend FILE    (the input of review_amend, as JSON)
       |bb review land [--check] [--prepared] [--folder PATH]
       |bb review schema        (what the JSON of commit and amend has to be)
-      |bb review build COMMIT  (compiles it again)
-      |bb review check COMMIT  (asks the checks' questions about it that have no answer yet)
+      |bb review build COMMIT [--folder PATH]  (compiles it again)
+      |bb review check COMMIT [--folder PATH]  (asks the checks' questions about it that have no answer yet)
       |bb review page          (the address of this thread's page)""".stripMargin
 
   bb.cli.register(
@@ -190,8 +190,8 @@ def plugin(bb: BbApi): Unit =
             option("--folder", rest).foreach(input("folder") = _)
             land(thread, input)
           case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema), indent = 2)))
-          case "build" :: revision :: Nil =>
-            answer(commits.placeOf(thread, None).flatMap { place =>
+          case "build" :: revision :: rest =>
+            answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
               Git(place.folder).resolve(revision).map {
                 case Some(sha) =>
                   builds.request(place, sha)
@@ -199,8 +199,8 @@ def plugin(bb: BbApi): Unit =
                 case None => throw Refused(s"there is no commit $revision")
               }
             })
-          case "check" :: revision :: Nil =>
-            answer(commits.placeOf(thread, None).flatMap { place =>
+          case "check" :: revision :: rest =>
+            answer(commits.placeOf(thread, option("--folder", rest)).flatMap { place =>
               Git(place.folder).resolve(revision).map(_.getOrElse(throw Refused(s"there is no commit $revision"))).flatMap(sha =>
                 commits.check(place, sha).map(problems =>
                   (if problems.isEmpty then "The checks found nothing that is still open." else Checks.listing(problems)) + s"\n\nIts page: ${commits.pageAddress(place, sha)}"
@@ -251,17 +251,14 @@ def plugin(bb: BbApi): Unit =
   route("GET", "/file")(query => _ => commits.fileJson(repo(query("repo")), sha(query("commit")), query("path")))
   route("GET", "/symbol")(query => _ => commits.symbolJson(repo(query("repo")), sha(query("commit")), query("symbol")))
   route("POST", "/build")(query => _ =>
-    val thread = query("thread")
-    val target = repo(query("repo"))
-    store.places(thread).find(_.repo == target).foreach(builds.request(_, sha(query("commit"))))
+    store.places(query("thread")).find(_.folder == query("folder")).foreach(builds.request(_, sha(query("commit"))))
     Future.successful(ujson.Obj())
   )
   route("POST", "/check")(query => _ =>
-    val target = repo(query("repo"))
-    store.places(query("thread")).find(_.repo == target).fold(Future.unit)(commits.check(_, sha(query("commit"))).map(_ => ())).map(_ => ujson.Obj())
+    store.places(query("thread")).find(_.folder == query("folder")).fold(Future.unit)(commits.check(_, sha(query("commit"))).map(_ => ())).map(_ => ujson.Obj())
   )
   route("POST", "/land")(_ => context =>
-    context.req.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture.flatMap(body => landing.ask(Dyn.str(body.thread))).map(_ => ujson.Obj())
+    context.req.json().asInstanceOf[js.Promise[js.Dynamic]].toFuture.flatMap(body => landing.ask(Dyn.str(body.thread), Dyn.str(body.folder))).map(_ => ujson.Obj())
   )
   route("POST", "/tick")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.map { body =>

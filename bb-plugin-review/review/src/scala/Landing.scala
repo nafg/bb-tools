@@ -50,12 +50,12 @@ final class Landing(bb: BbApi, store: Store, builds: Builds, commits: Commits, l
     yield result
 
   /** Asks the thread to land its commits: a rebase, and the checks a project wants first, are for it to do. */
-  def ask(thread: String): Future[Unit] =
+  def ask(thread: String, folder: String): Future[Unit] =
     val text =
-      s"""The user pressed Land on the review page: land the commits that are fully ticked.
+      s"""The user pressed Land on the review page: land the commits in $folder that are fully ticked.
          |
          |Bring the branch up to date with the branch it goes to if that has moved on, make sure that each commit passes the checks this project
-         |requires, and then call ${Tools.LandName} (or run `bb review land`).""".stripMargin
+         |requires, and then call ${Tools.LandName} with that folder (or run `bb review land --folder $folder`).""".stripMargin
     bb.sdk.threads
       .send(js.Dynamic.literal("threadId" -> thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> text))))
       .toFuture

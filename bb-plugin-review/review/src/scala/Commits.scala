@@ -316,35 +316,51 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
               .recover { case _: GitFailed => None }
       }
 
-  /** Called when the thread's turn ends: compiles its last commit if that hasn't been done, and asks it to explain the commits made since
-    * `since` that it hasn't.
+  /** Called when the thread's turn ends. In each folder it commits in, compiles the last commit if that hasn't been done, and asks the thread
+    * to explain the commits made since `since` that it hasn't.
     */
   def turnEnded(thread: String, since: Double): Future[Unit] =
-    placeOf(thread, None).flatMap { place =>
-      for
-        commits <- commitsIn(place)
-        open = commits.collect { case (c, false) => c }
-        left <- reconcile(place, open)
-        _    <- open.lastOption.filter(c => store.explanation(place.repo, c.sha).isDefined && !hasResult(place.repo, c.sha)) match
-          case Some(last) => Git(place.folder).isAt(last.sha).map(at => if at then builds.request(place, last.sha))
-          case None       => Future.unit
-        ask = left.filter(c => js.Date.parse(c.at) >= since).filter(c => store.ask(place.repo, c.sha))
-        _ <- if ask.isEmpty then Future.unit else
-          bb.sdk.threads
-            .send(js.Dynamic.literal("threadId" -> thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> request(ask)))))
-            .toFuture
-            .map(_ => ())
-      yield ()
+    // The thread's own folder isn't always a repository: it can be one that holds several. And it can be the parent's, whose commits are there.
+    val ownPlace = worksInParentsEnvironment(thread).flatMap {
+      case true  => Future.successful(Vector.empty)
+      case false => placeOf(thread, None).map(Vector(_)).recover { case _: GitFailed | _: Refused => Vector.empty }
     }
+    ownPlace.flatMap { own =>
+      val others = store.places(thread).filter(p => !own.exists(_.folder == p.folder) && Fs.existsSync(p.folder))
+      inTurn(own ++ others)(turnEndedIn(_, since)).map(_ => ())
+    }
+
+  private def worksInParentsEnvironment(thread: String): Future[Boolean] =
+    def get(id: String) = bb.sdk.threads.get(js.Dynamic.literal("threadId" -> id)).toFuture
+    get(thread).flatMap { t =>
+      if Dyn.str(t.parentThreadId).isEmpty || Dyn.str(t.environmentId).isEmpty then Future.successful(false)
+      else get(Dyn.str(t.parentThreadId)).map(parent => Dyn.str(parent.environmentId) == Dyn.str(t.environmentId))
+    }
+
+  private def turnEndedIn(place: Place, since: Double): Future[Unit] =
+    for
+      commits <- commitsIn(place)
+      open = commits.collect { case (c, false) => c }
+      left <- reconcile(place, open)
+      _    <- open.lastOption.filter(c => store.explanation(place.repo, c.sha).isDefined && !hasResult(place.repo, c.sha)) match
+        case Some(last) => Git(place.folder).isAt(last.sha).map(at => if at then builds.request(place, last.sha))
+        case None       => Future.unit
+      ask = left.filter(c => js.Date.parse(c.at) >= since).filter(c => store.ask(place.repo, c.sha))
+      _ <- if ask.isEmpty then Future.unit else
+        bb.sdk.threads
+          .send(js.Dynamic.literal("threadId" -> place.thread, "mode" -> "auto", "input" -> js.Array(js.Dynamic.literal("type" -> "text", "text" -> request(place, ask)))))
+          .toFuture
+          .map(_ => ())
+    yield ()
 
   private def hasResult(repo: Repo, sha: String) = store.build(repo, sha).exists(b => b.state != BuildState.Unknown)
 
-  private def request(commits: Vector[CommitInfo]) =
-    s"""The review page has no explanation of ${if commits.length == 1 then "this commit" else "these commits"}, made without review_commit or changed since:
+  private def request(place: Place, commits: Vector[CommitInfo]) =
+    s"""The review page has no explanation of ${if commits.length == 1 then "this commit" else "these commits"}, in ${place.folder}, made without review_commit or changed since:
        |
        |${commits.map(c => s"- ${c.sha.take(10)} ${c.subject}").mkString("\n")}
        |
-       |For each, call review_list_changes with its commit, then review_commit with the id that gives. The commit itself stays as it is.""".stripMargin
+       |For each, call review_list_changes with its commit and that folder, then review_commit with the id that gives. The commit itself stays as it is.""".stripMargin
 
   /** Asks the questions that have no answer yet about a commit there already is. */
   def check(place: Place, sha: String): Future[Vector[Problem]] =
@@ -360,8 +376,10 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
 
   def threadJson(thread: String): Future[ujson.Value] =
     for
-      _ <- if store.places(thread).isEmpty then placeOf(thread, None).map(_ => ()) else Future.unit
-      places = store.places(thread)
+      _        <- if store.places(thread).isEmpty then placeOf(thread, None).map(_ => ()).recover { case _: GitFailed | _: Refused => () } else Future.unit
+      children <- subThreads(thread)
+      _        <- inTurn(children)(placeOwnWorktree)
+      places = (thread +: children.map(t => Dyn.str(t.id))).flatMap(store.places).distinctBy(_.folder)
       title <- bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture.map(t => Dyn.str(t.title)).recover { case _ => thread }
       lists <- inTurn(places) { place =>
         commitsIn(place).flatMap { commits =>
@@ -372,11 +390,30 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
 
   def pageOf(repo: Repo, sha: String): Future[CommitPage] = changesOf(repo, sha).map(CommitPage.of(_, store.explanation(repo, sha)))
 
+  /** The threads started by `thread`, and by those, at any depth. */
+  private def subThreads(thread: String): Future[Vector[js.Dynamic]] =
+    inTurn(Vector(false, true))(archived =>
+      bb.sdk.threads.list(js.Dynamic.literal("parentThreadId" -> thread, "archived" -> archived, "limit" -> 200)).toFuture.map(_.asInstanceOf[js.Array[js.Dynamic]].toVector)
+    ).map(_.flatten).flatMap(children => inTurn(children)(t => subThreads(Dyn.str(t.id)).map(t +: _)).map(_.flatten))
+
+  /** Saves the worktree of a thread's environment as a place where it commits, unless that folder already is one, of any thread. Does nothing for
+    * an environment that isn't a worktree.
+    */
+  private def placeOwnWorktree(thread: js.Dynamic): Future[Unit] =
+    val id = Dyn.str(thread.id)
+    environmentOf(id).flatMap {
+      case Some(e) if js.DynamicImplicits.truthValue(e.isWorktree) && Fs.existsSync(Dyn.str(e.path)) && !store.allPlaces.exists(_.folder == Dyn.str(e.path)) => placeOf(id, None).map(_ => ())
+      case _ => Future.unit
+    }
+
   private def entry(place: Place, commit: CommitInfo, landed: Boolean): Future[ujson.Value] =
     pageOf(place.repo, commit.sha).map { page =>
       val keys = CommitPage.messageKey(commit.message) +: page.tickKeys
       ujson.Obj(
         "repo"      -> place.repo.id,
+        "repoName"  -> place.repo.name,
+        "folder"    -> place.folder,
+        "thread"    -> place.thread,
         "sha"       -> commit.sha,
         "subject"   -> commit.subject,
         "landed"    -> landed,
@@ -482,7 +519,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
   def threadsJson(): Future[ujson.Value] =
     inTurn(store.allPlaces.groupBy(_.thread).toVector.sortBy((thread, _) => store.allPlaces.indexWhere(_.thread == thread)).take(100)) { (thread, places) =>
       bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture.map(t => Dyn.str(t.title)).recover { case _ => thread }.map(title =>
-        ujson.Obj("thread" -> thread, "title" -> title, "folder" -> places.head.repo.folder.stripSuffix("/.git").split('/').last)
+        ujson.Obj("thread" -> thread, "title" -> title, "folder" -> places.map(_.repo.name).distinct.mkString(", "))
       )
     }.map(ujson.Arr.from(_))
 

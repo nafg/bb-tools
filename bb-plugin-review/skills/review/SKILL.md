@@ -33,6 +33,10 @@ If the fix can't be folded in without a conflict, nothing is changed. Then use `
 the commit again. Rebase, reorder and drop with git as usual: a commit keeps its explanation as long as its message stays the same and every
 change still has a place.
 
+When a sub-thread makes some of the commits, for example in another repository, the user reads them on your page too, and may give you what
+they have to say about them. Pass it on to that thread with `bb thread tell`. If you commit in another repository yourself, give its folder
+to `review_list_changes`.
+
 When an answer you give the user would help anyone who reviews the commit, put it on the page as a note as well.
 
 ## The checks
