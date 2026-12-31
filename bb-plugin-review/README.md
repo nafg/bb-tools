@@ -17,9 +17,14 @@ single lines. The plugin writes the commit message from that, and shows each com
 The page opens in any browser: `bb review page` prints its address. It follows along while the thread commits and amends. Its "Other threads"
 leads to all threads with commits that haven't landed, whether or not they were made with the tools.
 
+In bb, a thread with such commits has a "Review" section under its Changes: the commits that still wait for the user, what each waits for,
+and how many files aren't committed. On a phone or in a narrow pane it is one line above the message box. A click opens the page in the side
+panel.
+
 ## Install
 
 ```
+npm install
 npm run build
 bb plugin install .
 ```
@@ -110,4 +115,5 @@ themselves.
 - `review-host`: its part on each machine, which runs git, the models and `review-build` there
 - `review-machine`: what those two have in common, such as the calls from one to the other
 - `page/index.html`: the page, read from disk at each request
+- `app.tsx`: the section and the side panel tab in bb
 - `skills/review-page`: what agents are told

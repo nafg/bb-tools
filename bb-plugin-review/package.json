@@ -6,7 +6,8 @@
   "scripts": {
     "build": "bleep --directory .. link review review-host && cp ../.bleep/projects/review/builds/normal/link-output/debug/js/main.js server.js && cp ../.bleep/projects/review-host/builds/normal/link-output/debug/js/main.js host-main.js && rm -rf build-program && bleep --directory .. dist review-build \"$PWD/build-program\"",
     "test": "bleep --directory .. test review-core-test review-build-test",
-    "reload": "npm run build && bb plugin reload review"
+    "typecheck": "tsc -p .",
+    "reload": "npm run build && bb plugin build . && bb plugin reload review"
   },
   "bb": {
     "name": "Review",
@@ -14,6 +15,13 @@
     "branding": { "icon": "GitCommit" },
     "server": "./server.js",
     "host": "./host.js",
+    "app": "./app.tsx",
     "skills": ["skills"]
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.343",
+    "@types/react": "^19.2.18",
+    "react": "^19.2.8",
+    "typescript": "^5.7.0"
   }
 }

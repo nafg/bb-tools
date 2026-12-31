@@ -43,10 +43,19 @@ final class Checks(store: Store, models: Models, questions: (Repo, String) => Fu
 
   /** The questions that apply to a commit that goes to `base`, each with its answer if there is one, or else with why there is none if it was asked. */
   def of(repo: Repo, base: String, commit: Candidate): Future[Vector[(Question, Either[Option[String], Answer])]] =
-    questions(repo, base).map(commit.applicable(_).map { q =>
+    questions(repo, base).map(answers(repo, commit, _))
+
+  private def answers(repo: Repo, commit: Candidate, questions: Vector[Question]): Vector[(Question, Either[Option[String], Answer])] =
+    commit.applicable(questions).map { q =>
       val key = commit.key(q)
       q -> store.answer(repo, key).toRight(unanswered.get(key))
-    })
+    }
+
+  /** How many problems are open in each of the commits, by its id. */
+  def countOpenProblems(place: Place, commits: Series): Future[Map[String, Int]] =
+    questions(place.repo, place.base).map { all =>
+      commits.commits.map((sha, commit) => sha -> answers(place.repo, commit, all).flatMap(_._2.toOption).map(_.openProblems.length).sum).toMap
+    }
 
   /** Asks the questions that have no answer yet. Returns the problems still open in the answers to all but those left out by `onlyChanged`.
     *

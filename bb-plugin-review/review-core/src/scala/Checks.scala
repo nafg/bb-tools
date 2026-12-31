@@ -89,13 +89,15 @@ final case class Candidate(message: String, files: Vector[FileDiff]):
     val there = Subject.values.filter(s => s == Subject.Commit || s == Subject.Message || Item.of(s, files).nonEmpty).toSet
     questions.filter(q => there(q.subject))
 
+  lazy val pieces: Vector[Piece] = Pieces.of(files)
+
   /** Identifies what an answer to the question is about. The answer holds for as long as this stays the same. */
   def key(question: Question): String =
     val about = question.subject match
-      case Subject.Commit | Subject.Message => files
-      case other => val paths = Item.of(other, files).map(_.path).toSet; files.filter(f => paths(f.path))
+      case Subject.Commit | Subject.Message => pieces
+      case other => val paths = Item.of(other, files).map(_.path).toSet; pieces.filter(p => paths(p.path))
     val judgedMessage = if question.subject == Subject.Message then message.trim else ""
-    Hash.of((question.name +: question.text +: judgedMessage +: Pieces.of(about).map(_.key.text)).mkString("\n"))
+    Hash.of((question.name +: question.text +: judgedMessage +: about.map(_.key.text)).mkString("\n"))
 
 object Candidate:
   private val MostItems = 80
@@ -156,7 +158,7 @@ object Candidate:
 /** The commits of a branch that haven't landed, the oldest first, each with its id. */
 final case class Series(commits: Vector[(String, Candidate)]):
   /** For each commit, a hash of what it says and changes, which stays the same when its id changes. */
-  def fingerprints: Vector[String] = commits.map((_, c) => Hash.of((c.message.trim +: Pieces.of(c.files).map(_.key.text)).mkString("\n")))
+  def fingerprints: Vector[String] = commits.map((_, c) => Hash.of((c.message.trim +: c.pieces.map(_.key.text)).mkString("\n")))
 
   /** Whether one of the commits that a problem of the branch is about is there. */
   def has(problem: Problem): Boolean = commits.exists((_, c) => problem.where.contains(Series.subject(c)))

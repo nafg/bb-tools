@@ -445,7 +445,37 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
 
   def threadJson(thread: String): Future[ujson.Value] =
     for
-      _        <- if store.places(thread).isEmpty then placeOf(thread, None).map(_ => ()).recover { case _: GitFailed | _: Refused => () } else Future.unit
+      _    <- if store.places(thread).isEmpty then placeOf(thread, None).map(_ => ()).recover { case _: GitFailed | _: Refused => () } else Future.unit
+      json <- workJson(thread)
+    yield json
+
+  /** The commits of the thread and its sub-threads that haven't landed, each with how much is open about it.
+    *
+    * Unlike `threadJson`, this doesn't start to follow the folder of a thread that works outside a worktree, since that can be the user's own checkout.
+    */
+  def unlandedJson(thread: String): Future[ujson.Value] =
+    for
+      own  <- bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture
+      _    <- placeOwnWorktree(own)
+      json <- workJson(thread)
+    yield
+      val commits = json("commits").arr.toVector.filterNot(c => c("landed").bool).map { c =>
+        val open = c("keys").arr.toSet -- c("ticked").arr
+        ujson.Obj(
+          "repoId"     -> c("repo"),
+          "sha"        -> c("sha"),
+          "subject"    -> c("subject"),
+          "unapproved" -> open.size,
+          "concerns"   -> c("concerns").arr.count(open),
+          "questions"  -> c("questions"),
+          "problems"   -> c("problems"),
+          "build"      -> c("build")
+        )
+      }
+      ujson.Obj("commits" -> commits, "subThreadEnvironments" -> json("subThreadEnvironments"), "missing" -> json("missing"))
+
+  private def workJson(thread: String): Future[ujson.Value] =
+    for
       children <- subThreads(thread)
       _        <- inTurn(children)(placeOwnWorktree)
       places = (thread +: children.map(t => Dyn.str(t.id))).flatMap(store.places).distinctBy(p => (p.repo, p.folder))
@@ -453,15 +483,17 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       lists <- inTurn(places) { place =>
         (for
           commits <- commitsIn(place)
-          _       <- reconcile(place, commits.collect { case (c, false) => c })
+          unlanded = commits.collect { case (c, false) => c }
+          _       <- reconcile(place, unlanded)
           // The worktree can be gone.
           branch  <- machines.git(place)("branch", "--show-current").map(_.trim).recover { case _: GitFailed => "" }
-          entries <- inTurn(commits)((commit, landed) => entry(place, branch, commit, landed))
-          open    <- series(place, commits.collect { case (c, false) => c })
+          open    <- series(place, unlanded)
+          found   <- checks.countOpenProblems(place, open).recover { case _: Refused => Map.empty }
+          entries <- inTurn(commits)((commit, landed) => entry(place, branch, commit, landed, found.getOrElse(commit.sha, 0)))
           checked <- checks.ofBranch(place, open).map(answersJson(_)).recover { case _: Refused => ujson.Arr() }
         yield (entries, place.folder -> checked)).map(Right(_)).recover { case e: MachineFailed => Left(s"${place.repo.name}: ${e.getMessage}") }
       }
-    yield ujson.Obj("thread" -> thread, "title" -> title, "subThreads" -> ujson.Obj.from(children.map(t => Dyn.str(t.id) -> ujson.Str(Dyn.str(t.title)))), "commits" -> lists.collect { case Right((entries, _)) => entries }.flatten, "branchChecks" -> ujson.Obj.from(lists.collect { case Right((_, checked)) => checked }), "missing" -> lists.collect { case Left(why) => why })
+    yield ujson.Obj("thread" -> thread, "title" -> title, "subThreadEnvironments" -> children.map(t => Dyn.str(t.environmentId)).filter(_.nonEmpty).distinct, "subThreads" -> ujson.Obj.from(children.map(t => Dyn.str(t.id) -> ujson.Str(Dyn.str(t.title)))), "commits" -> lists.collect { case Right((entries, _)) => entries }.flatten, "branchChecks" -> ujson.Obj.from(lists.collect { case Right((_, checked)) => checked }), "missing" -> lists.collect { case Left(why) => why })
 
   def pageOf(repo: Repo, sha: String): Future[CommitPage] = changesOf(repo, sha).map(CommitPage.of(_, store.explanation(repo, sha)))
 
@@ -487,7 +519,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       case _ => Future.unit
     }
 
-  private def entry(place: Place, branch: String, commit: CommitInfo, landed: Boolean): Future[ujson.Value] =
+  private def entry(place: Place, branch: String, commit: CommitInfo, landed: Boolean, problems: Int): Future[ujson.Value] =
     pageOf(place.repo, commit.sha).map { page =>
       val keys = CommitPage.messageKey(commit.message) +: page.tickKeys
       ujson.Obj(
@@ -505,6 +537,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
         "ticked"    -> store.ticked(place.repo, keys).toVector,
         "concerns"  -> store.concerns(place.repo, keys).map(_.key),
         "questions" -> store.agentQuestions(place.repo, commit.sha).count(_._2.answer.isEmpty),
+        "problems"  -> problems,
         "build"     -> store.build(place.repo, commit.sha).fold(ujson.Null)(b => ujson.Str(b.state.name))
       )
     }

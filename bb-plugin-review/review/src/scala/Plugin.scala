@@ -1,6 +1,6 @@
 package review
 
-import bbplugin.{BbApi, Dyn}
+import bbplugin.{BbApi, Dyn, StandardSchema}
 import reviewcore.ProjectSettings
 
 import scala.collection.mutable
@@ -31,6 +31,8 @@ def plugin(bb: BbApi): Unit =
   def tell(message: ujson.Value): Unit =
     val text = ujson.write(message)
     sockets.foreach(s => Try(s.send(text)))
+    // While a commit compiles there is a message for each step, and what waits for the user stays the same.
+    if !message.obj.get("build").exists(b => b("state").str == "running") then bb.rpc.experimental_invalidateAll()
 
   // Where agents commit with the tools, and which checks are on
 
@@ -307,6 +309,11 @@ def plugin(bb: BbApi): Unit =
         }.toJSPromise
       }
     )
+
+  bb.rpc.register(
+    js.Dynamic.literal("unlanded" -> js.Dynamic.literal("input" -> StandardSchema.passthrough, "output" -> StandardSchema.passthrough)),
+    js.Dynamic.literal("unlanded" -> js.Any.fromFunction1((input: js.Dynamic) => commits.unlandedJson(Dyn.str(input.thread)).map(native).toJSPromise))
+  )
 
   def repo(id: String) = store.repo(id).getOrElse(throw Refused(s"there is no repository $id"))
   def sha(text: String) = if text.matches("[0-9a-f]{40,64}") then text else throw Refused(s"\"$text\" isn't a commit")

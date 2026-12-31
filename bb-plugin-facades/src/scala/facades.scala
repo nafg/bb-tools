@@ -126,6 +126,8 @@ trait BbRpcArea extends js.Object:
   def register(contract: js.Any, handlers: js.Any): Unit = js.native
   /** options: { experimental_discoverable?, experimental_description? }. */
   def register(contract: js.Any, handlers: js.Any, options: js.Any): Unit = js.native
+  /** Makes every open frontend ask again for what it reads through this plugin's methods. */
+  def experimental_invalidateAll(): Unit = js.native
 
 @js.native
 trait BbHttpArea extends js.Object:
