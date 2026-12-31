@@ -12,7 +12,10 @@
   "bb": {
     "name": "Review",
     "description": "Makes reviewing a thread's commits quick: agents commit through a tool that takes the change apart into ideas, and each commit gets a page with linked code, side notes and each block to approve or say a concern with.",
-    "branding": { "icon": "GitCommit" },
+    "branding": {
+      "icon": "./icons/clipboard-check.svg",
+      "experimental_icons": { "clipboard-check": "./icons/clipboard-check.svg" }
+    },
     "server": "./server.js",
     "host": "./host.js",
     "app": "./app.tsx",

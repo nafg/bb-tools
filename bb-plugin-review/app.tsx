@@ -118,7 +118,7 @@ function ReviewSection({ threadId, environment }: ExperimentalThreadContextCardP
   return (
     <InfoSection label="Review" trailing={<span className="text-xs text-muted-foreground">{work.summary}</span>}>
       {work.waiting.length === 0 ? (
-        <Row icon="GitCommit" label="Open the review page" onClick={() => openPage(panel, threadId)} />
+        <Row icon="review/clipboard-check" label="Open the review page" onClick={() => openPage(panel, threadId)} />
       ) : (
         <InfoList
           items={work.waiting}
@@ -126,7 +126,7 @@ function ReviewSection({ threadId, environment }: ExperimentalThreadContextCardP
           renderItem={(c) => (
             <li className="list-none">
               <Row
-                icon="GitCommit"
+                icon="review/clipboard-check"
                 label={c.subject}
                 trailing={remarks(c)[0]}
                 title={`${c.subject}\n${remarks(c).join(", ")}`}
@@ -169,11 +169,11 @@ export default definePluginApp((app) => {
     card: { section: ReviewSection },
     banner: { summary: ReviewSummary, useVisible: ({ threadId }) => useWaiting(threadId) !== null },
   });
-  app.slots.navPanel({ id: "work", title: "Workload", icon: "ListTree", path: "work", component: WorkloadPanel });
+  app.slots.navPanel({ id: "work", title: "Workload", icon: "review/clipboard-check", path: "work", component: WorkloadPanel });
   app.slots.experimental_tab({
     id: "page",
     title: "Review page",
-    icon: "GitCommit",
+    icon: "review/clipboard-check",
     context: { kind: "thread" },
     availability: "action",
     layout: "flush",
