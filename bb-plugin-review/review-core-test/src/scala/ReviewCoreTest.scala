@@ -90,7 +90,8 @@ class ReviewCoreTest extends munit.FunSuite:
 
   test("a note has to quote a line of its change"):
     val noted = idea("all", 1, 2, 3, 4, 5, 6).copy(notes = Vector(NoteInput(1, "def g", "wrong place")))
-    assert(ExplanationInput.resolve(input(noted), pieces).left.exists(_.head.contains("no line of change 1 contains")))
+    val problem = ExplanationInput.resolve(input(noted), pieces).left.toOption.get.head
+    assert(problem.contains("no line of change 1 contains, but change "), problem)
 
   test("the message has the parts, a map with file names, and nothing for none"):
     val explanation = ExplanationInput.resolve(input(idea("A", 1, 2, 3), idea("Rest", 4, 5, 6)), pieces).toOption.get

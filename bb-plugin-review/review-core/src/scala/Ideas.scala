@@ -69,7 +69,9 @@ object ExplanationInput:
       problem <- byNumber.get(note.change) match
         case _ if !idea.changes.contains(note.change) => Some(s"a note of \"${idea.title}\" is on change ${note.change}, which isn't in that idea")
         case Some(piece) if !piece.rows.exists(_.text.contains(note.line)) =>
-          Some(s"a note of \"${idea.title}\" quotes \"${note.line}\", which no line of change ${note.change} contains")
+          val holders = pieces.filter(_.rows.exists(_.text.contains(note.line))).map(_.number)
+          val where   = if holders.isEmpty then "and neither does any other" else s"but change ${list(holders)} does"
+          Some(s"a note of \"${idea.title}\" quotes \"${note.line}\", which no line of change ${note.change} contains, $where")
         case _ => None
     yield problem
 
