@@ -390,8 +390,9 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
 
   def commitJson(repo: Repo, sha: String): Future[ujson.Value] =
     for
-      info  <- Git(repo.folder).info(sha)
-      files <- changesOf(repo, sha)
+      info     <- Git(repo.folder).info(sha)
+      trailers <- Git(repo.folder).trailers(sha)
+      files    <- changesOf(repo, sha)
     yield
       val explanation = store.explanation(repo, sha)
       val page        = CommitPage.of(files, explanation)
@@ -414,6 +415,7 @@ final class Commits(bb: BbApi, store: Store, builds: Builds, checks: Checks, cha
         "solution"      -> explanation.fold("")(_.solution),
         "beforeLanding" -> explanation.flatMap(_.beforeLanding).getOrElse(""),
         "releaseNotes"  -> explanation.flatMap(_.releaseNotes).getOrElse(""),
+        "trailers"      -> trailers.filterNot(_.toLowerCase.startsWith("co-authored-by:")),
         "page"          -> writeJs(page),
         "names"         -> namesOf(sha, _.now),
         // A removed line is code of the commit before.

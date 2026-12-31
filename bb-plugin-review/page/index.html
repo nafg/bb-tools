@@ -190,7 +190,7 @@ function mapHtml(ideas) {
 function messageHtml() {
   if (!C.page.explained) return `<pre>${esc(C.message.split('\n').slice(1).join('\n').trim())}</pre>`;
   return paragraphs(C.problem) + paragraphs(C.solution) + `<ul>${C.page.ideas.flatMap((x, i) => x.short ? [`<li><button data-go="${i}">${prose(x.short)}</button></li>`] : []).join('')}</ul>`
-    + (C.beforeLanding ? `<p><span class="also">Before this lands:</span> ${prose(C.beforeLanding)}</p>` : '') + (C.releaseNotes ? `<p><span class="also">Release notes:</span> ${prose(C.releaseNotes)}</p>` : '');
+    + (C.beforeLanding ? `<p><span class="also">Before this lands:</span> ${prose(C.beforeLanding)}</p>` : '') + (C.releaseNotes ? `<p><span class="also">Release notes:</span> ${prose(C.releaseNotes)}</p>` : '') + (C.trailers.length ? `<p>${C.trailers.map(prose).join('<br>')}</p>` : '');
 }
 
 function buildHtml(b) {

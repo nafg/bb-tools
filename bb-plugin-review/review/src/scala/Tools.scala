@@ -72,8 +72,8 @@ object Tools:
   private val solution =
     typed("string", "What the commit does about it, as a whole, and why this way. Leave out what the ideas say. May be empty when they say it all.")
   private val beforeLanding = typed("string", "What has to happen before this lands, or \"none\".")
-  private val releaseNotes  = typed("string", "What users of the software will notice, or \"none\".")
-  private val trailers      = listOf(ujson.Obj("type" -> "string"), "Lines for the end of the message, such as Co-Authored-By.")
+  private val releaseNotes  = typed("string", "What users of the software will notice, or \"none\". Also \"none\" when the repository has release notes as trailers: then give them in trailers.")
+  private val trailers      = listOf(ujson.Obj("type" -> "string"), "Lines for the end of the message, such as Co-Authored-By, or release notes in the form the repository uses.")
   private val disagree = listOf(
     obj("problem", "why")(
       "problem" -> typed("string", "The id of the problem, such as C1-3f2a9c."),
