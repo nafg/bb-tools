@@ -28,7 +28,7 @@ nav h3 { margin: 24px 0 6px; padding: 8px 0 0; border-top: 1px solid var(--line)
 @media (prefers-reduced-motion: reduce) { .meter i { transition: none } }
 nav ol { list-style: none; margin: 0; padding: 0 }
 nav ol.commits > li.here { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card) } nav ol.commits > li.here > button { font-weight: 650 }
-nav ol.ideas { padding: 6px; border-top: 1px solid var(--line) } nav ol.ideas button { padding: 5px 8px; font-size: 13px } nav ol.ideas ol button { padding: 2px 8px 2px calc(8px + 1.6em); font-size: 12.5px; color: var(--dim) } nav ol.ideas li.here > button { background: light-dark(#e3edff, #253350) }
+nav ol.ideas { padding: 6px; border-top: 1px solid var(--line) } nav ol.ideas button { padding: 5px 8px; font-size: 13px } nav .idea { margin: 6px 0; padding-left: 5px; background: linear-gradient(var(--ok) var(--approved), var(--line) 0) left / 3px 100% no-repeat } nav ol.ideas ol button { padding: 2px 8px 2px calc(8px + 1.6em); font-size: 12.5px; color: var(--dim) } nav ol.ideas li.here > button { background: light-dark(#e3edff, #253350) }
 nav .number { display: inline-block; width: 1.6em; margin-left: -1.6em; color: var(--dim) } nav .name:has(.number) { padding-left: 1.6em }
 nav li button, nav h3 button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
 nav li button:hover, nav h3 button:hover { background: light-dark(#e9ecf1, #2b2f36) }
@@ -390,7 +390,8 @@ const APPROVED = '<span class="mark" aria-label="approved">✓</span>';
 const progressOf = (keys, approved) => { const all = [...new Set(keys)]; return {of: all.length, done: all.filter(k => approved.has(k)).length} };
 const isDone = p => p.done === p.of;
 const doneHtml = p => isDone(p) ? APPROVED : p.of > 1 ? `${p.done} of ${p.of}` : '';
-const meterHtml = p => `<span class="meter"><i style="width:${100 * p.done / p.of}%"></i></span>`;
+const percent = p => 100 * p.done / p.of;
+const meterHtml = p => `<span class="meter"><i style="width:${percent(p)}%"></i></span>`;
 const progressOfCommit = c => progressOf(c.keys, new Set(c.landed ? c.keys : c.ticked));
 const progressOfIdea = x => progressOf(x.blocks.map(b => b.key), ticked);
 const progressOfCommits = commits => commits.map(progressOfCommit).reduce((a, b) => ({of: a.of + b.of, done: a.done + b.done}), {of: 0, done: 0});
@@ -398,13 +399,13 @@ const progressOfCommits = commits => commits.map(progressOfCommit).reduce((a, b)
 const waitingToLand = folder => T.commits.filter(c => c.folder === folder && !c.landed && c.beforeLanding);
 const openHtml = (concerns, questions) => concerns || questions ? `<span class="open">${[concerns && count(concerns, 'concern'), questions && count(questions, 'question')].filter(Boolean).join('<br>')}</span>` : '';
 function drawNav() {
-  const entryButton = (attributes, name, progress, open = '') => `<button ${attributes}><span class="name">${name}</span><small>${open || doneHtml(progress)}</small>${progress.of > 1 ? meterHtml(progress) : ''}</button>`;
+  const entryButton = (attributes, name, progress, open = '', meter = progress.of > 1 ? meterHtml(progress) : '') => `<button ${attributes}><span class="name">${name}</span><small>${open || doneHtml(progress)}</small>${meter}</button>`;
   const doneClass = p => isDone(p) ? 'done' : '';
   const fileHtml = (path, blocks) => { const p = progressOf(blocks.map(b => b.key), ticked); return `<li class="${doneClass(p)}"><button data-block="${(blocks.find(b => !ticked.has(b.key)) ?? blocks[0]).key}" title="${esc(path)}"><span class="name">${esc(path.split('/').pop())}</span><small>${doneHtml(p)}</small></button></li>` };
   const ideaHtml = (x, i) => { const p = progressOfIdea(x), about = key => x.blocks.some(b => b.key === key);
     const open = openHtml(C.concerns.filter(c => !ticked.has(c.key) && about(c.key)).length, C.questions.filter(({question: q}) => !q.answer && about(q.key)).length);
     const files = C.page.explained ? `<ol>${[...Map.groupBy(x.blocks, b => b.path)].map(([path, blocks]) => fileHtml(path, blocks)).join('')}</ol>` : '';
-    return `<li class="idea ${doneClass(p)}">${entryButton(`data-go="${i}"`, C.page.explained ? `<span class="number">${i + 1}.</span>${esc(x.title)}` : esc(x.title.split('/').pop()), p, open)}${files}</li>` };
+    return `<li class="idea ${doneClass(p)}" style="--approved: ${percent(p)}%">${entryButton(`data-go="${i}"`, C.page.explained ? `<span class="number">${i + 1}.</span>${esc(x.title)}` : esc(x.title.split('/').pop()), p, open, '')}${files}</li>` };
   const messageProgress = C && progressOf([C.messageKey], ticked);
   const ideasHtml = C ? `<ol class="ideas"><li class="${doneClass(messageProgress)}">${entryButton('data-top', 'The message', messageProgress)}</li>${C.page.ideas.map(ideaHtml).join('')}</ol>` : '';
   const entry = c => { const p = progressOfCommit(c), state = {running: 'compiling', queued: 'waiting', failed: 'does not compile'}[c.build];
@@ -415,7 +416,7 @@ function drawNav() {
     const state = problems || before ? `<span class="open">${[problems && count(problems, 'problem'), before && `${before} to do first`].filter(Boolean).join('<br>')}</span>` : !checks.length ? '' : checks.some(c => c.verdict === 'none') ? 'not checked' : APPROVED;
     return `<h3><button data-branch="${esc(folder)}" title="How its commits go together, and what has to happen before they land"><span class="name">${esc(repoName)}<small>${esc(branch || 'no branch')}</small>${T.subThreads[thread] ? `<small>by ${esc(T.subThreads[thread])}</small>` : ''}</span><small>${state}</small>${folders.length > 1 ? meterHtml(progressOfCommits(list)) : ''}</button></h3>` };
   const commits = folders.map(([folder, list]) => `${branchHtml(folder, list)}<ol class="commits">${list.map(entry).join('')}</ol>${landHtml(folder)}`).join('');
-  const all = progressOfCommits(T.commits), overall = all.of ? `<div class="overall">${meterHtml(all)}<b>${Math.floor(100 * all.done / all.of)}%</b> <span class="meta">${all.done} of ${all.of} approved, ${T.commits.filter(c => isDone(progressOfCommit(c))).length} of ${count(T.commits.length, 'commit')} done</span></div>` : '';
+  const all = progressOfCommits(T.commits), overall = all.of ? `<div class="overall">${meterHtml(all)}<b>${Math.floor(percent(all))}%</b> <span class="meta">${all.done} of ${all.of} approved, ${T.commits.filter(c => isDone(progressOfCommit(c))).length} of ${count(T.commits.length, 'commit')} done</span></div>` : '';
   const top = $('nav').scrollTop;
   // An address can name a commit that isn't in the list, such as one from before an amend, which gives it a new id.
   $('nav').innerHTML = `<p class="others"><a href="?">Other threads</a></p>${T.commits.includes(at) ? '' : ideasHtml}<h2>Commits of ${esc(T.title)}</h2>${overall}${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}`;
