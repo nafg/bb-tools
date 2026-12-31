@@ -10,6 +10,7 @@ import scala.scalajs.js.annotation.JSExportTopLevel
 import scala.scalajs.js.timers.{setInterval, setTimeout}
 import scala.scalajs.js.typedarray.Float32Array
 import scala.util.{Failure, Success}
+import scala.util.control.NonFatal
 
 given ExecutionContext = ExecutionContext.parasitic
 
@@ -535,6 +536,18 @@ final class Controller(
   private val SessionRegistrationAttempts = 6
 
   private def startSession(sess: String, newThreadId: String, opts: js.Dynamic, restoring: Boolean = false): Unit =
+    // What throws here would otherwise only reach the browser's console,
+    // leaving a button that seems to do nothing.
+    try beginSession(sess, newThreadId, opts, restoring)
+    catch { case NonFatal(e) => startFailed(e) }
+
+  private def startFailed(e: Throwable): Unit =
+    debug(s"start failed: ${e.getMessage}")
+    endSession(VoiceSessionRestore.SessionEnd.Failed, Some(s"start failed: ${e.getMessage}"))
+    closeAudioContext()
+    turnOff(VoiceSessionRestore.SessionEnd.Failed, s"could not start voice: ${e.getMessage}")
+
+  private def beginSession(sess: String, newThreadId: String, opts: js.Dynamic, restoring: Boolean): Unit =
     stopInternal(VoiceSessionRestore.SessionEnd.Superseded)
     // Created synchronously inside the click's user gesture: an AudioContext
     // created after an await can start (and stay) suspended under autoplay
@@ -612,11 +625,7 @@ final class Controller(
     started.onComplete {
       case _ if sessionId != sess => // superseded while starting
       case Success(stream)        => beginListening(stream, sess)
-      case Failure(e)             =>
-        debug(s"start failed: ${e.getMessage}")
-        endSession(VoiceSessionRestore.SessionEnd.Failed, Some(s"start failed: ${e.getMessage}"))
-        closeAudioContext()
-        turnOff(VoiceSessionRestore.SessionEnd.Failed, s"could not start voice: ${e.getMessage}")
+      case Failure(e)             => startFailed(e)
     }
 
   private def beginListening(stream: MediaStream, sess: String): Unit =

@@ -112,14 +112,14 @@ final class Player(
     if speakingActive && !paused then
       paused = true
       if audioContext != null then { val _ = audioContext.suspend() }
-      if !js.isUndefined(js.Dynamic.global.speechSynthesis) then { val _ = js.Dynamic.global.speechSynthesis.pause() }
+      Platform.speechSynthesis.foreach(_.pause())
       onChange()
 
   def resume(): Unit =
     if paused then
       paused = false
       if audioContext != null then { val _ = audioContext.resume() }
-      if !js.isUndefined(js.Dynamic.global.speechSynthesis) then { val _ = js.Dynamic.global.speechSynthesis.resume() }
+      Platform.speechSynthesis.foreach(_.resume())
       onChange()
 
   def isHeld: Boolean = held
@@ -185,8 +185,7 @@ final class Player(
       lastAudioTime = audioTime
       advanced && !paused && (currentAudio != null || (currentStream != null && currentStream.hasAudioPlaying))
     else
-      !paused && !js.isUndefined(js.Dynamic.global.speechSynthesis) &&
-        js.Dynamic.global.speechSynthesis.speaking.asInstanceOf[Boolean]
+      !paused && Platform.speechSynthesis.exists(_.speaking.asInstanceOf[Boolean])
 
   /** Notes that the current reply's audio is starting. */
   private def markPlaying(gen: Int): Unit =
@@ -266,7 +265,7 @@ final class Player(
     currentVoice = null
     currentPiece = null
     if abortCtl != null then { val _ = abortCtl.abort(); abortCtl = null }
-    if !js.isUndefined(js.Dynamic.global.speechSynthesis) then { val _ = js.Dynamic.global.speechSynthesis.cancel() }
+    Platform.speechSynthesis.foreach(_.cancel())
     if currentStream != null then
       currentStream.stop()
       currentStream = null
@@ -475,8 +474,7 @@ final class Player(
       if currentAudio != null then
         try { val _ = currentAudio.stop() }
         catch { case _: Throwable => () }
-      if ttsMode != "server" && !js.isUndefined(js.Dynamic.global.speechSynthesis) then
-        val _ = js.Dynamic.global.speechSynthesis.cancel()
+      if ttsMode != "server" then Platform.speechSynthesis.foreach(_.cancel())
 
   /** The piece to go on from after a move asked for while piece `current` of
     * `pieces` was playing (`playing`) or about to; None when none was asked.
