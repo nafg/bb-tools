@@ -70,6 +70,7 @@ section h2 { font-size: 21px; line-height: 1.3; margin: 0; overflow-wrap: anywhe
 mark { color: inherit; border-radius: 2px; background: none }
 .y-t, .y-o, .y-p { color: var(--type) } .y-p { font-style: italic } .y-m { color: var(--call) } .y-v { color: var(--value) } .y-w { color: light-dark(#b3261e, #ff7b72) } .y-a { color: var(--param) } .y-k { color: var(--dim) }
 .k { color: var(--kw); font-weight: 600 } .s { color: var(--str) } .d { color: var(--num) } .c { color: var(--com); font-style: italic }
+.heading { color: var(--kw); font-weight: 700 } .strong { font-weight: 700 } .em { font-style: italic } .target { color: var(--accent) }
 a.y { cursor: pointer; text-decoration: underline 1px light-dark(#c3cad4, #59616e); text-underline-offset: 4px }
 a.y:hover { color: var(--accent); text-decoration-color: var(--accent) }
 .notes { position: relative }
@@ -119,11 +120,19 @@ async function get(route, params) {
 const once = (route, params) => { const k = route + JSON.stringify(params); if (!answers.has(k)) answers.set(k, get(route, params).catch(e => { answers.delete(k); throw e })); return answers.get(k) };
 const here = () => ({repo: at.repo, commit: at.sha});
 
+const language = path => /\.(scala|sc|mill|sbt|java)$/.test(path) ? 'scala' : /\.(md|markdown)$/.test(path) ? 'markdown' : '';
+// What to color in one line of Markdown, later ones over earlier ones. They don't know whether the line is inside a block of code.
+const MARKDOWN = [
+  [/^#{1,6}\s.*/g, 'heading'], [/^\s*>.*/g, 'c'], [/^\s*(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?=\s)/g, 'k'], [/^[a-z_]+:(?=\s|$)/g, 'd'],
+  [/(?<![*\w])\*(?![*\s])[^*]+\*(?!\*)|(?<!\w)_(?![_\s])[^_]+_(?!\w)/g, 'em'], [/\*\*(?!\s).+?\*\*/g, 'strong'],
+  [/\[[^\]]+\](?:\([^)]*\)|\[[^\]]*\])|https?:\/\/[^\s)>]+/g, 'target'], [/`[^`]+`/g, 's'], [/^\s*(?:```|~~~).*|<!--.*?(?:-->|$)/g, 'c']];
+
 // One line of code: colors, then links, then the marks on changed words, all by character position
 // `commit` is the one the names are looked up in, if it isn't the one on the page
-function line(text, names = [], mark = null, scala = true, commit = '') {
+function line(text, names = [], mark = null, lang = 'scala', commit = '') {
   const n = text.length, cls = Array(n).fill(''), link = Array(n).fill(''), kind = Array(n).fill(''), mk = Array(n).fill(false);
-  if (scala) {
+  if (lang === 'markdown') for (const [what, color] of MARKDOWN) for (const m of text.matchAll(what)) cls.fill(color, m.index, m.index + m[0].length);
+  if (lang === 'scala') {
     if (/^\s*(\/\*\*|\*)/.test(text)) cls.fill('c');
     else for (const m of text.matchAll(KW)) cls.fill(m[1] ? 's' : m[2] ? 'c' : m[3] ? 'k' : 'd', m.index, m.index + m[0].length);
   }
@@ -165,14 +174,14 @@ function wordMarks(rows) {
 const tickBox = (keys, label) => `<label class="tick"><input type="checkbox" data-keys="${keys.join(' ')}"><span>${label}</span></label>`;
 
 function blockHtml(b, notes, index) {
-  const scala = /\.(scala|sc|mill|sbt|java)$/.test(b.path), marks = wordMarks(b.rows), left = new Set(notes.filter(n => b.pieces.includes(n.change)));
+  const lang = language(b.path), scala = lang === 'scala', marks = wordMarks(b.rows), left = new Set(notes.filter(n => b.pieces.includes(n.change)));
   const placed = [], deleted = b.facts.includes('deleted');
   const rows = b.rows.map(({row, mine}, i) => {
     // A note's line may be a removed one, but an added one with the same text comes first.
     const on = !mine || row.kind === 'Same' ? [] : [...left].filter(n => row.text.includes(n.line) && (row.kind === 'Added' || !b.rows.some(o => o.row.kind === 'Added' && o.row.text.includes(n.line))));
     on.forEach(n => { left.delete(n); placed.push(n) });
     const kind = {Added: 'add', Removed: 'del', Same: ''}[row.kind], gone = row.kind === 'Removed', names = (gone ? C.parentNames[b.path]?.[row.old] : C.names[b.path]?.[row.now]) ?? [];
-    return `<div class="r ${kind} ${mine ? '' : 'other'} ${on.length ? 'noted' : ''}" ${on.length ? `data-note="${on.map(n => placed.indexOf(n))}"` : ''} ${mine ? '' : 'title="Belongs to another idea"'}><span class="n">${row.now ?? row.old}</span><span class="m">${{Added: '+', Removed: '-', Same: ' '}[row.kind]}</span><span>${line(row.text, names, marks.get(i), scala, gone ? C.parent : '')}</span></div>`
+    return `<div class="r ${kind} ${mine ? '' : 'other'} ${on.length ? 'noted' : ''}" ${on.length ? `data-note="${on.map(n => placed.indexOf(n))}"` : ''} ${mine ? '' : 'title="Belongs to another idea"'}><span class="n">${row.now ?? row.old}</span><span class="m">${{Added: '+', Removed: '-', Same: ' '}[row.kind]}</span><span>${line(row.text, names, marks.get(i), lang, gone ? C.parent : '')}</span></div>`
       + on.map(n => `<div class="note inline ${n.look ? 'look' : ''}">${prose(n.text)}</div>`).join('');
   }).join('');
   const first = b.rows.find(r => r.mine && r.row.kind === 'Added')?.row.now ?? b.rows.find(r => r.row.now)?.row.now;
@@ -302,8 +311,8 @@ addEventListener('resize', place); document.fonts?.ready.then(place);
 // The panel with code from the rest of the project
 const addedLines = path => new Set(C.page.ideas.flatMap(i => i.blocks).filter(b => b.path === path).flatMap(b => b.rows).filter(r => r.row.kind === 'Added').map(r => r.row.now - 1));
 function excerpt(f, a, b, hit, commit = '') {
-  a = Math.max(0, a); b = Math.min(f.lines.length, b); const box = document.createElement('div'), added = commit ? new Set() : addedLines(f.path), scala = /\.(scala|sc|mill|sbt|java)$/.test(f.path); box.className = 'code';
-  const row = i => `<div class="r ${i === hit ? 'hit' : added.has(i) ? 'add' : ''}"><span class="n">${i + 1}</span><span class="m"></span><span>${line(f.lines[i], f.names[i], null, scala, commit)}</span></div>`;
+  a = Math.max(0, a); b = Math.min(f.lines.length, b); const box = document.createElement('div'), added = commit ? new Set() : addedLines(f.path), lang = language(f.path); box.className = 'code';
+  const row = i => `<div class="r ${i === hit ? 'hit' : added.has(i) ? 'add' : ''}"><span class="n">${i + 1}</span><span class="m"></span><span>${line(f.lines[i], f.names[i], null, lang, commit)}</span></div>`;
   const draw = () => { box.innerHTML = `${a > 0 ? `<button class="more" data-more="up">Show more above (${a} lines hidden)</button>` : ''}<div class="rows"><div>${Array.from({length: b - a}, (_, i) => row(a + i)).join('')}</div></div>${b < f.lines.length ? `<button class="more" data-more="down">Show more below (${f.lines.length - b} lines hidden)</button>` : ''}` };
   box.addEventListener('click', e => { const m = e.target.closest('[data-more]'); if (!m) return; if (m.dataset.more === 'up') a = Math.max(0, a - 25); else b = Math.min(f.lines.length, b + 25); draw() });
   draw(); return box;
