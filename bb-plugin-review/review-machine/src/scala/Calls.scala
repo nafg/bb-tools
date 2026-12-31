@@ -22,6 +22,13 @@ object Calls:
   /** @param out packed, see [[Packed]] */
   final case class Finished(code: Int, out: String, err: String) derives ReadWriter
 
+  /** Counts the commits in each folder that haven't landed. A folder that isn't the top of a repository has none. */
+  val countUnlanded = Call[Vector[Worktree], Vector[Unlanded]]("countUnlanded")
+  /** @param base the branch its commits are going to, if that is known */
+  final case class Worktree(folder: String, base: Option[String]) derives ReadWriter
+  /** @param lastAt when the last was committed, in ISO form, if there is any */
+  final case class Unlanded(commits: Int, lastAt: Option[String]) derives ReadWriter
+
   /** Asks a model to answer in the form of a JSON schema. */
   val ask = Call[Ask, ujson.Value]("ask")
   /** @param choice a model and its effort, with a space between
@@ -61,7 +68,7 @@ object Calls:
 
   /** What bb wants to know of the calls, on both sides. The values are JSON as text, in the field `json`. */
   val contract: js.Any = js.Dictionary(
-    List(run, ask, checkOut, removeCheckout, neededOfBuildProgram, saveOfBuildProgram, compile)
+    List(run, countUnlanded, ask, checkOut, removeCheckout, neededOfBuildProgram, saveOfBuildProgram, compile)
       .map(c => c.name -> js.Dynamic.literal("input" -> StandardSchema.passthrough, "output" -> StandardSchema.passthrough))*
   )
   val signals: js.Any = js.Dictionary(progressSignal -> js.Dynamic.literal("payload" -> StandardSchema.passthrough))

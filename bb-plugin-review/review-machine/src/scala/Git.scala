@@ -123,6 +123,22 @@ final class Git(machine: Runner, val folder: String)(using ExecutionContext):
         read(files.toList, 0, Map.empty)
       }
 
+  /** The main branch, here and as last fetched from each remote. A worktree's own base may be a copy that was fetched long ago. */
+  private def mainBranches: Future[List[String]] =
+    apply("for-each-ref" :: "--format=%(refname)" :: Git.MainNames.flatMap(name => List(s"refs/heads/$name", s"refs/remotes/*/$name"))*).map(_.linesIterator.toList)
+
+  /** The commits that lead to `head` and haven't landed, the oldest first: those that are neither on `base`, the branch they are going to, nor
+    * on a main branch. At most the last 300.
+    */
+  def unlanded(base: String, head: String): Future[Vector[CommitInfo]] =
+    mainBranches.flatMap(main => infos("--reverse" :: "--max-count=300" :: head :: "--not" :: base :: main*))
+
+  /** The ids of the last 5000 commits on `base` and the main branches. */
+  def landed(base: String): Future[Set[String]] =
+    mainBranches.flatMap(main => apply("rev-list" :: "--max-count=5000" :: base :: main*)).map(_.linesIterator.toSet)
+
 object Git:
+  val MainNames = List("master", "main")
+
   /** The tree with nothing in it, which a repository's first commit is compared to. */
   val EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"

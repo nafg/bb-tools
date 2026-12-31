@@ -21,6 +21,7 @@ code { font-family: var(--mono); font-size: .88em }
 .layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); max-width: 1880px; margin: auto }
 nav { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 32px 12px 40px 24px }
 nav h2 { font-size: 12px; font-weight: 600; color: var(--dim); margin: 0 0 8px } nav h2:not(:first-child) { margin-top: 28px }
+.others { margin: 28px 0 0 10px; font-size: 14px } .others a, .threads a { color: var(--accent) } .threads { padding-left: 22px } .threads li { margin: 6px 0 }
 nav h3 { font-size: 14px; margin: 16px 0 4px 10px }
 nav ol { list-style: none; margin: 0; padding: 0 }
 nav li button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 14px; line-height: 1.35 }
@@ -272,7 +273,7 @@ function drawNav() {
   const ideas = C ? C.page.ideas.map((x, i) => { const left = x.blocks.filter(b => !ticked.has(b.key)).length;
     return `<li class="${left ? '' : 'done'}" data-i="${i}"><button data-go="${i}"><span class="mark">${left ? '' : '✓'}</span><span class="name">${esc(C.page.explained ? x.title : x.title.split('/').pop())}</span><small>${left && left < x.blocks.length ? `${left} left` : ''}</small></button></li>` }).join('') : '';
   const top = $('nav').scrollTop;
-  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}<h2><button data-threads>Other threads</button></h2>`;
+  $('nav').innerHTML = (ideas ? `<h2>In this commit</h2><ol class="ideas">${ideas}</ol>` : '') + `<h2>Commits of ${esc(T.title)}</h2>${commits || (T.missing.length ? '' : '<p class="meta">None yet</p>')}${T.missing.map(m => `<p class="meta">Can't show those in ${esc(m)}</p>`).join('')}<p class="others"><a href="?">Other threads</a></p>`;
   $('nav').scrollTop = top;
 }
 
@@ -358,11 +359,10 @@ const closePanel = () => { const d = history.state?.depth; if (d) history.go(-d)
 async function render() { const s = history.state; if (s?.sha) await openCommit(s.sha); if (s?.panel) show(s.panel); else { drawn++; $('#peek').classList.remove('open') } }
 addEventListener('popstate', render);
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-threads],[data-land]'); if (!t) return;
+  const t = e.target.closest('[data-symbol],[data-path],[data-go],[data-commit],[data-land]'); if (!t) return;
   if (t.dataset.go != null) scrollTo({top: $('#s' + t.dataset.go).getBoundingClientRect().top + scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar')), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   else if (t.dataset.commit) goCommit(t.dataset.commit);
   else if (t.dataset.land != null) land(t.dataset.land);
-  else if (t.dataset.threads != null) location.search = '';
   else goPanel({in: t.dataset.in ?? '', ...(t.dataset.symbol ? {symbol: t.dataset.symbol} : {path: t.dataset.path, line: +t.dataset.line})});
 });
 $('main').addEventListener('click', e => { if (e.target.closest('.compile')) fetch('build?' + new URLSearchParams({thread: at.thread, folder: at.folder, ...here()}), {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}) });
@@ -402,8 +402,11 @@ function listen(again) {
 
 async function start() {
   if (!query.get('thread')) {
-    const threads = await get('threads', {}); document.title = 'Review'; $('nav').remove(); $('.layout').style.display = 'block';
-    $('main').innerHTML = `<h1>Threads with commits to review</h1><ul>${threads.map(t => `<li><a style="color:inherit" href="?thread=${esc(t.thread)}">${esc(t.title)}</a> <span class="meta">${esc(t.folder)}</span></li>`).join('')}</ul>`;
+    const {threads, away} = await get('threads', {}); document.title = 'Review'; $('nav').remove(); $('.layout').style.display = 'block';
+    const under = above => threads.filter(t => t.above === above).sort((a, b) => b.last - a.last);
+    const list = ts => ts.length ? `<ul class="threads">${ts.map(t => `<li><a href="?thread=${esc(t.thread)}">${esc(t.title || t.thread)}</a> <span class="meta">${t.commits} commit${t.commits === 1 ? '' : 's'}, ${new Date(t.last).toLocaleDateString()}</span>${list(under(t.thread))}</li>`).join('')}</ul>` : '';
+    const projects = Object.groupBy(under(null), t => t.project);
+    $('main').innerHTML = `<h1>Threads with commits that haven't landed</h1>` + (Object.entries(projects).map(([name, ts]) => `<h2>${esc(name)}</h2>${list(ts)}`).join('') || '<p>None.</p>') + (away.length ? `<p class="meta">Not connected, so its threads are missing here: ${away.map(esc).join(', ')}</p>` : '');
     return;
   }
   T = await get('thread', {thread: query.get('thread')});

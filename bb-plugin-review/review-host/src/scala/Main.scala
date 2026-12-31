@@ -28,6 +28,7 @@ val entry: js.Any =
       on(Calls.run)((r, context) =>
         Programs.run(r.program, r.args, context.signal, r.stdin, r.env).map(ran => Calls.Finished(ran.code, Packed(ran.out), ran.err))
       ),
+      on(Calls.countUnlanded)((checkouts, context) => Unlanded.count(checkouts, Programs.here(context.signal))),
       on(Calls.ask)((question, context) => ModelPrograms.ask(question, context.signal)),
       on(Calls.checkOut)((wanted, context) => SideCheckout.at(wanted, Programs.here(context.signal))),
       on(Calls.removeCheckout)((which, context) => SideCheckout.remove(which, Programs.here(context.signal))),

@@ -69,7 +69,7 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       top    <- git.topFolder
       common <- git.commonFolder
       named = environment.filter(e => Dyn.str(e.path) == top).map(e => Dyn.str(e.mergeBaseBranch)).filter(_.nonEmpty)
-      base <- git.first(named.toList ++ List("master", "main"))
+      base <- git.first(named.toList ++ Git.MainNames)
     yield
       val place = Place(thread, store.repoOf(common, machine), top, base)
       store.save(place)
@@ -288,15 +288,17 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
           files
         }
 
-  /** The thread's commits in one place, the oldest first: those not yet on the base branch, after those it explained that already are. */
+  /** The commits the thread has in the place, each with whether it has landed: first those that have, of which it knows only the ones that
+    * were made or explained with the tools, then those that haven't, the oldest first.
+    */
   def commitsIn(place: Place): Future[Vector[(CommitInfo, Boolean)]] =
     val common = machines.git(place.repo)
     for
       head <- machines.git(place).resolve("HEAD")
-      open <- head.fold(Future.successful(Vector.empty[CommitInfo]))(h => common.infos("--reverse", "--max-count=300", s"${place.base}..$h"))
+      open <- head.fold(Future.successful(Vector.empty[CommitInfo]))(h => common.unlanded(place.base, h))
       made = store.explainedBy(place.thread, place.repo).filterNot(open.map(_.sha).toSet)
       landed <- if made.isEmpty then Future.successful(Vector.empty) else
-        common("rev-list", "--max-count=5000", place.base).map(_.linesIterator.toSet).map(made.filter)
+        common.landed(place.base).map(made.filter)
       infos <- if landed.isEmpty then Future.successful(Vector.empty) else common.infos("--no-walk=unsorted" +: landed*)
     yield infos.map(_ -> true) ++ open.map(_ -> false)
 
@@ -534,13 +536,56 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       )
     }
 
-  /** The threads that have commits the plugin knows, the latest first. */
+  /** The threads that have commits that haven't landed, whether or not they were made with the tools, and the names of the machines that
+    * couldn't be asked.
+    */
   def threadsJson(): Future[ujson.Value] =
-    inTurn(store.allPlaces.groupBy(_.thread).toVector.sortBy((thread, _) => store.allPlaces.indexWhere(_.thread == thread)).take(100)) { (thread, places) =>
-      bb.sdk.threads.get(js.Dynamic.literal("threadId" -> thread)).toFuture.map(t => Dyn.str(t.title)).recover { case _ => thread }.map(title =>
-        ujson.Obj("thread" -> thread, "title" -> title, "folder" -> places.map(_.repo.name).distinct.mkString(", "))
+    for
+      threads      <- allPages(bb.sdk.threads.list(_), "archived" -> false)
+      environments <- allPages(bb.sdk.environments.list(_))
+      projects     <- bb.sdk.projects.list(js.Dynamic.literal("includePersonal" -> true)).toFuture
+      hosts        <- bb.sdk.hosts.list(js.Dynamic.literal()).toFuture.map(_.asInstanceOf[js.Array[js.Dynamic]].toVector)
+      byId  = threads.map(t => Dyn.str(t.id) -> t).toMap
+      users = threads.groupBy(t => Dyn.str(t.environmentId))
+      ofEnvironments = environments.filter(e => Dyn.str(e.status) == "ready" && js.DynamicImplicits.truthValue(e.isGitRepo)).flatMap { e =>
+        // Threads that share a worktree, such as a reviewer with the thread it reviews, have the same commits.
+        val sharing = users.getOrElse(Dyn.str(e.id), Vector.empty)
+        val first   = sharing.filterNot(t => sharing.exists(_.id == t.parentThreadId)).minByOption(_.createdAt.asInstanceOf[Double])
+        first.map(t => (Dyn.str(e.hostId), Dyn.str(t.id), Calls.Worktree(Dyn.str(e.path), Some(Dyn.str(e.mergeBaseBranch)).filter(_.nonEmpty))))
+      }
+      counted <- Future.sequence(hosts.map { host =>
+        machines.named(Dyn.str(host.id)).flatMap { machine =>
+          val used = store.allPlaces.filter(p => p.repo.machine == machine && byId.contains(p.thread)).map(p => p.thread -> Calls.Worktree(p.folder, Some(p.base)))
+          val all  = (ofEnvironments.collect { case (at, thread, checkout) if at == Dyn.str(host.id) => thread -> checkout } ++ used).distinctBy(_._2.folder)
+          machines.call(machine, Calls.countUnlanded, all.map(_._2)).map(counts => Right(all.map(_._1).zip(counts)))
+            .recover { case _: MachineFailed => Left(Dyn.str(host.name)) }
+        }
+      })
+    yield
+      val open = counted.collect { case Right(found) => found }.flatten.filter(_._2.commits > 0).groupMap(_._1)(_._2)
+      def listedAbove(thread: String): Option[String] =
+        byId.get(thread).map(t => Dyn.str(t.parentThreadId)).filter(_.nonEmpty).flatMap(parent => if open.contains(parent) then Some(parent) else listedAbove(parent))
+      ujson.Obj(
+        "away" -> counted.collect { case Left(name) => name },
+        "threads" -> ujson.Arr.from(open.toVector.map { (thread, checkouts) =>
+          ujson.Obj(
+            "thread"  -> thread,
+            "title"   -> Dyn.str(byId(thread).title),
+            "project" -> projects.find(_.id == byId(thread).projectId).fold("")(p => Dyn.str(p.name)),
+            "above"   -> listedAbove(thread).fold(ujson.Null)(ujson.Str(_)),
+            "commits" -> checkouts.map(_.commits).sum,
+            "last"    -> checkouts.flatMap(_.lastAt).map(js.Date.parse(_)).max
+          )
+        })
       )
-    }.map(ujson.Arr.from(_))
+
+  private def allPages(list: js.Any => js.Promise[js.Array[js.Dynamic]], filter: (String, js.Any)*): Future[Vector[js.Dynamic]] =
+    val size = 200
+    def from(offset: Int): Future[Vector[js.Dynamic]] =
+      list(js.Dictionary(filter ++ Seq("limit" -> size, "offset" -> offset)*)).toFuture.flatMap { page =>
+        if page.length < size then Future.successful(page.toVector) else from(offset + size).map(page.toVector ++ _)
+      }
+    from(0)
 
 object Commits:
   /** One after the other, so that a long branch doesn't start hundreds of processes at once. */

@@ -11,7 +11,8 @@ single lines. The plugin writes the commit message from that, and shows each com
 - what other models found when they were asked about the commit
 - a tick on every block and message, which stays when the commit is amended or rebased, as long as that block is the same
 
-The page opens in any browser: `bb review page` prints its address. It follows along while the thread commits and amends.
+The page opens in any browser: `bb review page` prints its address. It follows along while the thread commits and amends. Its "Other threads"
+leads to all threads with commits that haven't landed, whether or not they were made with the tools.
 
 ## Install
 
