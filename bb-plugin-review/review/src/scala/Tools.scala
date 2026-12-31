@@ -1,6 +1,6 @@
 package review
 
-import reviewcore.{ExplanationInput, Relation}
+import reviewcore.{ExplanationInput, ExplanationUpdate, Relation}
 
 import scala.util.Try
 
@@ -8,19 +8,26 @@ import scala.util.Try
 object Tools:
   val ListName   = "review_list_changes"
   val CommitName = "review_commit"
+  val AmendName  = "review_amend"
 
   val ListDescription =
     "Shows the changes staged in git as a numbered list, with the id review_commit needs. Stage the changes of exactly one commit first " +
-      "(git add). Also shows the changes of a commit that already exists, to explain it."
+      "(git add). With amend, shows a commit that already exists, with what is staged folded in and its explanation, for review_amend."
 
   val CommitDescription =
     "Commits what review_list_changes showed, explained as a list of ideas. It writes the commit message from the explanation, and the " +
       "commit's review page shows each idea with its changes and your notes beside the lines. If something is wrong with the explanation, or " +
       "what is staged has changed, nothing is committed and it says why."
 
+  val AmendDescription =
+    "Changes a commit of the branch, the last or an older one: folds in what was staged when review_list_changes listed it with amend, and " +
+      "changes only those parts of its explanation that you give. Ideas and notes that still apply stay. The commit message follows the " +
+      "explanation. The files in the worktree aren't touched. Every change has to be in an idea at the end; the list says which aren't yet."
+
   val Instructions =
     s"Make commits with $CommitName, never with `git commit`: stage the changes of one commit with git, call $ListName, then $CommitName. " +
-      "Use its amend option in place of `git commit --amend`. Rebasing with git is fine."
+      s"To change a commit on the branch, or anything its message or review page says, stage the fix if there is one, call $ListName with " +
+      s"amend, then $AmendName. Rebasing with git to reorder, drop or bring up to date is fine."
 
   private def obj(required: String*)(properties: (String, ujson.Value)*): ujson.Obj =
     ujson.Obj("type" -> "object", "properties" -> ujson.Obj.from(properties), "required" -> required.toList, "additionalProperties" -> false)
@@ -30,52 +37,97 @@ object Tools:
 
   val ListSchema: ujson.Value = obj()(
     "folder" -> typed("string", "The worktree to look in, as an absolute path. Only needed when it isn't the thread's own."),
-    "amend"  -> typed("boolean", "Show what the last commit would contain after amending it with what is staged."),
-    "commit" -> typed("string", "Show this existing commit instead of what is staged.")
+    "amend"  -> typed("string", "HEAD or another commit of the branch: show it with what is staged, if anything, folded in."),
+    "commit" -> typed("string", "Show this existing commit as it is, whatever is staged. Only to explain one that has no explanation.")
   )
 
+  private val note = obj("change", "line", "text")(
+    "change" -> typed("integer", "The number of the change the note is on."),
+    "line"   -> typed("string", "Text copied from the line the note goes beside."),
+    "text"   -> typed("string", "What a reviewer can't see from the code: why it is so, what was considered, what it relies on. `code` may be in backticks."),
+    "look"   -> typed("boolean", "True for what the reviewer has to look at: a decision, a risk, a compromise.")
+  )
+
+  private val relation = ujson.Obj(
+    "type"        -> "string",
+    "enum"        -> Relation.values.toList.map(_.name),
+    "description" -> "main: what the commit is for. needed-first: something the main change builds on. follows: something that has to change because of it."
+  )
+
+  private val short   = typed("string", "One sentence for the commit message saying what this idea changes and why. File names are added to it.")
+  private val summary = typed("string", "The first line of the commit message: what the commit does, in at most 100 characters.")
+  private val problem = typed("string", "Why the commit is needed: what is wrong or missing without it, for a reader who doesn't know. Paragraphs are separated by blank lines.")
+  private val solution =
+    typed("string", "What the commit does about it, as a whole, and why this way. Leave out what the ideas say. May be empty when they say it all.")
+  private val beforeLanding = typed("string", "What has to happen before this lands, or \"none\".")
+  private val releaseNotes  = typed("string", "What users of the software will notice, or \"none\".")
+  private val trailers      = listOf(ujson.Obj("type" -> "string"), "Lines for the end of the message, such as Co-Authored-By.")
+  private val id            = typed("string", s"The changes id that $ListName gave.")
+
   val CommitSchema: ujson.Value = obj("id", "summary", "problem", "solution", "ideas", "beforeLanding", "releaseNotes")(
-    "id"      -> typed("string", s"The changes id that $ListName gave."),
-    "summary" -> typed("string", "The first line of the commit message: what the commit does, in at most 100 characters."),
-    "problem" -> typed("string", "Why the commit is needed: what is wrong or missing without it, for a reader who doesn't know. Paragraphs are separated by blank lines."),
-    "solution" -> typed("string", "What the commit does about it, as a whole, and why this way. Leave out what the ideas say. May be empty when they say it all."),
+    "id"       -> id,
+    "summary"  -> summary,
+    "problem"  -> problem,
+    "solution" -> solution,
     "ideas" -> listOf(
       obj("title", "relation", "short", "changes")(
-        "title" -> typed("string", "The idea in a few words."),
-        "relation" -> ujson.Obj(
-          "type"        -> "string",
-          "enum"        -> Relation.values.toList.map(_.name),
-          "description" -> "main: what the commit is for. needed-first: something the main change builds on. follows: something that has to change because of it."
-        ),
-        "short"   -> typed("string", "One sentence for the commit message saying what this idea changes and why. File names are added to it."),
-        "changes" -> listOf(ujson.Obj("type" -> "integer"), "The numbers of the changes that make up the idea, in the order they are best read."),
-        "notes" -> listOf(
-          obj("change", "line", "text")(
-            "change" -> typed("integer", "The number of the change the note is on."),
-            "line"   -> typed("string", "Text copied from the line the note goes beside."),
-            "text"   -> typed("string", "What a reviewer can't see from the code: why it is so, what was considered, what it relies on. `code` may be in backticks."),
-            "look"   -> typed("boolean", "True for what the reviewer has to look at: a decision, a risk, a compromise.")
-          ),
-          "Remarks shown beside single lines, only where a reviewer would otherwise stop and wonder."
-        )
+        "title"    -> typed("string", "The idea in a few words."),
+        "relation" -> relation,
+        "short"    -> short,
+        "changes"  -> listOf(ujson.Obj("type" -> "integer"), "The numbers of the changes that make up the idea, in the order they are best read."),
+        "notes"    -> listOf(note, "Remarks shown beside single lines, only where a reviewer would otherwise stop and wonder.")
       ),
       "Every change in the list, divided into the ideas a reviewer should take in one at a time, in reading order. Each change belongs to exactly one."
     ),
-    "beforeLanding" -> typed("string", "What has to happen before this lands, or \"none\"."),
-    "releaseNotes"  -> typed("string", "What users of the software will notice, or \"none\"."),
-    "trailers"      -> listOf(ujson.Obj("type" -> "string"), "Lines for the end of the message, such as Co-Authored-By.")
+    "beforeLanding" -> beforeLanding,
+    "releaseNotes"  -> releaseNotes,
+    "trailers"      -> trailers
   )
+
+  val AmendSchema: ujson.Value = obj("id")(
+    "id"       -> id,
+    "summary"  -> summary,
+    "problem"  -> problem,
+    "solution" -> solution,
+    "ideas" -> listOf(
+      obj("title")(
+        "title"     -> typed("string", "The title of the idea to change, or of a new one, which then needs relation, short and changes."),
+        "newTitle"  -> typed("string", "A new title for it."),
+        "relation"  -> relation,
+        "short"     -> short,
+        "changes"   -> listOf(ujson.Obj("type" -> "integer"), "Changes to put into this idea, besides those it has. They leave the idea they were in."),
+        "notes"     -> listOf(note, "Notes to add. One on a line that has a note replaces it."),
+        "dropNotes" -> listOf(ujson.Obj("type" -> "string"), "The line text of notes to remove.")
+      ),
+      "Only the ideas that change."
+    ),
+    "dropIdeas"     -> listOf(ujson.Obj("type" -> "string"), "Titles of ideas to remove. Their changes then have to go into others."),
+    "order"         -> listOf(ujson.Obj("type" -> "string"), "The ideas' titles in a new reading order. Only when it changes."),
+    "beforeLanding" -> beforeLanding,
+    "releaseNotes"  -> releaseNotes,
+    "trailers"      -> trailers
+  )
+
+  final case class AmendRequest(id: String, update: ExplanationUpdate, trailers: Option[Vector[String]])
 
   final case class CommitRequest(id: String, explanation: ExplanationInput, trailers: Vector[String])
 
-  def commitRequest(input: ujson.Value): CommitRequest =
+  def commitRequest(input: ujson.Value): CommitRequest = read(input) { (id, trailers) =>
+    CommitRequest(id, upickle.default.read[ExplanationInput](input), trailers.getOrElse(Vector.empty))
+  }
+
+  def amendRequest(input: ujson.Value): AmendRequest = read(input) { (id, trailers) =>
+    AmendRequest(id, upickle.default.read[ExplanationUpdate](input), trailers)
+  }
+
+  /** Takes the id and the trailers out of the input, and leaves the explanation in it for `rest`. */
+  private def read[A](input: ujson.Value)(rest: (String, Option[Vector[String]]) => A): A =
     Try {
       val fields = input.obj
       // Some models send a nested structure as a string of JSON.
       fields.get("ideas").flatMap(_.strOpt).foreach(text => fields.put("ideas", ujson.read(text)))
-      val id       = fields.remove("id").map(_.str).getOrElse(throw Refused(s"id is missing: $ListName gives it"))
-      val trailers = fields.remove("trailers").fold(Vector.empty)(_.arr.map(_.str).toVector)
-      CommitRequest(id, upickle.default.read[ExplanationInput](input), trailers)
+      val id = fields.remove("id").map(_.str).getOrElse(throw Refused(s"id is missing: $ListName gives it"))
+      rest(id, fields.remove("trailers").map(_.arr.map(_.str).toVector))
     }.recover {
       case e: Refused => throw e
       case e          => throw Refused(s"the explanation can't be read: ${Option(e.getMessage).getOrElse(e)}")

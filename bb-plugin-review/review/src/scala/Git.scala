@@ -13,11 +13,12 @@ final case class CommitInfo(sha: String, author: String, at: String, parents: Li
 
 /** Git in one folder: a worktree, or a repository's common git folder for what needs no worktree. */
 final class Git(val folder: String)(using ExecutionContext):
-  private def run(args: Seq[String], stdin: String = ""): Future[Ran] = Programs.run("git", Seq("-C", folder) ++ args, stdin)
+  private def run(args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran] =
+    Programs.run("git", Seq("-C", folder) ++ args, stdin, env)
 
   def succeeds(args: String*): Future[Boolean] = run(args).map(_.code == 0)
 
-  private def ok(args: Seq[String], stdin: String = ""): Future[Ran] = run(args, stdin).map { r =>
+  private def ok(args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran] = run(args, stdin, env).map { r =>
     if r.code == 0 then r else throw GitFailed(s"git ${args.head} failed: ${if r.err.isBlank then r.text.trim else r.err.trim}")
   }
 
@@ -34,6 +35,39 @@ final class Git(val folder: String)(using ExecutionContext):
   def staged(against: String): Future[Vector[FileDiff]] =
     apply("diff" :: "--cached" :: Diff.GitOptions ::: List(against)*).map(Diff.parse)
 
+  def between(before: String, after: String): Future[Vector[FileDiff]] =
+    apply("diff" :: Diff.GitOptions ::: List(before, after)*).map(Diff.parse)
+
+  def treeOf(revision: String): Future[String] = apply("rev-parse", "--verify", s"$revision^{tree}").map(_.trim)
+
+  /** The tree `ours` with the changes that lead from `base` to `theirs`, all trees; None if they conflict. */
+  def merged(base: String, ours: String, theirs: String): Future[Option[String]] =
+    if ours == base then Future.successful(Some(theirs))
+    else if theirs == base then Future.successful(Some(ours))
+    else
+      run(Seq("merge-tree", "--write-tree", "--no-messages", s"--merge-base=$base", ours, theirs)).map { r =>
+        r.code match
+          case 0 => Some(r.text.trim)
+          case 1 => None
+          case _ => throw GitFailed(s"git merge-tree failed: ${r.err.trim}")
+      }
+
+  /** The trailer lines at the end of a commit's message. */
+  def trailers(sha: String): Future[Vector[String]] =
+    apply("show", "-s", "--format=%(trailers:only,unfold)", sha).map(_.linesIterator.filter(_.nonEmpty).toVector)
+
+  /** Makes a commit by the author of `like`, without checking it out or moving a branch to it. */
+  def commitTree(tree: String, parents: List[String], message: String, like: String): Future[String] =
+    for
+      author <- apply("show", "-s", "--format=%an%x00%ae%x00%aI", like)
+      Array(name, email, date) = author.trim.split("\u0000", 3): @unchecked
+      made <- ok(
+        Seq("commit-tree", tree) ++ parents.flatMap(p => List("-p", p)) ++ Seq("-F", "-"),
+        message,
+        Map("GIT_AUTHOR_NAME" -> name, "GIT_AUTHOR_EMAIL" -> email, "GIT_AUTHOR_DATE" -> date)
+      )
+    yield made.text.trim
+
   /** What a commit changed; for a merge, compared to its first parent. */
   def changes(sha: String): Future[Vector[FileDiff]] =
     apply("show" :: "--format=" :: "--diff-merges=first-parent" :: Diff.GitOptions ::: List(sha)*).map(Diff.parse)
@@ -46,8 +80,7 @@ final class Git(val folder: String)(using ExecutionContext):
 
   def info(sha: String): Future[CommitInfo] = infos("-1", sha).map(_.head)
 
-  def commit(message: String, amend: Boolean): Future[Unit] =
-    ok(Seq("commit", "--quiet", "--file=-", "--cleanup=verbatim") ++ Option.when(amend)("--amend"), message).map(_ => ())
+  def commit(message: String): Future[Unit] = ok(Seq("commit", "--quiet", "--file=-", "--cleanup=verbatim"), message).map(_ => ())
 
   /** The files of a commit, each with the id git gives its content. */
   def filesOf(sha: String): Future[Map[String, String]] =

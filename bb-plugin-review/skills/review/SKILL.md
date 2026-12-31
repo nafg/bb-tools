@@ -12,13 +12,28 @@ you commit, and so does the commit message.
 2. Call `review_list_changes`. It gives each change a number, and the list an id.
 3. Call `review_commit` with the id and the explanation.
 
-If your session doesn't have the tools, `bb review list` and `bb review commit <file.json>` do the same, and `bb review schema` prints what
-the JSON has to be. Write the file outside the repository.
+If your session doesn't have the tools, `bb review list`, `bb review commit <file.json>` and `bb review amend <file.json>` do the same, and
+`bb review schema` prints what the JSON has to be. Write the file outside the repository.
 
-- To amend, stage and pass `amend: true` to `review_list_changes`. Explain the whole amended commit, not only what is new.
-- Rebase, reorder and drop with git as usual. A commit whose changes and message stay the same keeps its explanation.
-- For a commit made or changed in another way, pass `commit` to `review_list_changes`, then explain it with `review_commit`. The commit
-  itself isn't touched.
+## Change a commit
+
+The user talks to you while reading the page, so most changes are to a commit there already is. Change that commit, also when it isn't the
+last. Don't add one that fixes it.
+
+1. If the code changes, make the fix and stage it. Otherwise leave nothing staged.
+2. Call `review_list_changes` with `amend` set to the commit. It shows the commit with the fix folded in, its explanation as it carries over,
+   and the changes that are in no idea yet.
+3. Call `review_amend` with the id and only what is different: a note, an idea's text, the reason, or a place for the new changes. If
+   nothing else is different, the id is enough.
+
+It works for any commit of the branch and leaves your worktree alone. The commits after it get new ids. The user's ticks stay on everything
+that didn't change, and an open page moves on to the new commit.
+
+If the fix can't be folded in without a conflict, nothing is changed. Then use `git commit --fixup` and `git rebase --autosquash`, and list
+the commit again. Rebase, reorder and drop with git as usual: a commit keeps its explanation as long as its message stays the same and every
+change still has a place.
+
+When an answer you give the user would help anyone who reviews the commit, put it on the page as a note as well.
 
 ## Ideas
 

@@ -56,12 +56,17 @@ object Programs:
   /** The exit code; -1 when a signal ended the program. */
   private def codeOf(code: js.Dynamic): Int = if code == null then -1 else code.asInstanceOf[Int]
 
+  private def ownEnvAnd(more: Map[String, String]): js.Dynamic =
+    val all = js.Object.assign(js.Dynamic.literal().asInstanceOf[js.Object], js.Dynamic.global.process.env.asInstanceOf[js.Object]).asInstanceOf[js.Dynamic]
+    more.foreach((k, v) => all.updateDynamic(k)(v))
+    all
+
   private def decoded(chunks: js.Array[js.Dynamic]): String = Buffer.concat(chunks).applyDynamic("toString")("utf8").asInstanceOf[String]
 
   /** Runs a program to its end. Fails only when it can't be started. */
-  def run(program: String, args: Seq[String], stdin: String = ""): Future[Ran] =
+  def run(program: String, args: Seq[String], stdin: String = "", env: Map[String, String] = Map.empty): Future[Ran] =
     val done  = Promise[Ran]()
-    val child = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal())
+    val child = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal("env" -> ownEnvAnd(env)))
     val out   = js.Array[js.Dynamic]()
     val err   = js.Array[js.Dynamic]()
     child.stdout.on("data", chunk => { val _ = out.push(chunk) })
@@ -75,9 +80,7 @@ object Programs:
 
   /** Starts a program that prints lines. `ended` gets the exit code, or -1 when a signal ended it or it couldn't start. */
   def lines(program: String, args: Seq[String], folder: String, env: Map[String, String], line: String => Unit)(ended: (Int, String) => Unit): Child =
-    val all = js.Object.assign(js.Dynamic.literal().asInstanceOf[js.Object], js.Dynamic.global.process.env.asInstanceOf[js.Object]).asInstanceOf[js.Dynamic]
-    env.foreach((k, v) => all.updateDynamic(k)(v))
-    val child   = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal("cwd" -> folder, "env" -> all))
+    val child   = ChildProcess.spawn(program, js.Array(args*), js.Dynamic.literal("cwd" -> folder, "env" -> ownEnvAnd(env)))
     var partial = ""
     var err     = ""
     var over    = false

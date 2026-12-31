@@ -32,7 +32,13 @@ def plugin(bb: BbApi): Unit =
     s"${folder}build-program/bin/review-build",
     (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "sha" -> sha, "build" -> commits.buildJson(repo, sha)))
   )
-  lazy val commits: Commits = Commits(bb, store, builds, (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)))
+  lazy val commits: Commits = Commits(
+    bb,
+    store,
+    builds,
+    changed = (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "commit" -> sha)),
+    replaced = (repo, successors) => tell(ujson.Obj("repo" -> repo.id, "replaced" -> ujson.Obj.from(successors.view.mapValues(ujson.Str(_)))))
+  )
   store.abandonBuilds()
   bb.onDispose(() => builds.stop())
 
@@ -56,7 +62,7 @@ def plugin(bb: BbApi): Unit =
 
   bb.agents.configure { context =>
     if isOn(Dyn.str(context.thread.id), Dyn.str(context.project.name)) then
-      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName), "skills" -> js.Array("review"), "instructions" -> Tools.Instructions)
+      js.Dynamic.literal("tools" -> js.Array(Tools.ListName, Tools.CommitName, Tools.AmendName), "skills" -> js.Array("review"), "instructions" -> Tools.Instructions)
     else js.Dynamic.literal("tools" -> js.Array[String](), "skills" -> js.Array[String]())
   }
 
@@ -71,11 +77,16 @@ def plugin(bb: BbApi): Unit =
 
   def listChanges(thread: String, input: ujson.Value) =
     def text(field: String) = input.obj.get(field).flatMap(_.strOpt).filter(_.nonEmpty)
-    answer(commits.list(thread, text("folder"), input.obj.get("amend").flatMap(_.boolOpt).getOrElse(false), text("commit")))
+    answer(commits.list(thread, text("folder"), text("amend"), text("commit")))
 
   def commit(input: ujson.Value) = answer {
     val request = Tools.commitRequest(input)
     commits.commit(request.id, request.explanation, request.trailers)
+  }
+
+  def amend(input: ujson.Value) = answer {
+    val request = Tools.amendRequest(input)
+    commits.amend(request.id, request.update, request.trailers)
   }
 
   def tool(name: String, description: String, pending: String, completed: String, schema: ujson.Value)(
@@ -100,12 +111,15 @@ def plugin(bb: BbApi): Unit =
   tool(Tools.ListName, Tools.ListDescription, "Listing changes", "Listed changes", Tools.ListSchema)(listChanges)
   tool(Tools.CommitName, Tools.CommitDescription, "Committing", "Committed", Tools.CommitSchema)((_, input) => commit(input))
 
+  tool(Tools.AmendName, Tools.AmendDescription, "Amending a commit", "Amended a commit", Tools.AmendSchema)((_, input) => amend(input))
+
   // The same from a shell, for an agent whose session began without the tools
 
   val usage =
-    """bb review list [--amend | --commit REVISION] [--folder PATH]
+    """bb review list [--amend COMMIT | --commit COMMIT] [--folder PATH]
       |bb review commit FILE   (the input of review_commit, as JSON)
-      |bb review schema        (what that JSON has to be)
+      |bb review amend FILE    (the input of review_amend, as JSON)
+      |bb review schema        (what the JSON of both has to be)
       |bb review build COMMIT  (compiles it again)
       |bb review page          (the address of this thread's page)""".stripMargin
 
@@ -123,14 +137,15 @@ def plugin(bb: BbApi): Unit =
         val done = argv.toList match
           case _ if thread.isEmpty => Future.successful(Left("run this in a thread"))
           case "list" :: rest =>
-            val input = ujson.Obj("amend" -> rest.contains("--amend"))
+            val input = ujson.Obj()
+            option("--amend", rest).foreach(input("amend") = _)
             option("--commit", rest).foreach(input("commit") = _)
             option("--folder", rest).foreach(input("folder") = _)
             listChanges(thread, input)
-          case "commit" :: file :: Nil =>
+          case (command @ ("commit" | "amend")) :: file :: Nil =>
             val path = if file.startsWith("/") then file else s"${Dyn.str(context.cwd)}/$file"
-            Try(ujson.read(Fs.readFileSync(path, "utf8"))).fold(e => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}")), commit)
-          case "schema" :: Nil => Future.successful(Right(ujson.write(Tools.CommitSchema, indent = 2)))
+            Try(ujson.read(Fs.readFileSync(path, "utf8"))).fold(e => Future.successful(Left(s"$path can't be read as JSON: ${e.getMessage}")), if command == "amend" then amend else commit)
+          case "schema" :: Nil => Future.successful(Right(ujson.write(ujson.Obj("commit" -> Tools.CommitSchema, "amend" -> Tools.AmendSchema), indent = 2)))
           case "build" :: revision :: Nil =>
             answer(commits.placeOf(thread, None).flatMap { place =>
               Git(place.folder).resolve(revision).map {

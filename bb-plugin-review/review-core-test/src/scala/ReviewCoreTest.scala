@@ -127,3 +127,36 @@ class ReviewCoreTest extends munit.FunSuite:
     val page    = CommitPage.of(files, Some(partial))
     assertEquals(page.ideas.flatMap(_.blocks.flatMap(_.pieces)).toSet, pieces.map(_.key).toSet)
     assert(!CommitPage.fits(partial, pieces))
+
+  /** The explanation of the patch, with a note on `def g` and one on `val more`. */
+  private val explained =
+    val noted = idea("Values", 1).copy(notes = Vector(NoteInput(1, "val more", "why more")))
+    val other = idea("Rest", 2, 3, 4, 5, 6).copy(notes = Vector(NoteInput(2, "def g = 3", "why 3")))
+    ExplanationInput.resolve(input(noted, other), pieces).toOption.get
+
+  test("an explanation carries over to a changed commit, with its notes where their lines still are"):
+    val now     = Pieces.of(Diff.parse(patch.replace("+val now = 1\n", "+val now = 10\n").replace("+def g = 3", "+def g = 4").replace("+hello", "+entirely different")))
+    val carried = ExplanationUpdate.carry(explained, pieces, now)
+    assertEquals(carried.explanation.ideas.map(i => i.title -> i.changes), Vector("Values" -> Vector(1), "Rest" -> Vector(2, 3, 4, 6)))
+    assertEquals(carried.explanation.ideas.flatMap(_.notes).map(_.line), Vector("val more"))
+    assertEquals(carried.lostNotes.map(_.line), Vector("def g = 3"))
+
+  test("an update changes only what it names, and moves changes between ideas"):
+    val before = ExplanationUpdate.carry(explained, pieces, pieces).explanation
+    val update = ExplanationUpdate(
+      problem = Some("It was wrong."),
+      ideas = Vector(IdeaUpdate("Values", changes = Vector(2)), IdeaUpdate("Files", relation = Some(Relation.Follows), short = Some("Files"), changes = Vector(5))),
+      order = Vector("Files")
+    )
+    val after = ExplanationUpdate(before, update).toOption.get
+    assertEquals(after.copy(ideas = before.ideas), before.copy(problem = "It was wrong."))
+    assertEquals(after.ideas.map(i => (i.title, i.changes, i.notes.map(_.line))), Vector(
+      ("Files", Vector(5), Vector.empty),
+      ("Values", Vector(1, 2), Vector("val more")),
+      ("Rest", Vector(3, 4, 6), Vector.empty)
+    ))
+
+  test("an update that names an idea that isn't there is refused"):
+    val before = ExplanationUpdate.carry(explained, pieces, pieces).explanation
+    val update = ExplanationUpdate(ideas = Vector(IdeaUpdate("Valuse", short = Some("x"))), dropIdeas = Vector("None such"))
+    assertEquals(ExplanationUpdate(before, update).left.toOption.map(_.length), Some(2))

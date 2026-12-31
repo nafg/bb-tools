@@ -323,8 +323,10 @@ $('#back').onclick = () => history.back(); $('#fwd').onclick = () => history.for
 addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); if (e.key === 'Enter' && e.target.matches('a.y')) e.target.click() });
 
 // What happens while the page is open
-async function reload() {
+async function reload(next) {
   T = await get('thread', {thread: query.get('thread')});
+  const now = T.commits.find(c => c.sha === next);
+  if (now) { const y = scrollY; history.replaceState({sha: next}, '', address(now)); await openCommit(next); scrollTo(0, y); return }
   if (at) at = T.commits.find(c => c.sha === at.sha) ?? at;
   C ? drawTicks() : drawNav();
 }
@@ -334,6 +336,9 @@ function listen(again) {
   socket.onopen = () => { if (again) reload().catch(() => {}) };
   socket.onmessage = ({data}) => { const m = JSON.parse(data);
     if (m.ticks) setTicks(m.repo, m.ticks, m.on);
+    // The commit on the page has become another one: go on with that, at the same place.
+    else if (m.replaced) { const next = at && at.repo === m.repo && m.replaced[at.sha];
+      if (!next) reload().catch(() => {}); else reload(next).catch(() => {}) }
     else if (m.commit) reload().catch(() => {});
     else if (m.build) { const c = T.commits.find(x => x.repo === m.repo && x.sha === m.sha), was = c?.build; if (c) c.build = m.build.state;
       if (C && at.repo === m.repo && at.sha === m.sha) { C.build = m.build; $('#build').innerHTML = buildHtml(m.build);

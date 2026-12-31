@@ -112,9 +112,10 @@ final class Store(bb: BbApi):
   def explanation(repo: Repo, sha: String): Option[Explanation] =
     one("SELECT json FROM explanation WHERE repo = ? AND sha = ?", repo.id, sha).map(r => read[Explanation](text(r.json)))
 
-  /** The explanations of other commits with the same message, the latest first. */
-  def explanationsFor(repo: Repo, message: String): Vector[Explanation] =
-    all("SELECT json FROM explanation WHERE repo = ? AND message = ? ORDER BY at DESC", repo.id, message).map(r => read[Explanation](text(r.json)))
+  /** The commits with the message that have an explanation, the last explained first. */
+  def explanationsFor(repo: Repo, message: String): Vector[(String, Explanation)] =
+    all("SELECT sha, json FROM explanation WHERE repo = ? AND message = ? ORDER BY at DESC", repo.id, message)
+      .map(r => text(r.sha) -> read[Explanation](text(r.json)))
 
   def save(repo: Repo, sha: String, thread: String, message: String, explanation: Explanation): Unit =
     run("INSERT OR REPLACE INTO explanation VALUES (?, ?, ?, ?, ?, ?)", repo.id, sha, thread, write(explanation), message, now)
@@ -181,6 +182,12 @@ final class Store(bb: BbApi):
       }
       run("INSERT INTO commit_names VALUES (?, ?, ?, ?)", repo.id, sha, file.path, id)
     }
+  }
+
+  /** Gives a commit the compile result and the names of another that has the same files. */
+  def copyCompiled(repo: Repo, from: String, to: String): Unit = together {
+    run("INSERT OR REPLACE INTO build SELECT repo, ?, state, why, diagnostics, at FROM build WHERE repo = ? AND sha = ?", to, repo.id, from)
+    run("INSERT OR REPLACE INTO commit_names SELECT repo, ?, path, names FROM commit_names WHERE repo = ? AND sha = ?", to, repo.id, from)
   }
 
   def names(repo: Repo, sha: String, path: String): Vector[Occurrence] =
