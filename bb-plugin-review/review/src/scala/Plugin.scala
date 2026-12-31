@@ -20,6 +20,7 @@ def plugin(bb: BbApi): Unit =
   val folder  = Url.fileURLToPath(js.Dynamic.newInstance(js.Dynamic.global.URL)(".", js.`import`.meta.url))
   val store   = Store(bb)
   val sockets = mutable.Set.empty[js.Dynamic]
+  val checkouts = SideCheckouts(store)
   def tell(message: ujson.Value): Unit =
     val text = ujson.write(message)
     sockets.foreach(s => Try(s.send(text)))
@@ -27,6 +28,7 @@ def plugin(bb: BbApi): Unit =
   lazy val builds: Builds = Builds(
     bb,
     store,
+    checkouts,
     s"${folder}build-program/bin/review-build",
     (repo, sha) => tell(ujson.Obj("repo" -> repo.id, "sha" -> sha, "build" -> commits.buildJson(repo, sha)))
   )
@@ -181,6 +183,12 @@ def plugin(bb: BbApi): Unit =
   route("GET", "/commit")(query => _ => commits.commitJson(repo(query("repo")), sha(query("commit"))))
   route("GET", "/file")(query => _ => commits.fileJson(repo(query("repo")), sha(query("commit")), query("path")))
   route("GET", "/symbol")(query => _ => commits.symbolJson(repo(query("repo")), sha(query("commit")), query("symbol")))
+  route("POST", "/build")(query => _ =>
+    val thread = query("thread")
+    val target = repo(query("repo"))
+    store.places(thread).find(_.repo == target).foreach(builds.request(_, sha(query("commit"))))
+    Future.successful(ujson.Obj())
+  )
   route("POST", "/tick")(_ => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.map { body =>
       val input = json(body)
@@ -198,6 +206,12 @@ def plugin(bb: BbApi): Unit =
         "onClose" -> js.Any.fromFunction1((socket: js.Dynamic) => { val _ = sockets.remove(socket) })
       )
   )
+
+  bb.events.on(
+    "thread.archived",
+    payload => checkouts.threadEnded(Dyn.str(payload.thread.id)).failed.foreach(e => bb.log.warn(s"could not remove a side checkout: ${e.getMessage}"))
+  )
+  bb.background.schedule("remove-unused-checkouts", "17 4 * * *", () => checkouts.removeUnused().toJSPromise)
 
   // The end of a turn
 

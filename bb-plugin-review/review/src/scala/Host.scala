@@ -35,7 +35,8 @@ object Fs extends js.Object:
 @js.native
 @JSImport("node:os", JSImport.Namespace)
 object Os extends js.Object:
-  def tmpdir(): String = js.native
+  def tmpdir(): String  = js.native
+  def homedir(): String = js.native
 
 @js.native
 @JSImport("node:url", JSImport.Namespace)

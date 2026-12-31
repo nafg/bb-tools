@@ -51,7 +51,10 @@ final class Store(bb: BbApi):
       """CREATE TABLE names (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, occurrences TEXT NOT NULL)""",
       """CREATE TABLE mention (symbol TEXT NOT NULL, names INTEGER NOT NULL, defines INTEGER NOT NULL, PRIMARY KEY (symbol, names)) WITHOUT ROWID""",
       """CREATE TABLE commit_names (repo TEXT NOT NULL, sha TEXT NOT NULL, path TEXT NOT NULL, names INTEGER NOT NULL,
-        |PRIMARY KEY (repo, sha, path)) WITHOUT ROWID""".stripMargin
+        |PRIMARY KEY (repo, sha, path)) WITHOUT ROWID""".stripMargin,
+      """CREATE TABLE checkout (folder TEXT PRIMARY KEY, repo TEXT NOT NULL, used INTEGER NOT NULL)""",
+      """CREATE TABLE warned (repo TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, diagnostics TEXT NOT NULL,
+        |PRIMARY KEY (repo, path, content)) WITHOUT ROWID""".stripMargin
     )
   )
 
@@ -94,6 +97,16 @@ final class Store(bb: BbApi):
   /** The latest first. */
   def allPlaces: Vector[Place] = all(s"$Places ORDER BY at DESC").map(placeOf)
 
+  // Side checkouts
+
+  def useCheckout(folder: String, repo: Repo): Unit = run("INSERT OR REPLACE INTO checkout VALUES (?, ?, ?)", folder, repo.id, now)
+  def forgetCheckout(folder: String): Unit          = run("DELETE FROM checkout WHERE folder = ?", folder)
+
+  /** Each side checkout with its repository and when it was last used. */
+  def checkouts: Vector[(String, Repo, Double)] =
+    all("SELECT checkout.folder, used, repo.id, repo.folder AS common FROM checkout JOIN repo ON repo.id = checkout.repo")
+      .map(r => (text(r.folder), Repo(text(r.id), text(r.common)), r.used.asInstanceOf[Double]))
+
   // Explanations
 
   def explanation(repo: Repo, sha: String): Option[Explanation] =
@@ -133,6 +146,21 @@ final class Store(bb: BbApi):
 
   def save(repo: Repo, sha: String, build: Build): Unit =
     run("INSERT OR REPLACE INTO build VALUES (?, ?, ?, ?, ?, ?)", repo.id, sha, build.state.name, build.why, write(build.diagnostics), now)
+
+  /** The commit's warnings, given those of the files the compiler has just compiled. It says nothing about a file it had compiled before, so
+    * that file's warnings are the ones it gave then.
+    *
+    * @param files the commit's files, each with the id of its content
+    */
+  def allWarnings(repo: Repo, files: Map[String, String], justGiven: Vector[Diagnostic]): Vector[Diagnostic] =
+    val fresh = justGiven.groupBy(_.path)
+    together {
+      for (path, diagnostics) <- fresh; content <- files.get(path) do
+        run("INSERT OR REPLACE INTO warned VALUES (?, ?, ?, ?)", repo.id, path, content, write(diagnostics))
+    }
+    val earlier = all("SELECT path, content, diagnostics FROM warned WHERE repo = ?", repo.id)
+      .filter(r => !fresh.contains(text(r.path)) && files.get(text(r.path)).contains(text(r.content)))
+    justGiven ++ earlier.flatMap(r => read[Vector[Diagnostic]](text(r.diagnostics)))
 
   /** Builds that were waiting or running when the plugin was last stopped have no one left to finish them. */
   def abandonBuilds(): Unit =

@@ -23,8 +23,6 @@ final class Git(val folder: String)(using ExecutionContext):
 
   def apply(args: String*): Future[String] = ok(args).map(_.text)
 
-  private def paths(args: String*): Future[Set[String]] = apply(args*).map(_.split('\u0000').toSet - "")
-
   def commonFolder: Future[String]                 = apply("rev-parse", "--path-format=absolute", "--git-common-dir").map(_.trim)
   def topFolder: Future[String]                    = apply("rev-parse", "--show-toplevel").map(_.trim)
   def resolve(revision: String): Future[Option[String]] =
@@ -51,7 +49,12 @@ final class Git(val folder: String)(using ExecutionContext):
   def commit(message: String, amend: Boolean): Future[Unit] =
     ok(Seq("commit", "--quiet", "--file=-", "--cleanup=verbatim") ++ Option.when(amend)("--amend"), message).map(_ => ())
 
-  def filesOf(sha: String): Future[Set[String]] = paths("ls-tree", "-r", "--name-only", "-z", sha)
+  /** The files of a commit, each with the id git gives its content. */
+  def filesOf(sha: String): Future[Map[String, String]] =
+    apply("ls-tree", "-r", "-z", sha).map(_.split('\u0000').filter(_.nonEmpty).map { entry =>
+      val Array(about, path) = entry.split("\t", 2): @unchecked
+      path -> about.split(' ')(2)
+    }.toMap)
 
   /** Whether the worktree has exactly the commit checked out, apart from files git doesn't track. */
   def isAt(sha: String): Future[Boolean] =
