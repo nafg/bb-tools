@@ -195,6 +195,8 @@ final class Commits(bb: BbApi, store: Store, machines: Machines, builds: Builds,
       made <- git.treeOf(sha)
     yield
       store.save(place.repo, sha, place.thread, info.message, explanation)
+      // A try with more in it than was committed now may be divided over several commits. The others are most likely earlier forms of this one.
+      drafts(place.folder) = drafts(place.folder).filter(d => Pieces.of(d.files).length > Pieces.of(files).length)
       builds.request(place, sha)
       changed(place.repo, sha)
       val hooks = if made == tree then "" else " A commit hook changed what was committed, so parts of it may show on the page as not explained."
