@@ -364,6 +364,14 @@ def plugin(bb: BbApi): Unit =
   val workload = Workload(bb, store, machines)
   bb.http.route("GET", "/work", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/work.html", "utf8")))
   bb.http.route("GET", "/progress", (_: js.Dynamic) => respond(200, "text/html", Fs.readFileSync(s"${folder}page/progress.html", "utf8")))
+  route("GET", "/status")(query => _ => workload.statusJson(query("thread")))
+  route("POST", "/view")(_ => context =>
+    context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap { body =>
+      val input = json(body)
+      val span  = input.obj.get("span").map(s => (s("id").str, s("start").num, s("end").num))
+      workload.viewedJson(input("thread").str, span, input("since").num)
+    }
+  )
   route("GET", "/work-past-year")(query => _ => workload.pastYearJson(query("group")))
   route("POST", "/work-themes")(query => context =>
     context.req.json().asInstanceOf[js.Promise[js.Any]].toFuture.flatMap(body => workload.saveThemes(query("group"), json(body))).map(_ => ujson.Obj())

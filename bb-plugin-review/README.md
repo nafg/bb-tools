@@ -21,6 +21,10 @@ In bb, a thread with such commits has a "Review" section under its Changes: the 
 and how many files aren't committed. On a phone or in a narrow pane it is one line above the message box. A click opens the page in the side
 panel.
 
+In a corner the page shows whether its thread is working, and the user's time on the commit's thread today. Time with the page counts there, through
+the Activity Recorder plugin, while the page can be seen and the user did something in it in the last five minutes, until the page
+loses the focus.
+
 ## Workload
 
 "Workload" in bb's sidebar shows all open threads as the tree they are: how many commits of each wait for review, which emails wait for an answer

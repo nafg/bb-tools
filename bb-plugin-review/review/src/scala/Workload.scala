@@ -102,6 +102,25 @@ final class Workload(bb: BbApi, store: Store, machines: Machines)(using Executio
       yield intervals.map(i => ujson.Obj("thread" -> Dyn.str(i.threadId), "at" -> Dyn.number(i.start).getOrElse(0d), "line" -> lines.getOrElse(keyOf(i), "")))
     }.map(worked => ujson.Obj("worked" -> worked))
 
+  /** Gives the Activity Recorder plugin a stretch in which the user viewed a thread, if there is one, and says how much time it has for the thread since
+    * `since`, as `today`. Nothing without that plugin.
+    */
+  def viewedJson(thread: String, span: Option[(String, Double, Double)], since: Double): Future[ujson.Value] =
+    ifThere(ujson.Obj()) {
+      for
+        _ <- span.fold(Future.unit)((id, start, end) =>
+          rpc("activity-recorder", "reportView", js.Dynamic.literal("id" -> id, "threadId" -> thread, "start" -> start, "end" -> end)).map(_ => ())
+        )
+        // This thread's time is picked out here: asked for it alone, the plugin would also count what the user spent speaking to others.
+        all <- rpc("activity-recorder", "intervals", js.Dynamic.literal("from" -> since, "to" -> js.Date.now()))
+      yield ujson.Obj("today" -> all.intervals.asInstanceOf[js.Array[js.Dynamic]].toVector.filter(i => Dyn.str(i.threadId) == thread).map(i => Dyn.number(i.end).getOrElse(0d) - Dyn.number(i.start).getOrElse(0d)).sum)
+    }
+
+  /** A thread as the lists have it, for what it is doing: `running`, `asks` or `failed`. Empty if it isn't open. */
+  def statusJson(thread: String): Future[ujson.Value] =
+    // From a list, because a thread fetched alone doesn't say what runs in its background.
+    Commits.allPages(bb.sdk.threads.list(_), "archived" -> false).map(_.find(t => Dyn.str(t.id) == thread).fold(ujson.Obj())(threadJson(Map.empty)))
+
   /** The latest brief of a thread from the Thread Summaries plugin. Empty if there is none or it can't be read. */
   def briefJson(thread: String): Future[ujson.Value] =
     ifThere("")(
