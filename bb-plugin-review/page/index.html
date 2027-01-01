@@ -116,13 +116,27 @@ nav .open { color: var(--look) }
   .map { flex-direction: column; align-items: flex-start } .arrow { align-self: flex-start; text-align: left } .arrow i { display: none } .arrow::before { content: "↓ " }
   .inline { position: static; white-space: normal; font-family: system-ui, sans-serif; margin: 12px 16px 16px; max-width: calc(100vw - 92px) }
 }
+#own-window { display: block; padding: 10px 14px 0; text-align: right; font-size: 14px; color: var(--accent) } #own-window[hidden] { display: none }
+/* A phone, or a narrow side panel: smaller type, and long lines of code wrap under themselves */
+@media (max-width: 700px) {
+  body { font-size: 14px; line-height: 1.55 } main { padding: 12px 8px 50vh } h1 { font-size: 21px } section h2 { font-size: 17px } .note, .finding, .said { font-size: 13px }
+  .rows { font-size: 11.5px; line-height: 1.55; padding: 8px 0 } .rows > div { width: auto } .r { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 6px; min-height: 1.55em }
+  .r .n { width: 30px; padding-right: 5px } .r .m { width: 12px } .r > span:last-child { flex: 1; min-width: 0 }
+  .fname { padding: 6px 8px 6px 10px; gap: 8px; font-size: 12.5px } .message { padding: 10px 10px 4px 12px } .inline, .rows .finding { margin: 8px; max-width: none }
+}
 @media (min-width: 1051px) { .inline { display: none } .map.low { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 10px 0 } }
 </style>
+<a id="own-window" target="_blank" hidden>Open in its own window</a>
 <div class="layout"><nav></nav><main></main></div>
 <aside id="peek" aria-label="Code"><div class="bar"><button id="back">Back</button><button id="fwd">Forward</button><button class="x" id="close">Close (Esc)</button></div><div class="body"></div></aside>
 <script src="highlight.js"></script>
 <script>
 const $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [...e.querySelectorAll(s)];
+// In bb the page is in an iframe.
+const ownWindow = $('#own-window');
+ownWindow.hidden = window === top;
+ownWindow.onclick = () => { ownWindow.href = location.href };
+ownWindow.href = location.href;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const prose = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 const paragraphs = s => s.split(/\n\s*\n/).filter(p => p.trim()).map(p => `<p>${prose(p)}</p>`).join('');

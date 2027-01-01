@@ -89,6 +89,41 @@ function openPage(panel: ExperimentalPanelController, threadId: string, commit?:
   if (!opened) window.open(address, "_blank");
 }
 
+/** Lets the swipe that closes bb's side panel work over a page in a frame. bb doesn't see the touches in there, so a swipe of one finger is told again as one on the frame. */
+function passOnSwipes(frame: HTMLIFrameElement) {
+  const frameDoc = frame.contentDocument;
+  if (!frameDoc) return;
+  /** Where the touch began, in bb's page and on the screen. The frame moves with the swipe, so later places are counted on the screen. */
+  let start: { touch: number; x: number; y: number; screenX: number; screenY: number } | null = null;
+  const dispatchOnFrame = (type: string, touch: Touch) => {
+    if (!start) return;
+    const clientX = start.x + touch.screenX - start.screenX;
+    const clientY = start.y + touch.screenY - start.screenY;
+    const event = { pointerType: "touch", pointerId: touch.identifier, isPrimary: true, bubbles: true, cancelable: true, clientX, clientY };
+    frame.dispatchEvent(new PointerEvent(type, event));
+  };
+  const listen = (type: string, listener: (e: TouchEvent) => void) => frameDoc.addEventListener(type, listener as EventListener, { passive: true });
+  listen("touchstart", (e) => {
+    // Not where a swipe to the right already means something: in a field, or in what is scrolled sideways
+    for (let at = e.target as Element | null; at; at = at.parentElement) if (at.scrollLeft > 0 || at.matches("input, textarea")) return;
+    if (e.touches.length > 1) return;
+    const touch = e.changedTouches[0]!;
+    const box = frame.getBoundingClientRect();
+    start = { touch: touch.identifier, x: box.left + touch.clientX, y: box.top + touch.clientY, screenX: touch.screenX, screenY: touch.screenY };
+    dispatchOnFrame("pointerdown", touch);
+  });
+  const passOn = (from: string, to: string) =>
+    listen(from, (e) => {
+      const touch = Array.from(e.changedTouches).find((t) => t.identifier === start?.touch);
+      if (!touch) return;
+      dispatchOnFrame(to, touch);
+      if (to !== "pointermove") start = null;
+    });
+  passOn("touchmove", "pointermove");
+  passOn("touchend", "pointerup");
+  passOn("touchcancel", "pointercancel");
+}
+
 function PageTab({ threadId, params }: { threadId: string; params?: unknown }) {
   const { address, openedAt } = (params ?? {}) as { address?: string; openedAt?: number };
   return (
@@ -96,6 +131,7 @@ function PageTab({ threadId, params }: { threadId: string; params?: unknown }) {
       key={openedAt}
       title="Review page"
       src={address ?? pageAddress(threadId)}
+      onLoad={(e) => passOnSwipes(e.currentTarget)}
       style={{ width: "100%", height: "100%", border: 0, display: "block" }}
     />
   );
